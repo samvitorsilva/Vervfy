@@ -35,8 +35,18 @@ def upgrade():
         provider_id text PRIMARY KEY CHECK(provider_id='supabase'),
         limit_bytes bigint NOT NULL CHECK(limit_bytes>0)
     )""")
-    op.execute("""INSERT INTO vervfy_storage.provider_quota_policy
-        SELECT 'supabase',total_limit_bytes FROM vervfy_storage.quota_policy WHERE id=1""")
+    # FORCE RLS on the existing policy also applies to its table owner.
+    op.execute(f"SET LOCAL ROLE {OWNER}")
+    ceiling = bind.execute(
+        sa.text("SELECT total_limit_bytes FROM vervfy_storage.quota_policy WHERE id=1")
+    ).scalar_one()
+    op.execute("RESET ROLE")
+    bind.execute(
+        sa.text(
+            "INSERT INTO vervfy_storage.provider_quota_policy VALUES ('supabase',:ceiling)"
+        ),
+        {"ceiling": ceiling},
+    )
     op.execute("REVOKE ALL ON vervfy_storage.provider_quota_policy FROM PUBLIC")
     roles = (
         bind.execute(
