@@ -38,6 +38,7 @@ from storage_adapters import (
 )
 from storage_auth_headers import storage_auth_headers
 from storage_namespace import ManagedStorageBoundary, NamespaceBinding
+from storage_providers import get_provider, require_provider
 
 log = logging.getLogger(__name__)
 NETWORK_DEADLINE_SECONDS = 60
@@ -143,6 +144,7 @@ def _binding(user_id, path, *, legacy_read=False):
 
 
 def _client(binding):
+    require_provider(binding.provider_id)
     try:
         if local_storage_selected():
             raise audio_store.StorageError(
@@ -362,10 +364,8 @@ def upload_file(user_id, kind, file_path, content_type, extension):
                 except LocalStorageError as exc:
                     raise audio_store.StorageError(str(exc)) from None
             else:
-                _run(
-                    lambda: _transfer(
-                        binding, obj.path, source, content_type, size, expected_digest
-                    )
+                get_provider(binding.provider_id).upload_verified(
+                    binding, obj.path, source, content_type, size, expected_digest
                 )
         _advance(user_id, obj, "ready")
         return obj.path
@@ -423,7 +423,9 @@ def download_staged(session, path, destination, max_bytes):
         except LocalStorageError as exc:
             raise audio_store.StorageError(str(exc)) from None
     with open(destination, "wb") as target:
-        return _run(lambda: _download(binding, path, target, max_bytes))
+        return get_provider(binding.provider_id).download_to_file(
+            binding, path, target, max_bytes
+        )
 
 
 async def _bucket_private(binding):
