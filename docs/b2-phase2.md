@@ -25,7 +25,7 @@ credentials, buckets, existing objects or UI files were read or changed.
 | Per account per UTC calendar month | 500,000,000 bytes |
 | Signed application playback lease | 60 seconds maximum |
 
-Policies may only be lowered within database check constraints. The private
+Administrators may configure lower limits within database check constraints. The private
 PostgreSQL ledger commits reservations before network I/O and serializes admission
 through a singleton row lock at READ COMMITTED. Upload failures, lost responses,
 verification failures, failed reads and client disconnects receive no refunds.
@@ -105,3 +105,5 @@ socket bind; PostgreSQL startup and threaded TestClient cannot execute there.
 Security/audio unit regressions also passed locally (34 tests including 9 B2 mocks).
 Socket-dependent validation is delegated to ordinary GitHub CI with synthetic
 credentials and disposable databases; see the Phase 2 PR checks for results.
+
+First remote critical run: 161 passed, 1 failed (read-only ACL inventory did not yet recognize revision 0036). The audit now recognizes the exact revision with the same existing capability allowlist; no grants or test expectations were relaxed. Final-head validation is recorded in the PR checks.

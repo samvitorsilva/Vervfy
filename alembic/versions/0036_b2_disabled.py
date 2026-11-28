@@ -17,6 +17,21 @@ def upgrade():
     # Separate private schema: existing namespaces, objects and capabilities stay intact.
     op.execute("CREATE SCHEMA vervfy_b2")
     op.execute("REVOKE ALL ON SCHEMA vervfy_b2 FROM PUBLIC")
+    schema_roles = (
+        bind.execute(
+            sa.text("""SELECT DISTINCT r.rolname
+        FROM pg_namespace n CROSS JOIN LATERAL aclexplode(n.nspacl) a
+        JOIN pg_roles r ON r.oid=a.grantee
+        WHERE n.nspname='vervfy_b2' AND a.grantee<>n.nspowner""")
+        )
+        .scalars()
+        .all()
+    )
+    for role in schema_roles:
+        op.execute(
+            "REVOKE ALL ON SCHEMA vervfy_b2 FROM "
+            + bind.dialect.identifier_preparer.quote(role)
+        )
     op.execute("""CREATE TABLE vervfy_b2.policy (
         id integer PRIMARY KEY CHECK(id=1),
         bucket text NOT NULL CHECK(bucket='vervfy-aiudio'),
@@ -94,6 +109,22 @@ def upgrade():
             RETURN NEW;
         END $$""")
     op.execute("REVOKE ALL ON FUNCTION vervfy_b2.guard_retention() FROM PUBLIC")
+    function_roles = (
+        bind.execute(
+            sa.text("""SELECT DISTINCT r.rolname
+        FROM pg_proc p CROSS JOIN LATERAL aclexplode(p.proacl) a
+        JOIN pg_roles r ON r.oid=a.grantee
+        WHERE p.oid='vervfy_b2.guard_retention()'::regprocedure
+          AND a.grantee<>p.proowner""")
+        )
+        .scalars()
+        .all()
+    )
+    for role in function_roles:
+        op.execute(
+            "REVOKE ALL ON FUNCTION vervfy_b2.guard_retention() FROM "
+            + bind.dialect.identifier_preparer.quote(role)
+        )
     for table in ("objects", "egress"):
         op.execute(
             f"CREATE TRIGGER b2_retained_rows BEFORE UPDATE OR DELETE ON vervfy_b2.{table} FOR EACH ROW EXECUTE FUNCTION vervfy_b2.guard_retention()"

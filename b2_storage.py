@@ -241,8 +241,12 @@ class PlaybackSigner:
             or purpose not in ("playback", "offline")
         ):
             raise B2Error("Playback lease expired or invalid")
-        if not isinstance(signature, str) or not hmac.compare_digest(
-            signature, self._mac(owner, obj, expires, purpose)
+        if (
+            not isinstance(signature, str)
+            or not re.fullmatch(r"[0-9a-f]{64}", signature)
+            or not hmac.compare_digest(
+                signature, self._mac(owner, obj, expires, purpose)
+            )
         ):
             raise B2Error("Playback lease invalid")
 
@@ -283,7 +287,8 @@ class B2StorageAdapter:
         owner = response.get("Owner", {}).get("ID")
         grants = response.get("Grants", [])
         if (
-            not owner
+            response.get("ResponseMetadata", {}).get("HTTPStatusCode") != 200
+            or not owner
             or not grants
             or any(
                 g.get("Grantee", {}).get("Type") != "CanonicalUser"
@@ -295,7 +300,11 @@ class B2StorageAdapter:
 
     def _inventory(self):
         response = self.client.list_object_versions(Bucket=BUCKET, MaxKeys=1000)
-        if response.get("IsTruncated") or response.get("DeleteMarkers"):
+        if (
+            response.get("ResponseMetadata", {}).get("HTTPStatusCode") != 200
+            or response.get("IsTruncated") is not False
+            or response.get("DeleteMarkers")
+        ):
             raise B2Error("B2 inventory needs reconciliation")
         recorded, seen = self.ledger.inventory(), set()
         for row in response.get("Versions", []):
@@ -305,7 +314,8 @@ class B2StorageAdapter:
                 obj is None
                 or obj.key in seen
                 or row.get("Size") != obj.size
-                or not version
+                or not isinstance(version, str)
+                or not 0 < len(version) <= 1024
                 or version == "null"
                 or (obj.version is not None and obj.version != version)
             ):

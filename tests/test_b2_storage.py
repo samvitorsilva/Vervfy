@@ -75,6 +75,7 @@ class B2MockTests(unittest.TestCase):
         self.ledger = MemoryLedger()
         self.client = Mock()
         self.client.get_bucket_acl.return_value = {
+            "ResponseMetadata": {"HTTPStatusCode": 200},
             "Owner": {"ID": "private-owner"},
             "Grants": [
                 {
@@ -86,6 +87,7 @@ class B2MockTests(unittest.TestCase):
         self.client.list_object_versions.return_value = {
             "Versions": [],
             "IsTruncated": False,
+            "ResponseMetadata": {"HTTPStatusCode": 200},
         }
         self.client.put_object.return_value = {
             "VersionId": "v1",
@@ -175,7 +177,11 @@ class B2MockTests(unittest.TestCase):
             {"DeleteMarkers": [{}]},
             {"Versions": [{"Key": "existing", "VersionId": "old", "Size": 10}]},
         ):
-            self.client.list_object_versions.return_value = inventory
+            self.client.list_object_versions.return_value = {
+                "ResponseMetadata": {"HTTPStatusCode": 200},
+                "IsTruncated": False,
+                **inventory,
+            }
             with self.assertRaises(B2Error):
                 self.uploaded()
         self.client.put_object.assert_not_called()
@@ -207,6 +213,7 @@ class B2MockTests(unittest.TestCase):
         for override in (
             {"purpose": "offline"},
             {"signature": "0" * 64},
+            {"signature": "é" * 64},
             {"expires": 0},
         ):
             with self.assertRaises(B2Error):
@@ -333,8 +340,7 @@ class B2PostgresTests(unittest.TestCase):
             command.upgrade(Config(str(fixtures.ROOT / "alembic.ini")), "head")
 
     def setUp(self):
-        # Retention cannot be reset in place. Each test owns a fresh synthetic schema
-        # restored by a rolled-back outer transaction, except concurrency tests.
+        # Tests retain their synthetic reservations; no refund/reset path is used.
         self.ledger = PostgresLedger(self.private)
 
     def policy(self, **values):
@@ -492,3 +498,49 @@ class B2PostgresTests(unittest.TestCase):
         strict = self.private.execution_options(isolation_level="REPEATABLE READ")
         with self.assertRaises(B2Error):
             PostgresLedger(strict).reserve("a", DATA)
+
+    def test_06_exact_decimal_nine_gb_boundary(self):
+        # Synthetic metadata only: no large buffers and no provider requests.
+        with self.private.begin() as c:
+            used = int(
+                c.exec_driver_sql(
+                    "SELECT coalesce(sum(size),0) FROM vervfy_b2.objects"
+                ).scalar_one()
+            )
+            remaining = STORAGE_CEILING - used - 1
+            rows = []
+            while remaining:
+                size = min(remaining, 64 * 1024 * 1024)
+                rows.append({"id": uuid.uuid4(), "size": size})
+                remaining -= size
+            c.execute(
+                sa.text("""INSERT INTO vervfy_b2.objects
+                VALUES (:id,'historical',:size,repeat('0',64),'held',NULL,'audio/mpeg')"""),
+                rows,
+            )
+        self.ledger.reserve("a", b"x")
+        with self.assertRaises(B2Error):
+            self.ledger.reserve("b", b"x")
+        with self.private.connect() as c:
+            self.assertEqual(
+                c.exec_driver_sql(
+                    "SELECT coalesce(sum(size),0) FROM vervfy_b2.objects"
+                ).scalar_one(),
+                STORAGE_CEILING,
+            )
+
+    def test_07_monthly_limits_apply_independently_of_daily_limits(self):
+        self.ledger.charge("a", 1)
+        self.ledger.charge("b", 1)
+        with self.private.connect() as c:
+            total, tenant = (
+                c.exec_driver_sql("""SELECT sum(bytes),sum(bytes) FILTER(WHERE owner='a')
+                FROM vervfy_b2.egress""").one()
+            )
+        self.policy(tenant_monthly_limit=int(tenant))
+        with self.assertRaises(B2Error):
+            self.ledger.charge("a", 1)
+        self.policy(tenant_monthly_limit=500000000, monthly_limit=int(total))
+        with self.assertRaises(B2Error):
+            self.ledger.charge("b", 1)
+        self.policy(monthly_limit=1000000000)

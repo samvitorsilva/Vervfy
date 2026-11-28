@@ -142,6 +142,11 @@ class ProviderRegressionGuardTests(unittest.TestCase):
                     continue
                 if host in ALLOWED_EXTERNAL_HOSTS or host.endswith(".supabase.co"):
                     continue
+                # Phase 2 authorizes only this pinned endpoint in the dormant adapter.
+                if (relative_path.as_posix(), host) == (
+                    "b2_storage.py", "s3.us-east-005.backblazeb2.com"
+                ):
+                    continue
                 violations.append(f"{relative_path}: unreviewed external host {host}")
         self.assertEqual(violations, [])
 

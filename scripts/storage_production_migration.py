@@ -203,7 +203,7 @@ def validate_migration_chain() -> None:
     chain = list(script.walk_revisions())
     heads = script.get_heads()
     # Recognize only the reviewed additive source revision. This runner still
-    # upgrades explicitly to 0034; database pre/postflight rejects 0035.
+    # upgrades explicitly to 0034; database pre/postflight rejects 0035 and later.
     if heads == ["0036_b2_disabled"] and chain and chain[0].down_revision == "0035_storage_providers":
         chain = chain[1:]
         heads = ["0035_storage_providers"]
@@ -722,7 +722,7 @@ def _check_storage_acl_inventory(
     installed_revision = connection.execute(
         text("SELECT version_num FROM public.alembic_version")
     ).scalars().all()
-    provider_aware = installed_revision == ["0035_storage_providers"]
+    provider_aware = installed_revision in (["0035_storage_providers"], ["0036_b2_disabled"])
     quota_aware = provider_aware or installed_revision == ["0034_storage_byte_reservations"]
 
     actual = {
