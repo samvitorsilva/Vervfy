@@ -1,0 +1,19 @@
+name: B2 isolated adapter
+on:
+  push:
+    paths: ['tools/b2_rehearsal/**', '.github/workflows/b2-rehearsal.yml']
+  pull_request:
+    paths: ['tools/b2_rehearsal/**', '.github/workflows/b2-rehearsal.yml']
+permissions:
+  contents: read
+jobs:
+  offline-contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install --require-hashes -r tools/b2_rehearsal/requirements.lock
+      - run: python -m pytest -q tools/b2_rehearsal/test_adapter.py
