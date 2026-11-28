@@ -22,8 +22,8 @@ import httpx
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
-import audio_store
 import audio_security
+import audio_store
 from db import tenant_session
 from storage_adapters import (
     LOCAL_NAMESPACE_ENVIRONMENT,

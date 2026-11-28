@@ -10,13 +10,13 @@ from dataclasses import dataclass
 import sqlalchemy as sa
 
 import audio_store
-from storage_providers import ProviderId, require_provider
 from storage_adapters import (
     LOCAL_STORAGE_BUCKET,
     LOCAL_STORAGE_ENDPOINT,
     LocalStorageConfigurationError,
     local_storage_selected,
 )
+from storage_providers import ProviderId, require_provider
 
 
 @dataclass(frozen=True)
