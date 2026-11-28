@@ -34,9 +34,11 @@ quota checks. The original global helper is private to the capability owner.
 Apply only through the repository's reviewed migration process after isolated
 validation. There is no startup bootstrap, production runner target change or
 production action in this implementation. Older production/inventory writers
-pinned to revision 0034 intentionally fail closed at 0035 and require separately
+pinned to database revision 0034 intentionally fail closed at 0035 and require separately
 reviewed upgrades before use. The read-only ACL audit recognizes the exact 0035
-capability allowlist. Physical cleanup, worker claim revocations and namespace
+capability allowlist. The older runner recognizes the exact additive source
+revision while retaining its explicit 0034 migration target and database gates.
+Physical cleanup, worker claim revocations and namespace
 `physical_cleanup_enabled=false` constraints remain unchanged.
 
 Validation includes provider dispatch, disabled providers, immutable bindings,

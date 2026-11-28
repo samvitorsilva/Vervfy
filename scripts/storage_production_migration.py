@@ -201,8 +201,14 @@ def validate_migration_chain() -> None:
 
     script = ScriptDirectory.from_config(Config(str(ROOT / "alembic.ini")))
     chain = list(script.walk_revisions())
+    heads = script.get_heads()
+    # Recognize only the reviewed additive source revision. This runner still
+    # upgrades explicitly to 0034; database pre/postflight rejects 0035.
+    if heads == ["0035_storage_providers"] and chain and chain[0].down_revision == TARGET_REVISION:
+        chain = chain[1:]
+        heads = [TARGET_REVISION]
     if (
-        script.get_heads() != [TARGET_REVISION]
+        heads != [TARGET_REVISION]
         or len(chain) != EXPECTED_MIGRATION_COUNT
         or not chain
         or chain[0].revision != TARGET_REVISION
