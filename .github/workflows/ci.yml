@@ -30,9 +30,10 @@ jobs:
           VERVFY_SECRET_KEY: "isolated-phase1-test"
           VERVFY_HTTPS_ONLY: "1"
           VERVFY_WEBAUTHN_ENABLED: "1"
-          VERVFY_WEBAUTHN_RP_ID: "app.example"
+          REDIS_URL: "redis://127.0.0.1:6379/15"
+          VERVFY_WEBAUTHN_RP_ID: "vervfy.invalid"
           VERVFY_WEBAUTHN_RP_NAME: "Synthetic test"
-          VERVFY_WEBAUTHN_ORIGINS: '["https://app.example"]'
+          VERVFY_WEBAUTHN_ORIGINS: '["https://vervfy.invalid"]'
 
   storage-acl:
     runs-on: ubuntu-latest
