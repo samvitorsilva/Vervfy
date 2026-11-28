@@ -204,6 +204,9 @@ def validate_migration_chain() -> None:
     heads = script.get_heads()
     # Recognize only the reviewed additive source revision. This runner still
     # upgrades explicitly to 0034; database pre/postflight rejects 0035.
+    if heads == ["0036_b2_disabled"] and chain and chain[0].down_revision == "0035_storage_providers":
+        chain = chain[1:]
+        heads = ["0035_storage_providers"]
     if heads == ["0035_storage_providers"] and chain and chain[0].down_revision == TARGET_REVISION:
         chain = chain[1:]
         heads = [TARGET_REVISION]

@@ -1,0 +1,494 @@
+"""Mock-only S3 tests plus real disposable PostgreSQL atomic admission tests."""
+
+import concurrent.futures
+import dataclasses
+import hashlib
+import io
+import threading
+import unittest
+import uuid
+from unittest.mock import Mock, patch
+from urllib.parse import parse_qs, urlsplit
+
+import sqlalchemy as sa
+import test_staging_migrations as fixtures
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.testclient import TestClient
+from sqlalchemy.exc import DBAPIError
+
+import audio_store
+from b2_routes import build_router
+from b2_storage import (
+    BUCKET,
+    CACHE_CONTROL,
+    STORAGE_CEILING,
+    B2Error,
+    B2StorageAdapter,
+    Object,
+    PlaybackSigner,
+    PostgresLedger,
+    configured_adapter,
+    parse_range,
+)
+from storage_providers import get_provider
+
+DATA = b"synthetic-audio-content"
+
+
+class MemoryLedger:
+    """Test double only: concurrency and quotas are tested against PostgreSQL below."""
+
+    def __init__(self):
+        self.objects = {}
+        self.charges = []
+
+    def reserve(self, owner, data, content_type="audio/mpeg"):
+        obj = Object(
+            uuid.uuid4(),
+            owner,
+            len(data),
+            hashlib.sha256(data).hexdigest(),
+            "held",
+            None,
+        )
+        self.objects[obj.id] = obj
+        return obj
+
+    def ready(self, obj, version):
+        self.objects[obj.id] = dataclasses.replace(obj, state="ready", version=version)
+
+    def owned(self, owner, object_id):
+        obj = self.objects.get(uuid.UUID(str(object_id)))
+        if obj is None or obj.owner != owner or obj.state != "ready":
+            raise B2Error("Object unavailable")
+        return obj
+
+    def inventory(self):
+        return {obj.key: obj for obj in self.objects.values()}
+
+    def charge(self, owner, count):
+        self.charges.append((owner, count))
+
+
+class B2MockTests(unittest.TestCase):
+    def setUp(self):
+        self.ledger = MemoryLedger()
+        self.client = Mock()
+        self.client.get_bucket_acl.return_value = {
+            "Owner": {"ID": "private-owner"},
+            "Grants": [
+                {
+                    "Grantee": {"Type": "CanonicalUser", "ID": "private-owner"},
+                    "Permission": "FULL_CONTROL",
+                }
+            ],
+        }
+        self.client.list_object_versions.return_value = {
+            "Versions": [],
+            "IsTruncated": False,
+        }
+        self.client.put_object.return_value = {
+            "VersionId": "v1",
+            "ResponseMetadata": {"HTTPStatusCode": 200},
+        }
+        self.client.get_object.side_effect = self.response
+        self.adapter = B2StorageAdapter(
+            self.ledger,
+            self.client,
+            PlaybackSigner(b"synthetic-signing-secret-32-bytes!"),
+        )
+
+    def response(self, **params):
+        self.assertEqual(params["Bucket"], BUCKET)
+        self.assertEqual(params["VersionId"], "v1")
+        data, status, headers = DATA, 200, {}
+        if "Range" in params:
+            start, end = map(int, params["Range"][6:].split("-"))
+            data, status = DATA[start : end + 1], 206
+            headers["ContentRange"] = f"bytes {start}-{end}/{len(DATA)}"
+        return {
+            "Body": io.BytesIO(data),
+            "VersionId": "v1",
+            "ContentLength": len(data),
+            "ResponseMetadata": {"HTTPStatusCode": status},
+            **headers,
+        }
+
+    def uploaded(self):
+        return self.adapter.upload("a", DATA)
+
+    def lease(self, object_id, owner="a", purpose="playback"):
+        url = self.adapter.playback_url(owner, object_id, purpose)
+        self.assertTrue(url.startswith("/api/b2/objects/"))
+        values = {key: items[0] for key, items in parse_qs(urlsplit(url).query).items()}
+        values["expires"] = int(values["expires"])
+        return values
+
+    def test_default_and_environment_cannot_enable_b2_or_delete(self):
+        with patch.dict(
+            "os.environ", {"VERVFY_B2_ENABLED": "1", "VERVFY_STORAGE_PROVIDER": "b2"}
+        ):
+            self.assertEqual(get_provider().provider_id, "supabase")
+            with self.assertRaises(B2Error):
+                configured_adapter()
+            with self.assertRaises(audio_store.StorageError):
+                get_provider("b2")
+        self.assertFalse(hasattr(self.adapter, "delete"))
+        self.assertFalse(hasattr(self.adapter, "delete_if_present"))
+
+    def test_upload_is_one_put_private_no_store_and_exact_version_verified(self):
+        object_id = self.uploaded()
+        self.assertEqual(self.ledger.owned("a", object_id).version, "v1")
+        self.assertEqual(self.client.put_object.call_count, 1)
+        args = self.client.put_object.call_args.kwargs
+        self.assertEqual(args["CacheControl"], CACHE_CONTROL)
+        self.assertNotIn("ACL", args)
+        self.assertEqual(self.ledger.charges, [("a", len(DATA))])
+
+    def test_failed_and_unknown_uploads_never_refund_or_retry(self):
+        for response in (
+            {"VersionId": "null"},
+            {"VersionId": "v1", "ResponseMetadata": {"HTTPStatusCode": 500}},
+        ):
+            self.client.put_object.return_value = response
+            with self.assertRaises(B2Error):
+                self.uploaded()
+        self.client.put_object.side_effect = TimeoutError("secret must not escape")
+        with self.assertRaisesRegex(B2Error, "allocation retained") as result:
+            self.uploaded()
+        self.assertNotIn("secret", str(result.exception))
+        self.assertEqual(self.client.put_object.call_count, 3)
+        self.assertEqual(len(self.ledger.objects), 3)
+        self.assertTrue(all(o.state == "held" for o in self.ledger.objects.values()))
+        self.client.delete_object.assert_not_called()
+
+    def test_public_acl_and_unaccounted_versions_block_put(self):
+        self.client.get_bucket_acl.return_value["Grants"].append(
+            {"Grantee": {"Type": "Group", "URI": "all-users"}}
+        )
+        with self.assertRaises(B2Error):
+            self.uploaded()
+        self.client.put_object.assert_not_called()
+        self.setUp()
+        for inventory in (
+            {"IsTruncated": True},
+            {"DeleteMarkers": [{}]},
+            {"Versions": [{"Key": "existing", "VersionId": "old", "Size": 10}]},
+        ):
+            self.client.list_object_versions.return_value = inventory
+            with self.assertRaises(B2Error):
+                self.uploaded()
+        self.client.put_object.assert_not_called()
+
+    def test_range_replays_each_charge_and_offline_is_full_verified_download(self):
+        object_id = self.uploaded()
+        values = self.lease(object_id)
+        for _ in range(2):
+            data, status, headers = self.adapter.content(
+                "a", object_id, **values, range_header="bytes=2-5"
+            )
+            self.assertEqual((data, status), (DATA[2:6], 206))
+            self.assertEqual(headers["Content-Range"], f"bytes 2-5/{len(DATA)}")
+        offline = self.lease(object_id, purpose="offline")
+        self.assertEqual(self.adapter.content("a", object_id, **offline)[0], DATA)
+        with self.assertRaises(B2Error):
+            self.adapter.content("a", object_id, **offline, range_header="bytes=0-1")
+        self.assertEqual(
+            self.ledger.charges,
+            [("a", len(DATA)), ("a", 4), ("a", 4), ("a", len(DATA))],
+        )
+
+    def test_signatures_bind_account_version_purpose_object_and_expiry(self):
+        object_id = self.uploaded()
+        values = self.lease(object_id)
+        before = self.client.get_object.call_count
+        with self.assertRaises(B2Error):
+            self.adapter.content("b", object_id, **values)
+        for override in (
+            {"purpose": "offline"},
+            {"signature": "0" * 64},
+            {"expires": 0},
+        ):
+            with self.assertRaises(B2Error):
+                self.adapter.content("a", object_id, **(values | override))
+        with (
+            patch("b2_storage.time.time", return_value=values["expires"]),
+            self.assertRaises(B2Error),
+        ):
+            self.adapter.content("a", object_id, **values)
+        self.assertEqual(self.client.get_object.call_count, before)
+        self.ledger.objects[object_id] = dataclasses.replace(
+            self.ledger.objects[object_id], version="v2"
+        )
+        with self.assertRaises(B2Error):
+            self.adapter.content("a", object_id, **values)
+
+    def test_ignored_range_wrong_version_checksum_truncation_and_oversize_fail_closed(
+        self,
+    ):
+        object_id = self.uploaded()
+        values = self.lease(object_id)
+        for changes in (
+            {"VersionId": "wrong"},
+            {"ContentLength": 0},
+            {"ContentRange": "bytes 0-1/99"},
+            {"ResponseMetadata": {"HTTPStatusCode": 200}},
+        ):
+            response = self.response(Bucket=BUCKET, VersionId="v1", Range="bytes=0-1")
+            body = response["Body"]
+            response.update(changes)
+            self.client.get_object.side_effect = None
+            self.client.get_object.return_value = response
+            with self.assertRaises(B2Error):
+                self.adapter.content("a", object_id, **values, range_header="bytes=0-1")
+            self.assertTrue(body.closed)
+        for data in (DATA[:-1], DATA + b"extra", b"X" * len(DATA)):
+            body = io.BytesIO(data)
+            self.client.get_object.return_value = {
+                "VersionId": "v1",
+                "ContentLength": len(DATA),
+                "Body": body,
+                "ResponseMetadata": {"HTTPStatusCode": 200},
+            }
+            with self.assertRaises(B2Error):
+                self.adapter.content("a", object_id, **values)
+            self.assertTrue(body.closed)
+
+    def test_bandwidth_denial_and_network_failure_are_charged_without_refund(self):
+        object_id = self.uploaded()
+        values = self.lease(object_id)
+        self.client.get_object.side_effect = TimeoutError("credential")
+        with self.assertRaises(B2Error):
+            self.adapter.content("a", object_id, **values)
+        self.assertEqual(len(self.ledger.charges), 2)
+        self.ledger.charge = Mock(side_effect=B2Error("quota"))
+        before = self.client.get_object.call_count
+        with self.assertRaises(B2Error):
+            self.adapter.content("a", object_id, **values)
+        self.assertEqual(self.client.get_object.call_count, before)
+
+    def test_range_parser(self):
+        for header, expected in [
+            ("bytes=2-", (2, 9)),
+            ("bytes=-3", (7, 9)),
+            ("bytes=0-999", (0, 9)),
+        ]:
+            self.assertEqual(parse_range(header, 10), expected)
+        for header in (
+            "bytes=0-1,3-4",
+            "bytes=-0",
+            "bytes=10-",
+            "bytes=5-2",
+            "bytes=-",
+            "garbage",
+        ):
+            with self.assertRaises(B2Error):
+                parse_range(header, 10)
+
+    def test_http_requires_current_session_even_for_previously_signed_url(self):
+        object_id = self.uploaded()
+        actor = {"id": "a"}
+
+        def require_user(request: Request):
+            if not actor:
+                raise HTTPException(401, "Sign in")
+            return actor
+
+        app = FastAPI()
+        app.include_router(build_router(self.adapter, require_user))
+        with TestClient(app) as client:
+            url = client.get(f"/api/b2/objects/{object_id}/lease").json()["url"]
+            response = client.get(url, headers={"Range": "bytes=2-5"})
+            self.assertEqual(response.status_code, 206)
+            self.assertEqual(response.content, DATA[2:6])
+            actor["id"] = "b"
+            self.assertEqual(client.get(url).status_code, 404)
+            actor.clear()
+            self.assertEqual(client.get(url).status_code, 401)
+
+
+class B2PostgresTests(unittest.TestCase):
+    migration_target = "0035_storage_providers"
+    account_snapshot = staticmethod(fixtures.StagingPostgresTests.account_snapshot)
+
+    @classmethod
+    def setUpClass(cls):
+        fixtures.StagingPostgresTests.setUpClass.__func__(cls)
+        cls.private = sa.create_engine(cls.url.set(username="migration_owner"))
+        cls.addClassCleanup(cls.private.dispose)
+        # Additive upgrade from the exact Phase 1 schema; snapshot every old row.
+        with cls.engine.connect() as c:
+            cls.before = cls.account_snapshot(c)
+        from alembic.config import Config
+
+        from alembic import command
+
+        with patch.dict(
+            "os.environ",
+            {
+                "DATABASE_URL": cls.migration_url,
+                "MIGRATION_DATABASE_URL": cls.migration_url,
+            },
+        ):
+            command.upgrade(Config(str(fixtures.ROOT / "alembic.ini")), "head")
+
+    def setUp(self):
+        # Retention cannot be reset in place. Each test owns a fresh synthetic schema
+        # restored by a rolled-back outer transaction, except concurrency tests.
+        self.ledger = PostgresLedger(self.private)
+
+    def policy(self, **values):
+        allowed = {
+            "storage_limit",
+            "tenant_limit",
+            "daily_limit",
+            "monthly_limit",
+            "tenant_daily_limit",
+            "tenant_monthly_limit",
+        }
+        assert set(values) <= allowed
+        with self.private.begin() as c:
+            for key, value in values.items():
+                c.execute(
+                    sa.text(f"UPDATE vervfy_b2.policy SET {key}=:value"),
+                    {"value": value},
+                )
+
+    def test_01_upgrade_preserves_accounts_and_runtime_cannot_access_ledger(self):
+        with self.engine.connect() as c:
+            self.assertEqual(self.account_snapshot(c), self.before)
+            self.assertFalse(
+                c.exec_driver_sql(
+                    "SELECT has_schema_privilege('app_runtime','vervfy_b2','USAGE')"
+                ).scalar_one()
+            )
+            for role in ("app_runtime", "storage_cleanup_worker", "google_auth_lookup"):
+                for table in ("policy", "objects", "egress"):
+                    self.assertFalse(
+                        c.execute(
+                            sa.text(
+                                "SELECT has_table_privilege(:role,:table,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE')"
+                            ),
+                            {"role": role, "table": "vervfy_b2." + table},
+                        ).scalar_one()
+                    )
+        with self.private.begin() as c:
+            self.assertEqual(
+                c.exec_driver_sql(
+                    "SELECT storage_limit FROM vervfy_b2.policy"
+                ).scalar_one(),
+                STORAGE_CEILING,
+            )
+            for table in ("policy", "objects", "egress"):
+                self.assertEqual(
+                    c.execute(
+                        sa.text(
+                            "SELECT relrowsecurity AND relforcerowsecurity FROM pg_class WHERE oid=to_regclass(:table)"
+                        ),
+                        {"table": "vervfy_b2." + table},
+                    ).scalar_one(),
+                    True,
+                )
+            with self.assertRaises(DBAPIError), c.begin_nested():
+                c.exec_driver_sql(
+                    "UPDATE vervfy_b2.policy SET storage_limit=9000000001"
+                )
+
+    def test_02_retained_attempts_tenant_and_global_storage_and_bandwidth(self):
+        self.policy(
+            storage_limit=10,
+            tenant_limit=6,
+            daily_limit=10,
+            monthly_limit=20,
+            tenant_daily_limit=6,
+            tenant_monthly_limit=12,
+        )
+        self.ledger.reserve("a", b"123456")
+        with self.assertRaises(B2Error):
+            self.ledger.reserve("a", b"x")
+        self.ledger.reserve("b", b"1234")
+        with self.assertRaises(B2Error):
+            self.ledger.reserve("b", b"x")
+        self.ledger.charge("a", 6)
+        with self.assertRaises(B2Error):
+            self.ledger.charge("a", 1)
+        self.ledger.charge("b", 4)
+        with self.assertRaises(B2Error):
+            self.ledger.charge("b", 1)
+        with self.private.begin() as c:
+            for table in ("objects", "egress"):
+                for statement in (
+                    f"DELETE FROM vervfy_b2.{table}",
+                    f"TRUNCATE vervfy_b2.{table}",
+                ):
+                    with self.assertRaises(DBAPIError), c.begin_nested():
+                        c.exec_driver_sql(statement)
+        self.policy(
+            storage_limit=STORAGE_CEILING,
+            tenant_limit=157286400,
+            daily_limit=250000000,
+            monthly_limit=1000000000,
+            tenant_daily_limit=100000000,
+            tenant_monthly_limit=500000000,
+        )
+
+    def test_03_concurrent_accounts_cannot_oversubscribe(self):
+        # Prior test retains ten bytes and ten egress bytes. Only one admission fits.
+        with self.private.connect() as c:
+            storage = int(
+                c.exec_driver_sql(
+                    "SELECT coalesce(sum(size),0) FROM vervfy_b2.objects"
+                ).scalar_one()
+            )
+            bandwidth = int(
+                c.exec_driver_sql(
+                    "SELECT coalesce(sum(bytes),0) FROM vervfy_b2.egress"
+                ).scalar_one()
+            )
+        for kind in ("storage", "bandwidth"):
+            self.policy(storage_limit=storage + 8, daily_limit=bandwidth + 8)
+            barrier = threading.Barrier(2)
+
+            def admit(owner, barrier=barrier, kind=kind):
+                barrier.wait(timeout=5)
+                try:
+                    if kind == "storage":
+                        self.ledger.reserve(owner, b"12345678")
+                    else:
+                        self.ledger.charge(owner, 8)
+                    return True
+                except B2Error:
+                    return False
+
+            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+                self.assertEqual(sorted(pool.map(admit, ("a", "b"))), [False, True])
+        self.policy(storage_limit=STORAGE_CEILING, daily_limit=250000000)
+
+    def test_04_version_and_identity_are_immutable(self):
+        obj = self.ledger.reserve("a", DATA)
+        with self.assertRaises(B2Error):
+            self.ledger.owned("b", obj.id)
+        self.ledger.ready(obj, "v1")
+        self.assertEqual(self.ledger.owned("a", obj.id).version, "v1")
+        with self.private.begin() as c:
+            for change in (
+                "owner='b'",
+                "size=1",
+                "version='v2'",
+                "state='held',version=NULL",
+            ):
+                with self.assertRaises(DBAPIError), c.begin_nested():
+                    c.execute(
+                        sa.text(f"UPDATE vervfy_b2.objects SET {change} WHERE id=:id"),
+                        {"id": obj.id},
+                    )
+        with self.assertRaises(B2Error):
+            self.ledger.ready(obj, "v2")
+
+    def test_05_invalid_accounts_and_isolation_fail_closed(self):
+        for owner in ("missing", "bad/owner", ""):
+            with self.assertRaises(B2Error):
+                self.ledger.reserve(owner, DATA)
+        strict = self.private.execution_options(isolation_level="REPEATABLE READ")
+        with self.assertRaises(B2Error):
+            PostgresLedger(strict).reserve("a", DATA)

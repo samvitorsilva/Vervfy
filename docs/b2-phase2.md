@@ -1,0 +1,107 @@
+# Phase 2: disabled B2 implementation
+
+Based on PR #33 head `27d48073269d09d346eee7e5e5a67856bb224594`.
+Supabase remains the default and the only registered application provider.
+`get_provider("b2")` and `configured_adapter()` fail closed, even if B2 environment
+variables are set. `server.py` does not import or mount the new router. No runtime
+role has access to the new private schema. Activation, grants and connection to
+existing track metadata require a separate reviewed change. This is dormant
+implementation, not a deployed or live-validated B2 rollout.
+
+## Destination and limits
+
+The adapter and database pin bucket `vervfy-aiudio`, region `us-east-005` and
+endpoint `https://s3.us-east-005.backblazeb2.com`. No production configuration,
+credentials, buckets, existing objects or UI files were read or changed.
+
+| Admission | Hard policy maximum/default |
+| --- | ---: |
+| B2 retained storage | 9,000,000,000 bytes (9 decimal GB) |
+| B2 retained storage per account | 157,286,400 bytes (150 MiB) |
+| Single upload | 67,108,864 bytes (64 MiB) |
+| B2 download payload per UTC day | 250,000,000 bytes |
+| B2 download payload per UTC calendar month | 1,000,000,000 bytes |
+| Per account per UTC day | 100,000,000 bytes |
+| Per account per UTC calendar month | 500,000,000 bytes |
+| Signed application playback lease | 60 seconds maximum |
+
+Policies may only be lowered within database check constraints. The private
+PostgreSQL ledger commits reservations before network I/O and serializes admission
+through a singleton row lock at READ COMMITTED. Upload failures, lost responses,
+verification failures, failed reads and client disconnects receive no refunds.
+All object states count. No automatic retry, multipart upload or deletion API is
+exposed. Retention triggers also reject DELETE/TRUNCATE and identity/version edits.
+A failed transaction commits neither a partial reservation nor a charge.
+
+These are B2-specific retained-byte and payload budgets; existing Supabase provider,
+global and tenant quotas remain enforced by Phase 1 without changes. B2 is not
+connected to that application admission path. Before any future activation,
+review combined account/installation budgets and provision a least-privilege
+capability rather than granting application access to the private tables.
+
+## S3 I/O, playback and offline downloads
+
+`b2_s3.build_s3_transport` uses explicit credentials only, SigV4, path addressing,
+3-second connection and 5-second socket read timeouts, no proxy/environment credential
+discovery and one SDK attempt. Event guards reject endpoint/bucket escapes,
+redirect/retry sends, deletion, ACL mutation and multipart operations. Optional SDK
+dependencies are hash-locked separately; application runtime dependencies stay intact.
+There is no client construction at startup. Do not log keys or playback URLs.
+
+Uploads get a newly allocated random UUID key once, are charged permanently, check
+private bucket ACL and complete version inventory, and require exact-version
+SHA-256 read-back before becoming ready. Unknown historical versions, duplicate
+versions, delete markers and truncated inventories block PUT. An ambiguous PUT is
+never retried with the same key. No create-only conditional PUT capability is
+assumed from S3 compatibility; immutable random allocations and single sends avoid
+reusing application keys. Other writers to the bucket must be prohibited before
+live validation; local accounting cannot constrain external writes or reads.
+
+Private signed **application** URLs bind owner, object, exact version, expiry and
+playback/offline purpose using a dedicated HMAC key. Every HTTP request requires a
+current authenticated session and ownership lookup. Every replay, seek, full read
+and upload verification is charged before S3 GET. Direct B2 presigned bearer URLs
+are deliberately never returned: replay outside the application would defeat
+bandwidth admission. S3 GET itself is privately authenticated with SigV4.
+
+Single, open-ended and suffix Range requests are normalized to bounded ranges.
+The adapter requires matching 206, Content-Range, length and version and closes
+response bodies on success and failure. Invalid/unsatisfiable ranges return 416
+only after ownership/signature checks. Full downloads additionally verify SHA-256.
+Responses preserve audio content type, Accept-Ranges and private/no-store headers.
+
+Offline-purpose leases require a complete checksum-verified download. Existing
+frontend offline/cache behavior is untouched; activation must map this download to
+its existing account-scoped cache and logout purge before claiming end-to-end B2
+offline browser support. No frontend cache relaxations were introduced.
+
+Budget scope is object payload admitted by the application, not HTTP/TLS overhead,
+ACL/inventory metadata, or unrelated provider traffic. A malformed server response
+may deliver a one-byte overflow probe before rejection. Socket deadlines plus a
+cooperative 30-second body-read deadline do not establish a hard whole-operation
+wall-clock bound. Before live validation, verify private/unsigned denial, actual
+version/Range behavior, restricted key permissions, provider-side budget controls
+and cancellation/deadline behavior against a separately authorized isolated bucket.
+No live validation is part of this change.
+
+## Migration and validation
+
+Revision `0036_b2_disabled` adds only the private B2 schema; it preserves Phase 1
+namespaces, existing object rows, account data, references, quota policies and
+physical cleanup barriers. New tables have FORCE RLS and scrubbed default table
+grants; no new runtime capabilities are granted. The old production runner only
+recognizes the exact additive source chain while retaining its explicit 0034 target
+and database pre/postflight gates. Nothing applies migrations on startup.
+
+New tests cover mocked S3 parameters, signatures, ownership, session revocation,
+Range/size/version/checksum rejection, full offline downloads, retained unknown
+uploads, endpoint/retry/delete guards, PostgreSQL RLS/ACL, migration preservation
+and concurrent quota admissions. A separate `b2-critical` CI job exercises those
+with existing security, session, playback, storage and migration regressions.
+Existing CI jobs and browser assertions remain active and unchanged.
+
+Local S3 mock/SDK tests passed (12 tests). The filesystem sandbox rejects Unix
+socket bind; PostgreSQL startup and threaded TestClient cannot execute there.
+Security/audio unit regressions also passed locally (34 tests including 9 B2 mocks).
+Socket-dependent validation is delegated to ordinary GitHub CI with synthetic
+credentials and disposable databases; see the Phase 2 PR checks for results.

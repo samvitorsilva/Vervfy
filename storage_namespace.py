@@ -115,6 +115,7 @@ def initialize_namespace(connection, binding: NamespaceBinding) -> NamespaceBind
             ("0031_cleanup_retry_limits",),
             ("0034_storage_byte_reservations",),
             ("0035_storage_providers",),
+            ("0036_b2_disabled",),
         }
         if tuple(revision) not in supported_revisions:
             raise RuntimeError(
