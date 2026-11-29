@@ -55,6 +55,7 @@ import password_reset
 import staging_guard
 import storage_lifecycle
 import upload_queue
+from b2_routes import account_enabled as b2_account_enabled
 from b2_routes import build_router as build_b2_router
 from b2_routes import issue_track_lease as issue_b2_track_lease
 from runtime_environment import runtime_environment
@@ -4837,7 +4838,7 @@ def track_playback_lease(
     # B2 is dormant unless a separately reviewed activation injects this
     # capability. Existing Supabase tracks and lease behavior remain the default.
     b2_adapter = getattr(request.app.state, "b2_storage_adapter", None)
-    if b2_adapter is not None:
+    if b2_adapter is not None and b2_account_enabled(user["id"]):
         b2_lease = issue_b2_track_lease(b2_adapter, track_id, request, user)
         if b2_lease is not None:
             return b2_lease

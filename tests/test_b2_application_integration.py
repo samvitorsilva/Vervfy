@@ -129,6 +129,26 @@ class B2ApplicationIntegrationTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIn(b"/storage/v1/object/sign/test", response.body)
 
+    def test_b2_account_allowlist_is_default_off_and_exact_match(self):
+        from b2_routes import account_enabled
+
+        self.assertFalse(account_enabled("a", enabled="0", accounts="a"))
+        self.assertFalse(account_enabled("a", enabled="1", accounts="ab"))
+        self.assertTrue(account_enabled("a", enabled="1", accounts="b, a"))
+
+    def test_disallowed_account_keeps_supabase_fallback(self):
+        track_id = "synthetic-track"
+        library = SimpleNamespace(audio_info=lambda _track: SimpleNamespace(storage_path="supabase/path"))
+        app = FastAPI()
+        app.state.b2_storage_adapter = self.adapter
+        with patch.object(server, "get_library", return_value=library), patch.object(
+            server.audio_security, "enabled", return_value=True
+        ), patch.object(server.audio_store, "create_audio_lease", return_value={"url": "/supabase"}), patch.dict(
+            "os.environ", {"VERVFY_B2_ENABLED": "1", "VERVFY_B2_ACCOUNT_ALLOWLIST": "someone-else"}
+        ):
+            response = server.track_playback_lease(track_id, self.request(app, {"sid": "sid"}), {"id": "a"})
+        self.assertIn(b"/supabase", response.body)
+
     def test_postgres_quota_sqlstate_maps_to_explicit_quota_error(self):
         error = SimpleNamespace(orig=SimpleNamespace(sqlstate="54000"))
         with self.assertRaises(B2QuotaError):
@@ -150,7 +170,9 @@ class B2ApplicationIntegrationTests(unittest.TestCase):
         track_id = hashlib.sha256(DATA).hexdigest()
         library = SimpleNamespace(
             audio_info=lambda requested: (
-                SimpleNamespace(size_bytes=len(DATA)) if requested == track_id else None
+                SimpleNamespace(size_bytes=len(DATA), storage_path="supabase/path")
+                if requested == track_id
+                else None
             )
         )
         session = {"user_id": "a", "sv": 1, "sid": "session-one"}
@@ -169,6 +191,7 @@ class B2ApplicationIntegrationTests(unittest.TestCase):
             require_csrf=lambda: None,
             require_writes=lambda: None,
             library_factory=lambda _owner: library,
+            b2_account_enabled=lambda owner: owner == "a",
         )
         app.include_router(
             router
@@ -188,6 +211,9 @@ class B2ApplicationIntegrationTests(unittest.TestCase):
 
         with patch.object(server, "get_library", return_value=library), patch.object(
             server.audio_security, "enabled", return_value=True
+        ), patch.dict(
+            "os.environ",
+            {"VERVFY_B2_ENABLED": "1", "VERVFY_B2_ACCOUNT_ALLOWLIST": "a"},
         ):
             lease = server.track_playback_lease(track_id, request, {"id": "a"})
         self.assertEqual(lease.status_code, 200)
@@ -248,6 +274,7 @@ class B2ApplicationIntegrationTests(unittest.TestCase):
             require_csrf=lambda: None,
             require_writes=lambda: None,
             library_factory=lambda _owner: library,
+            b2_account_enabled=lambda owner: owner == "a",
         )
         route = next(route for route in router.routes if route.path.endswith("/tracks/{track_id}/audio"))
         with self.assertRaises(HTTPException) as result:

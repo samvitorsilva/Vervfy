@@ -8,6 +8,7 @@ reviewed activation explicitly injects one.
 import hashlib
 import hmac
 import json
+import os
 import time
 from hashlib import sha256
 from urllib.parse import parse_qs, urlsplit
@@ -24,6 +25,17 @@ from fastapi import (
 from sqlalchemy.exc import SQLAlchemyError
 
 from b2_storage import AUDIO_TYPES, MAX_OBJECT, B2Error, B2QuotaError, B2RangeError
+
+
+def account_enabled(user_id, enabled=None, accounts=None):
+    """Fail closed unless B2 is enabled and the account is explicitly allowed."""
+    if enabled is None:
+        enabled = os.environ.get("VERVFY_B2_ENABLED", "0")
+    if accounts is None:
+        accounts = os.environ.get("VERVFY_B2_ACCOUNT_ALLOWLIST", "")
+    if enabled != "1" or not isinstance(user_id, str) or not user_id:
+        return False
+    return user_id in {item.strip() for item in accounts.split(",") if item.strip()}
 
 
 def _require_user(require_user):
@@ -83,6 +95,7 @@ def build_router(
     require_csrf=None,
     require_writes=None,
     library_factory=None,
+    b2_account_enabled=None,
 ):
     require_user = _require_user(require_user)
     if require_csrf is None:
@@ -99,6 +112,11 @@ def build_router(
         require_writes = require_storage_writes_enabled
     router = APIRouter(prefix="/api/b2/objects")
 
+    def authorized(user):
+        check = b2_account_enabled or account_enabled
+        if not check(user["id"]):
+            raise HTTPException(404, "B2 storage is disabled")
+
     @router.get("/{object_id}/lease")
     def lease(
         request: Request,
@@ -106,6 +124,9 @@ def build_router(
         purpose: str = "playback",
         user=Depends(require_user),
     ):
+        authorized(user)
+        if purpose != "playback":
+            raise HTTPException(404, "B2 offline access is disabled")
         current_adapter = _get_adapter(request, adapter)
         try:
             issued = int(time.time())
@@ -141,6 +162,9 @@ def build_router(
         request: Request,
         user=Depends(require_user),
     ):
+        authorized(user)
+        if purpose != "playback":
+            raise HTTPException(404, "B2 offline access is disabled")
         current_adapter = _get_adapter(request, adapter)
         sid = request.session.get("sid")
         if (
@@ -189,6 +213,7 @@ def build_router(
         This isolated route never replaces the Supabase reference. Mapping and
         shared retained-byte admission are enforced by the private DB functions.
         """
+        authorized(user)
         current_adapter = _get_adapter(request, adapter)
         if not isinstance(track_id, str) or len(track_id) != 64:
             raise HTTPException(404, "Track audio unavailable")
