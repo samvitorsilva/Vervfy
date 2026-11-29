@@ -35,6 +35,9 @@ def upgrade():
     )
 
     op.execute(f"GRANT USAGE ON SCHEMA vervfy_b2 TO {OWNER}, app_runtime")
+    # Functions must be owned by the narrowly privileged lifecycle role, but it
+    # only needs schema CREATE during this transactional migration.
+    op.execute(f"GRANT CREATE ON SCHEMA vervfy_b2 TO {OWNER}")
     op.execute("GRANT SELECT,UPDATE ON vervfy_b2.policy TO " + OWNER)
     op.execute("GRANT SELECT,INSERT,UPDATE ON vervfy_b2.objects TO " + OWNER)
     op.execute("GRANT SELECT,INSERT ON vervfy_b2.egress TO " + OWNER)
@@ -182,14 +185,15 @@ def upgrade():
     op.execute("""CREATE FUNCTION vervfy_b2.guard_track_link() RETURNS trigger
         LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $$
         BEGIN RAISE EXCEPTION 'B2 track references are retained and immutable' USING ERRCODE='55000'; END $$""")
+    op.execute("RESET ROLE")
+    op.execute(f"REVOKE CREATE ON SCHEMA vervfy_b2 FROM {OWNER}")
+    # The migration principal owns track_objects and attaches the guard triggers.
     op.execute(
         "CREATE TRIGGER b2_track_link_immutable BEFORE UPDATE OR DELETE ON vervfy_b2.track_objects FOR EACH ROW EXECUTE FUNCTION vervfy_b2.guard_track_link()"
     )
     op.execute(
         "CREATE TRIGGER b2_track_link_no_truncate BEFORE TRUNCATE ON vervfy_b2.track_objects FOR EACH STATEMENT EXECUTE FUNCTION vervfy_b2.guard_track_link()"
     )
-    op.execute("RESET ROLE")
-
     signatures = (
         "require_enabled_actor()",
         "reserve_object(uuid,bigint,text,text)",
