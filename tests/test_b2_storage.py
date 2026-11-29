@@ -12,7 +12,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import sqlalchemy as sa
 import test_staging_migrations as fixtures
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
 from sqlalchemy.exc import DBAPIError
 
@@ -145,6 +145,10 @@ class B2MockTests(unittest.TestCase):
         args = self.client.put_object.call_args.kwargs
         self.assertEqual(args["CacheControl"], CACHE_CONTROL)
         self.assertNotIn("ACL", args)
+        self.assertEqual(args["Key"], f"validation/{object_id}")
+        self.client.list_object_versions.assert_called_once_with(
+            Bucket=BUCKET, Prefix="validation/", MaxKeys=1000
+        )
         self.assertEqual(self.ledger.charges, [("a", len(DATA))])
 
     def test_failed_and_unknown_uploads_never_refund_or_retry(self):
@@ -294,24 +298,42 @@ class B2MockTests(unittest.TestCase):
 
     def test_http_requires_current_session_even_for_previously_signed_url(self):
         object_id = self.uploaded()
-        actor = {"id": "a"}
+        import server
 
-        def require_user(request: Request):
-            if not actor:
-                raise HTTPException(401, "Sign in")
-            return actor
-
+        session = {"user_id": "a", "sv": 1, "sid": "first"}
         app = FastAPI()
-        app.include_router(build_router(self.adapter, require_user))
-        with TestClient(app) as client:
-            url = client.get(f"/api/b2/objects/{object_id}/lease").json()["url"]
+
+        @app.middleware("http")
+        async def inject_test_cookie(request: Request, call_next):
+            request.scope["session"] = session.copy()
+            return await call_next(request)
+
+        app.include_router(build_router(self.adapter))
+        with (
+            patch.object(
+                server.user_store,
+                "get_by_id",
+                side_effect=lambda uid: {"id": uid, "session_version": 1},
+            ),
+            patch.object(server.session_store, "is_valid", return_value=True) as valid,
+            TestClient(app) as client,
+        ):
+            lease = client.get(f"/api/b2/objects/{object_id}/lease").json()
+            self.assertIn(lease["expiresAt"] - lease["serverTime"], (60, 61))
+            url = lease["url"]
             response = client.get(url, headers={"Range": "bytes=2-5"})
             self.assertEqual(response.status_code, 206)
             self.assertEqual(response.content, DATA[2:6])
-            actor["id"] = "b"
+            session["user_id"] = "b"
             self.assertEqual(client.get(url).status_code, 404)
-            actor.clear()
+            session.update(user_id="a", sid="second")
+            self.assertEqual(client.get(url).status_code, 403)
+            session["sid"] = "first"
+            valid.return_value = False
             self.assertEqual(client.get(url).status_code, 401)
+            self.assertEqual(
+                client.get(f"/api/b2/objects/{object_id}/lease").status_code, 401
+            )
 
 
 class B2PostgresTests(unittest.TestCase):
@@ -359,6 +381,31 @@ class B2PostgresTests(unittest.TestCase):
                     sa.text(f"UPDATE vervfy_b2.policy SET {key}=:value"),
                     {"value": value},
                 )
+
+    def test_00_combined_quota_blocks_each_provider_after_the_other(self):
+        for first_b2 in (False, True):
+            with self.engine.connect() as c:
+                c.execute(
+                    sa.text(
+                        "INSERT INTO vervfy_storage.namespaces VALUES (1,:id,'disposable-test','https://vervfy.invalid','synthetic',false)"
+                    ),
+                    {"id": uuid.uuid4()},
+                )
+                c.exec_driver_sql(
+                    "UPDATE vervfy_storage.quota_policy SET total_limit_bytes=10"
+                )
+                c.exec_driver_sql("SELECT set_config('app.current_user_id','a',true)")
+                b2 = sa.text(
+                    "INSERT INTO vervfy_b2.objects VALUES (:id,'a',6,repeat('0',64),'held',NULL,'audio/mpeg')"
+                )
+                supabase = sa.text(
+                    "SELECT * FROM vervfy_storage.reserve_sized_object('audio','mp3',6,100)"
+                )
+                first, second = (b2, supabase) if first_b2 else (supabase, b2)
+                c.execute(first, {"id": uuid.uuid4()})
+                with self.assertRaises(DBAPIError) as error:
+                    c.execute(second, {"id": uuid.uuid4()})
+                self.assertEqual(error.exception.orig.sqlstate, "54000")
 
     def test_01_upgrade_preserves_accounts_and_runtime_cannot_access_ledger(self):
         with self.engine.connect() as c:
@@ -515,7 +562,7 @@ class B2PostgresTests(unittest.TestCase):
                 remaining -= size
             c.execute(
                 sa.text("""INSERT INTO vervfy_b2.objects
-                VALUES (:id,'historical',:size,repeat('0',64),'held',NULL,'audio/mpeg')"""),
+                VALUES (:id,cast(:id as text),:size,repeat('0',64),'held',NULL,'audio/mpeg')"""),
                 rows,
             )
         self.ledger.reserve("a", b"x")

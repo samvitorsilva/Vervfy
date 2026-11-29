@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import re
 import threading
 from urllib.parse import urlsplit
 
-from b2_storage import BUCKET, ENDPOINT, REGION, B2Error
+from b2_storage import BUCKET, ENDPOINT, PREFIX, REGION, B2Error
 
 
 def build_s3_transport(access_key_id: str, secret_access_key: str):
@@ -38,6 +39,7 @@ def build_s3_transport(access_key_id: str, secret_access_key: str):
         ),
     )
     boundary = S3Boundary()
+    client.meta.events.register("before-parameter-build.s3", boundary.check_scope)
     client.meta.events.register("before-call.s3", boundary.begin_call)
     client.meta.events.register("before-send.s3", boundary.before_send)
     return client
@@ -46,6 +48,19 @@ def build_s3_transport(access_key_id: str, secret_access_key: str):
 class S3Boundary:
     def __init__(self):
         self.state = threading.local()
+
+    def check_scope(self, params, model, **kwargs):
+        if params.get("Bucket") != BUCKET:
+            raise B2Error("B2 bucket escape blocked")
+        if model.name == "ListObjectVersions" and params.get("Prefix") != PREFIX:
+            raise B2Error("B2 inventory prefix required")
+        if model.name in {"PutObject", "GetObject"}:
+            key = params.get("Key", "")
+            if not key.startswith(PREFIX) or not all(
+                re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*", part)
+                for part in key[len(PREFIX) :].split("/")
+            ):
+                raise B2Error("B2 object prefix required")
 
     def begin_call(self, model, **kwargs):
         if model.name not in {

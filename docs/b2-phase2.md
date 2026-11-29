@@ -12,7 +12,7 @@ implementation, not a deployed or live-validated B2 rollout.
 
 The adapter and database pin bucket `vervfy-aiudio`, region `us-east-005` and
 endpoint `https://s3.us-east-005.backblazeb2.com`. No production configuration,
-credentials, buckets, existing objects or UI files were read or changed.
+credentials or existing objects were changed. Inventory and object keys use the restricted validation/ prefix.
 
 | Admission | Hard policy maximum/default |
 | --- | ---: |
@@ -33,11 +33,9 @@ All object states count. No automatic retry, multipart upload or deletion API is
 exposed. Retention triggers also reject DELETE/TRUNCATE and identity/version edits.
 A failed transaction commits neither a partial reservation nor a charge.
 
-These are B2-specific retained-byte and payload budgets; existing Supabase provider,
-global and tenant quotas remain enforced by Phase 1 without changes. B2 is not
-connected to that application admission path. Before any future activation,
-review combined account/installation budgets and provision a least-privilege
-capability rather than granting application access to the private tables.
+Both providers check combined retained bytes under the global quota row lock.
+The aggregate limit is the lower of the configured installation limit and 9 GB.
+The aggregate tenant limit and each provider's own limits also apply.
 
 ## S3 I/O, playback and offline downloads
 
@@ -70,10 +68,11 @@ response bodies on success and failure. Invalid/unsatisfiable ranges return 416
 only after ownership/signature checks. Full downloads additionally verify SHA-256.
 Responses preserve audio content type, Accept-Ranges and private/no-store headers.
 
-Offline-purpose leases require a complete checksum-verified download. Existing
-frontend offline/cache behavior is untouched; activation must map this download to
-its existing account-scoped cache and logout purge before claiming end-to-end B2
-offline browser support. No frontend cache relaxations were introduced.
+The dormant HTTP router uses the application session resolver on lease and byte
+requests and binds each URL to the issuing session. The player renews the
+same-origin B2 lease 15 seconds before expiry. B2 offline audio and covers use
+AES-GCM with account, track and field as authenticated data. Local logout discards
+the browser key. Previously saved Supabase downloads retain their existing format.
 
 Budget scope is object payload admitted by the application, not HTTP/TLS overhead,
 ACL/inventory metadata, or unrelated provider traffic. A malformed server response
@@ -86,7 +85,7 @@ No live validation is part of this change.
 
 ## Migration and validation
 
-Revision `0036_b2_disabled` adds only the private B2 schema; it preserves Phase 1
+Revision `0036_b2_disabled` adds the private B2 schema and a combined quota trigger on managed storage; it preserves Phase 1
 namespaces, existing object rows, account data, references, quota policies and
 physical cleanup barriers. New tables have FORCE RLS and scrubbed default table
 grants; no new runtime capabilities are granted. The old production runner only

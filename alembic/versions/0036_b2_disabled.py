@@ -132,6 +132,59 @@ def upgrade():
         op.execute(
             f"CREATE TRIGGER b2_retained_table BEFORE TRUNCATE ON vervfy_b2.{table} FOR EACH STATEMENT EXECUTE FUNCTION vervfy_b2.guard_retention()"
         )
+    # Both providers serialize on Phase 1's existing global admission row.
+    # The isolated lifecycle role needs just the B2 columns used by this check.
+    owner = "vervfy_storage_lifecycle_owner"
+    op.execute(f"GRANT USAGE, CREATE ON SCHEMA vervfy_b2 TO {owner}")
+    op.execute(f"GRANT SELECT(owner,size) ON vervfy_b2.objects TO {owner}")
+    op.execute(
+        f"CREATE POLICY quota_reader ON vervfy_b2.objects FOR SELECT TO {owner} USING(true)"
+    )
+    op.execute(f"SET LOCAL ROLE {owner}")
+    op.execute("""CREATE FUNCTION vervfy_b2.check_combined_quota() RETURNS trigger
+        LANGUAGE plpgsql VOLATILE SECURITY DEFINER SET search_path=pg_catalog,pg_temp AS $$
+        DECLARE actor text; tenant_cap bigint; global_cap bigint;
+                total_used numeric; tenant_used numeric;
+        BEGIN
+            IF current_setting('transaction_isolation') <> 'read committed' THEN
+                RAISE EXCEPTION 'Quota requires READ COMMITTED' USING ERRCODE='55000';
+            END IF;
+            IF TG_TABLE_SCHEMA='vervfy_b2' THEN actor := NEW.owner;
+            ELSE actor := NEW.tenant_id; END IF;
+            SELECT tenant_limit_bytes,least(total_limit_bytes,9000000000)
+              INTO STRICT tenant_cap,global_cap FROM vervfy_storage.quota_policy WHERE id=1 FOR UPDATE;
+            IF EXISTS(SELECT 1 FROM vervfy_storage.objects WHERE reserved_bytes IS NULL) THEN
+                RAISE EXCEPTION 'Unknown retained allocation' USING ERRCODE='55000';
+            END IF;
+            SELECT coalesce(sum(bytes),0),coalesce(sum(bytes) FILTER(WHERE tenant=actor),0)
+              INTO total_used,tenant_used FROM (
+                SELECT reserved_bytes AS bytes,tenant_id AS tenant FROM vervfy_storage.objects
+                UNION ALL SELECT size,owner FROM vervfy_b2.objects
+              ) AS retained;
+            IF total_used>global_cap OR tenant_used>tenant_cap THEN
+                RAISE EXCEPTION 'Combined retained quota exceeded' USING ERRCODE='54000';
+            END IF;
+            RETURN NULL;
+        END $$""")
+    op.execute("REVOKE ALL ON FUNCTION vervfy_b2.check_combined_quota() FROM PUBLIC")
+    migration_role = bind.dialect.identifier_preparer.quote(
+        bind.execute(sa.text("SELECT session_user")).scalar_one()
+    )
+    op.execute(
+        f"GRANT EXECUTE ON FUNCTION vervfy_b2.check_combined_quota() TO {migration_role}"
+    )
+    op.execute("RESET ROLE")
+    op.execute(f"REVOKE CREATE ON SCHEMA vervfy_b2 FROM {owner}")
+    op.execute("""CREATE TRIGGER combined_b2_quota AFTER INSERT ON vervfy_b2.objects
+        FOR EACH ROW EXECUTE FUNCTION vervfy_b2.check_combined_quota()""")
+    op.execute("""CREATE TRIGGER combined_storage_quota AFTER INSERT OR UPDATE OF reserved_bytes
+        ON vervfy_storage.objects FOR EACH ROW WHEN (NEW.reserved_bytes IS NOT NULL)
+        EXECUTE FUNCTION vervfy_b2.check_combined_quota()""")
+    op.execute(f"SET LOCAL ROLE {owner}")
+    op.execute(
+        f"REVOKE EXECUTE ON FUNCTION vervfy_b2.check_combined_quota() FROM {migration_role}"
+    )
+    op.execute("RESET ROLE")
     # No runtime grants, deletion function, provider registration or enable flag.
 
 

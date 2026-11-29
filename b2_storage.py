@@ -20,6 +20,7 @@ import sqlalchemy as sa
 BUCKET = "vervfy-aiudio"
 REGION = "us-east-005"
 ENDPOINT = "https://s3.us-east-005.backblazeb2.com"
+PREFIX = "validation/"
 STORAGE_CEILING = 9_000_000_000  # decimal GB, including all retained attempts
 MAX_OBJECT = 64 * 1024 * 1024
 AUDIO_TYPES = {
@@ -56,7 +57,7 @@ class Object:
 
     @property
     def key(self):
-        return f"phase2/{self.id}"
+        return f"{PREFIX}{self.id}"
 
 
 class PostgresLedger:
@@ -299,7 +300,7 @@ class B2StorageAdapter:
             raise B2Error("B2 bucket must be private")
 
     def _inventory(self):
-        response = self.client.list_object_versions(Bucket=BUCKET, MaxKeys=1000)
+        response = self.client.list_object_versions(Bucket=BUCKET, Prefix=PREFIX, MaxKeys=1000)
         if (
             response.get("ResponseMetadata", {}).get("HTTPStatusCode") != 200
             or response.get("IsTruncated") is not False

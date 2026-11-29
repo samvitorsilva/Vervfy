@@ -84,6 +84,8 @@ function recordsFromServer(tracks: ServerTrack[]): TrackRecord[] {
 interface OfflineTrackRecord {
   id: string;
   accountId: string;
+  b2Session?: string;
+  sealed?: boolean;
   trackId: string;
   title: string;
   artist: string;
@@ -94,6 +96,8 @@ interface OfflineTrackRecord {
   cover?: Blob | null;
   dateAdded: number;
 }
+
+const B2_CACHE_SESSION = "vervfy:b2-cache-session";
 
 const OFFLINE_DATABASE = "auralis-db";
 const OFFLINE_DATABASE_VERSION = 2;
@@ -623,16 +627,37 @@ function openOfflineDatabase(): Promise<IDBDatabase> {
   });
 }
 
+// Only the session identifier is stored beside ciphertext. Logout drops the key in all tabs.
+async function transformOfflineBlob(blob: Blob, record: OfflineTrackRecord, field: string, decrypt: boolean): Promise<Blob> {
+  const secret = localStorage.getItem(B2_CACHE_SESSION);
+  if (!secret || secret.split(".")[0] !== record.b2Session) throw new Error("Offline session ended");
+  const key = await crypto.subtle.importKey("raw", Uint8Array.from(atob(secret.split(".")[1]), c => c.charCodeAt(0)),
+    "AES-GCM", false, ["encrypt", "decrypt"]);
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  const iv = decrypt ? bytes.slice(0, 12) : crypto.getRandomValues(new Uint8Array(12));
+  const params = { name: "AES-GCM", iv, additionalData: new TextEncoder().encode(JSON.stringify([record.accountId, record.trackId, field])) };
+  if (decrypt) return new Blob([await crypto.subtle.decrypt(params, key, bytes.subarray(12))], { type: blob.type });
+  return new Blob([iv, await crypto.subtle.encrypt(params, key, bytes)], { type: blob.type });
+}
+
+async function transformOfflineRecord(record: OfflineTrackRecord, decrypt: boolean): Promise<OfflineTrackRecord> {
+  if (!record.b2Session) return record;
+  const audio = await transformOfflineBlob(record.audio, record, "audio", decrypt);
+  const cover = record.cover && await transformOfflineBlob(record.cover, record, "cover", decrypt);
+  return { ...record, audio, cover, sealed: !decrypt };
+}
+
 async function readOfflineTracks(accountId: string): Promise<OfflineTrackRecord[]> {
   const database = await openOfflineDatabase();
-  return new Promise((resolve, reject) => {
+  const records = await new Promise<OfflineTrackRecord[]>((resolve, reject) => {
     const transaction = database.transaction(OFFLINE_STORE, "readonly");
-    const request = transaction.objectStore(OFFLINE_STORE).getAll();
+    const request = transaction.objectStore(OFFLINE_STORE).getAll(IDBKeyRange.bound(accountId + ":", accountId + ";", false, true));
     request.onsuccess = () => {
       resolve(
         (request.result as OfflineTrackRecord[]).filter(
           (record) =>
             record.accountId === accountId &&
+            (!record.b2Session || record.sealed && record.b2Session === localStorage.getItem(B2_CACHE_SESSION)?.split(".")[0]) &&
             typeof record.trackId === "string" &&
             record.audio instanceof Blob,
         ),
@@ -645,10 +670,16 @@ async function readOfflineTracks(accountId: string): Promise<OfflineTrackRecord[
       reject(transaction.error ?? new Error("Could not read offline tracks."));
     };
   });
+  return Promise.all(records.map(record => transformOfflineRecord(record, true)));
 }
 
 async function writeOfflineTrack(record: OfflineTrackRecord): Promise<void> {
+  record = await transformOfflineRecord(record, false);
   const database = await openOfflineDatabase();
+  if (record.b2Session && record.b2Session !== localStorage.getItem(B2_CACHE_SESSION)?.split(".")[0]) {
+    database.close();
+    throw new Error("Session ended");
+  }
   return new Promise((resolve, reject) => {
     const transaction = database.transaction(OFFLINE_STORE, "readwrite");
     transaction.objectStore(OFFLINE_STORE).put(record);
@@ -2500,6 +2531,13 @@ export default function LibraryApp() {
         return;
       }
 
+      let b2Session: string | undefined;
+      if (track.leaseUrl && new URL(track.leaseUrl, location.href).pathname.startsWith("/api/b2/objects/")) {
+        const cacheKey = localStorage.getItem(B2_CACHE_SESSION) ||
+          crypto.randomUUID() + "." + btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))));
+        localStorage.setItem(B2_CACHE_SESSION, cacheKey);
+        b2Session = cacheKey.split(".")[0];
+      }
       const downloadLease = track.leaseUrl ? new AudioLease(track.leaseUrl) : null;
       let source: string;
       try { source = downloadLease ? await downloadLease.source() : track.streamUrl; }
@@ -2523,6 +2561,7 @@ export default function LibraryApp() {
       await writeOfflineTrack({
         id: `${profile.id}:${track.id}`,
         accountId: profile.id,
+        b2Session,
         trackId: track.id,
         title: track.title,
         artist: track.artist,
