@@ -45,13 +45,13 @@ class B2S3TransportTests(unittest.TestCase):
                 },
                 {
                     "Bucket": BUCKET,
-                    "Key": "validation/test",
+                    "Key": "media/test",
                     "VersionId": "v1",
                     "Range": "bytes=0-1",
                 },
             )
             result = self.client.get_object(
-                Bucket=BUCKET, Key="validation/test", VersionId="v1", Range="bytes=0-1"
+                Bucket=BUCKET, Key="media/test", VersionId="v1", Range="bytes=0-1"
             )
             self.assertEqual(result["Body"].read(), b"ab")
             result["Body"].close()
@@ -60,7 +60,7 @@ class B2S3TransportTests(unittest.TestCase):
     def test_retry_redirect_and_physical_deletion_events_are_blocked(self):
         boundary = S3Boundary()
         boundary.begin_call(SimpleNamespace(name="GetObject"))
-        request = Mock(url=f"{ENDPOINT}/{BUCKET}/validation/test")
+        request = Mock(url=f"{ENDPOINT}/{BUCKET}/media/test")
         boundary.before_send(request)
         with self.assertRaises(B2Error):
             boundary.before_send(request)

@@ -10,10 +10,13 @@ export class AudioLease {
   private abort = new AbortController();
   private disposed = false;
   private inlineSource: string | null = null;
+  private b2Lease = false;
 
   private readonly b2Path: string | null;
 
-  private get renewalMargin(): number { return this.b2Path ? 15_000 : 120_000; }
+  private get renewalMargin(): number { return this.b2Path || this.b2Lease ? 15_000 : 120_000; }
+
+  get provider(): "b2" | "supabase" { return this.b2Lease ? "b2" : "supabase"; }
 
   constructor(private readonly endpoint: string) {
     const url = new URL(endpoint, window.location.href);
@@ -52,16 +55,23 @@ export class AudioLease {
           !("serverTime" in data) || typeof data.serverTime !== "number") {
         throw new Error("Invalid playback lease");
       }
+      const isB2 = "provider" in data && data.provider === "b2";
       const url = new URL(data.url, window.location.href);
       const validity = (data.expiresAt - data.serverTime) * 1000;
-      if (!Number.isFinite(validity) || validity <= this.renewalMargin || validity > (this.b2Path ? 61_000 : 901_000) ||
+      const margin = isB2 ? 15_000 : this.renewalMargin;
+      const validPath = isB2
+        ? /^\/api\/b2\/objects\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/content$/.test(url.pathname)
+        : this.b2Path ? url.origin === window.location.origin && url.pathname === this.b2Path
+          : url.pathname.startsWith("/storage/v1/object/sign/");
+      if (!Number.isFinite(validity) || validity <= margin || validity > (isB2 || this.b2Path ? 61_000 : 901_000) ||
           url.username || url.password || url.hash ||
           (url.protocol !== "https:" && !(window.location.hostname === "127.0.0.1" && url.hostname === "127.0.0.1")) ||
-          (this.b2Path ? url.origin !== window.location.origin || url.pathname !== this.b2Path : !url.pathname.startsWith("/storage/v1/object/sign/"))) {
+          ((isB2 || this.b2Path) && url.origin !== window.location.origin) || !validPath) {
         throw new Error("Invalid playback lease");
       }
-      const deadline = started + Math.min(validity, 900_000);
-      if (this.disposed || deadline - performance.now() <= this.renewalMargin) throw new Error("Playback lease unavailable");
+      this.b2Lease = isB2 || Boolean(this.b2Path);
+      const deadline = started + Math.min(validity, this.b2Lease ? 60_000 : 900_000);
+      if (this.disposed || deadline - performance.now() <= (this.b2Lease ? 15_000 : 120_000)) throw new Error("Playback lease unavailable");
       this.lease = { url: url.href, deadline };
       this.schedule();
       return url.href;
@@ -81,7 +91,7 @@ export class AudioLease {
     });
   }
 
-  invalidate(): void { this.lease = null; this.inlineSource = null; }
+  invalidate(): void { this.lease = null; this.inlineSource = null; this.b2Lease = false; }
 
   dispose(): void {
     this.disposed = true;
@@ -90,6 +100,7 @@ export class AudioLease {
     this.timer = null;
     this.lease = null;
     this.inlineSource = null;
+    this.b2Lease = false;
   }
 
   private schedule(retryDelay?: number): void {

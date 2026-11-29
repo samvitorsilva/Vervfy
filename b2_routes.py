@@ -15,19 +15,25 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from b2_storage import B2Error, B2RangeError
 
 
-def build_router(adapter, require_user=None):
+def _require_user(require_user):
     if require_user is None:
         from server import require_api_user
 
         require_user = require_api_user
-    router = APIRouter(prefix="/api/b2/objects")
+    return require_user
 
-    def session_proof(sid, signature):
-        return hmac.new(
-            adapter.signer.secret,
-            f"b2-session\n{sid}\n{signature}".encode(),
-            hashlib.sha256,
-        ).hexdigest()
+
+def _session_proof(adapter, sid, signature):
+    return hmac.new(
+        adapter.signer.secret,
+        f"b2-session\n{sid}\n{signature}".encode(),
+        hashlib.sha256,
+    ).hexdigest()
+
+
+def build_router(adapter, require_user=None):
+    require_user = _require_user(require_user)
+    router = APIRouter(prefix="/api/b2/objects")
 
     @router.get("/{object_id}/lease")
     def lease(
@@ -45,7 +51,7 @@ def build_router(adapter, require_user=None):
         if not sid:
             raise HTTPException(401, "Session required")
         params = parse_qs(urlsplit(url).query)
-        proof = session_proof(sid, params["signature"][0])
+        proof = _session_proof(adapter, sid, params["signature"][0])
         return Response(
             json.dumps(
                 {
@@ -72,7 +78,7 @@ def build_router(adapter, require_user=None):
         if (
             not sid
             or not session.isascii()
-            or not hmac.compare_digest(session, session_proof(sid, signature))
+            or not hmac.compare_digest(session, _session_proof(adapter, sid, signature))
         ):
             raise HTTPException(403, "Playback session expired")
         try:
@@ -97,6 +103,39 @@ def build_router(adapter, require_user=None):
             status_code=status,
             headers=headers,
             media_type="application/octet-stream",
+        )
+
+    return router
+
+
+def build_track_router(adapter, require_user=None):
+    """Dormant track lease endpoint matching the existing player URL contract."""
+    require_user = _require_user(require_user)
+    router = APIRouter()
+
+    @router.get("/api/tracks/{track_id}/playback-lease")
+    def lease(track_id: str, request: Request, user=Depends(require_user)):
+        try:
+            issued = int(time.time())
+            url = adapter.playback_url_for_track(user["id"], track_id)
+        except B2Error:
+            raise HTTPException(404, "Track audio unavailable") from None
+        sid = request.session.get("sid")
+        if not sid:
+            raise HTTPException(401, "Session required")
+        params = parse_qs(urlsplit(url).query)
+        proof = _session_proof(adapter, sid, params["signature"][0])
+        return Response(
+            json.dumps(
+                {
+                    "provider": "b2",
+                    "url": url + "&session=" + proof,
+                    "serverTime": issued,
+                    "expiresAt": int(params["expires"][0]),
+                }
+            ),
+            media_type="application/json",
+            headers={"Cache-Control": "private, no-store"},
         )
 
     return router

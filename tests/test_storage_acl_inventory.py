@@ -66,6 +66,8 @@ def inventory_connection(
     extra_effective_sequence=(),
     extra_effective_function=(),
     unsafe_schema=None,
+    b2_runtime_api=False,
+    runtime_direct_table=False,
 ):
     rows = [
         acl(OWNER, "SCHEMA", "vervfy_storage", "USAGE"),
@@ -95,6 +97,17 @@ def inventory_connection(
         for signature in EXECUTOR_FUNCTIONS
     )
     rows.extend(extra_acl)
+    if b2_runtime_api:
+        rows.append(acl(OWNER, "SCHEMA", "vervfy_b2", "USAGE"))
+        for table, privileges in {
+            "vervfy_b2.policy": ("SELECT", "UPDATE"),
+            "vervfy_b2.objects": ("SELECT", "INSERT", "UPDATE"),
+            "vervfy_b2.egress": ("SELECT", "INSERT"),
+            "vervfy_b2.track_objects": ("SELECT", "INSERT"),
+        }.items():
+            rows.extend(acl(OWNER, "TABLE", table, p) for p in privileges)
+        for column in ("user_id", "id"):
+            rows.append(acl(OWNER, "COLUMN", f"public.tracks.{column}", "SELECT"))
 
     ownership = [
         SimpleNamespace(
@@ -105,6 +118,25 @@ def inventory_connection(
         for signature in OWNER_FUNCTIONS
     ]
     ownership.extend(extra_owner)
+    b2_functions = (
+        "check_combined_quota()",
+        "guard_track_link()",
+        "require_enabled_actor()",
+        "reserve_object(p_id uuid, p_size bigint, p_digest text, p_content_type text)",
+        "mark_object_ready(p_id uuid, p_version text)",
+        "get_object(p_id uuid)",
+        "inventory_match(p_id uuid, p_size bigint, p_version text)",
+        "charge_egress(p_bytes bigint)",
+        "reserve_track_object(p_id uuid, p_track text, p_size bigint, p_digest text, p_content_type text)",
+        "get_track_object(p_track text)",
+    )
+    if b2_runtime_api:
+        ownership.extend(
+            SimpleNamespace(
+                role_name=OWNER, object_type="FUNCTION", object_name="vervfy_b2." + name
+            )
+            for name in b2_functions
+        )
 
     first = MagicMock()
     first.all.return_value = rows
@@ -115,7 +147,23 @@ def inventory_connection(
     effective_sequences = MagicMock()
     effective_sequences.all.return_value = list(extra_effective_sequence)
     effective_functions = MagicMock()
-    effective_functions.all.return_value = list(extra_effective_function)
+    effective_functions.all.return_value = (
+        list(extra_effective_function)
+        + [
+            SimpleNamespace(role_name=OWNER, object_name="vervfy_b2." + name)
+            for name in b2_functions
+        ]
+        if b2_runtime_api
+        else list(extra_effective_function)
+    )
+    runtime_functions = MagicMock()
+    runtime_functions.scalars.return_value.all.return_value = [
+        "vervfy_b2." + name for name in b2_functions[3:]
+    ]
+    runtime_schema = MagicMock()
+    runtime_schema.scalar_one.return_value = True
+    runtime_direct = MagicMock()
+    runtime_direct.scalar_one.return_value = runtime_direct_table
     schema_create = MagicMock()
     schema_create.first.return_value = unsafe_schema
     owned = MagicMock()
@@ -126,10 +174,20 @@ def inventory_connection(
     installed_revision = MagicMock()
     installed_revision.scalars.return_value.all.return_value = [revision]
     connection = MagicMock()
-    connection.execute.side_effect = [
-        first, installed_revision, effective_relations, effective_columns, effective_sequences,
-        effective_functions, schema_create, owned, default_acls,
+    calls = [
+        first,
+        installed_revision,
+        effective_relations,
+        effective_columns,
+        effective_sequences,
+        effective_functions,
+        schema_create,
+        owned,
+        default_acls,
     ]
+    if b2_runtime_api:
+        calls[6:6] = [runtime_functions, runtime_schema, runtime_direct]
+    connection.execute.side_effect = calls
     return connection
 
 
@@ -187,7 +245,9 @@ class StorageAclInventoryTests(unittest.TestCase):
             role_name=WORKER,
             object_name="public.unreviewed_function()",
         )
-        with self.assertRaisesRegex(RuntimeError, "Unexpected effective storage capability function"):
+        with self.assertRaisesRegex(
+            RuntimeError, "Unexpected effective storage capability function"
+        ):
             check(inventory_connection(extra_effective_function=(extra,)))
 
     def test_rejects_effective_schema_create(self):
@@ -214,20 +274,52 @@ class StorageAclInventoryTests(unittest.TestCase):
             check(inventory_connection(extra_effective_sequence=(extra,)))
 
 
-
 class QuotaAclInventoryTests(unittest.TestCase):
+    def test_accepts_exact_disabled_b2_track_runtime_capability(self):
+        check(
+            inventory_connection(
+                revision="0037_b2_track_runtime_api", b2_runtime_api=True
+            )
+        )
+
+    def test_rejects_any_direct_b2_runtime_table_privilege(self):
+        with self.assertRaisesRegex(RuntimeError, "direct table access"):
+            check(
+                inventory_connection(
+                    revision="0037_b2_track_runtime_api",
+                    b2_runtime_api=True,
+                    runtime_direct_table=True,
+                )
+            )
+
     def test_quota_owner_permissions_require_exact_reviewed_revision(self):
-        entries = tuple(acl(OWNER, "TABLE", "vervfy_storage.quota_policy", p)
-                        for p in ("SELECT", "UPDATE"))
-        check(inventory_connection(revision="0034_storage_byte_reservations", extra_acl=entries))
+        entries = tuple(
+            acl(OWNER, "TABLE", "vervfy_storage.quota_policy", p)
+            for p in ("SELECT", "UPDATE")
+        )
+        check(
+            inventory_connection(
+                revision="0034_storage_byte_reservations", extra_acl=entries
+            )
+        )
         for revision in ("0033_cleanup_claims_disabled", "future_revision"):
             with self.assertRaisesRegex(RuntimeError, "Unexpected direct storage"):
                 check(inventory_connection(revision=revision, extra_acl=entries))
 
     def test_quota_table_extra_privileges_still_fail_closed(self):
-        for role, privilege in ((OWNER, "DELETE"), (EXECUTOR, "SELECT"), (WORKER, "UPDATE")):
+        for role, privilege in (
+            (OWNER, "DELETE"),
+            (EXECUTOR, "SELECT"),
+            (WORKER, "UPDATE"),
+        ):
             with self.assertRaisesRegex(RuntimeError, "Unexpected direct storage"):
-                check(inventory_connection(
-                    revision="0034_storage_byte_reservations",
-                    extra_acl=(acl(role, "TABLE", "vervfy_storage.quota_policy", privilege),),
-                ))
+                check(
+                    inventory_connection(
+                        revision="0034_storage_byte_reservations",
+                        extra_acl=(
+                            acl(
+                                role, "TABLE", "vervfy_storage.quota_policy", privilege
+                            ),
+                        ),
+                    )
+                )

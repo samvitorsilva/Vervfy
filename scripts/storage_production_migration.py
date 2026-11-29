@@ -204,10 +204,25 @@ def validate_migration_chain() -> None:
     heads = script.get_heads()
     # Recognize only the reviewed additive source revision. This runner still
     # upgrades explicitly to 0034; database pre/postflight rejects 0035 and later.
-    if heads == ["0036_b2_disabled"] and chain and chain[0].down_revision == "0035_storage_providers":
+    if (
+        heads == ["0037_b2_track_runtime_api"]
+        and chain
+        and chain[0].down_revision == "0036_b2_disabled"
+    ):
+        chain = chain[1:]
+        heads = ["0036_b2_disabled"]
+    if (
+        heads == ["0036_b2_disabled"]
+        and chain
+        and chain[0].down_revision == "0035_storage_providers"
+    ):
         chain = chain[1:]
         heads = ["0035_storage_providers"]
-    if heads == ["0035_storage_providers"] and chain and chain[0].down_revision == TARGET_REVISION:
+    if (
+        heads == ["0035_storage_providers"]
+        and chain
+        and chain[0].down_revision == TARGET_REVISION
+    ):
         chain = chain[1:]
         heads = [TARGET_REVISION]
     if (
@@ -719,11 +734,19 @@ def _check_storage_acl_inventory(
 
     # Recognize only the exact reviewed quota migration, not arbitrary future
     # schemas. This inventory is read-only and never creates or restores grants.
-    installed_revision = connection.execute(
-        text("SELECT version_num FROM public.alembic_version")
-    ).scalars().all()
-    provider_aware = installed_revision in (["0035_storage_providers"], ["0036_b2_disabled"])
-    quota_aware = provider_aware or installed_revision == ["0034_storage_byte_reservations"]
+    installed_revision = (
+        connection.execute(text("SELECT version_num FROM public.alembic_version"))
+        .scalars()
+        .all()
+    )
+    provider_aware = installed_revision in (
+        ["0035_storage_providers"],
+        ["0036_b2_disabled"],
+        ["0037_b2_track_runtime_api"],
+    )
+    quota_aware = provider_aware or installed_revision == [
+        "0034_storage_byte_reservations"
+    ]
 
     actual = {
         (
@@ -755,15 +778,42 @@ def _check_storage_acl_inventory(
                 (owner, "TABLE", "vervfy_storage.quota_policy", privilege, False)
             )
 
-    combined_quota = installed_revision == ["0036_b2_disabled"]
+    combined_quota = installed_revision in (
+        ["0036_b2_disabled"],
+        ["0037_b2_track_runtime_api"],
+    )
+    b2_runtime_api = installed_revision == ["0037_b2_track_runtime_api"]
     if combined_quota:
         allowed.add((owner, "SCHEMA", "vervfy_b2", "USAGE", False))
         for column in ("owner", "size"):
-            allowed.add((owner, "COLUMN", f"vervfy_b2.objects.{column}", "SELECT", False))
+            allowed.add(
+                (owner, "COLUMN", f"vervfy_b2.objects.{column}", "SELECT", False)
+            )
+
+    if b2_runtime_api:
+        for privilege in ("SELECT", "UPDATE"):
+            allowed.add((owner, "TABLE", "vervfy_b2.policy", privilege, False))
+        for table, privileges in {
+            "vervfy_b2.objects": ("SELECT", "INSERT", "UPDATE"),
+            "vervfy_b2.egress": ("SELECT", "INSERT"),
+            "vervfy_b2.track_objects": ("SELECT", "INSERT"),
+        }.items():
+            for privilege in privileges:
+                allowed.add((owner, "TABLE", table, privilege, False))
+        for column in ("public.tracks.user_id", "public.tracks.id"):
+            allowed.add((owner, "COLUMN", column, "SELECT", False))
 
     if provider_aware:
         for privilege in ("SELECT", "UPDATE"):
-            allowed.add((owner, "TABLE", "vervfy_storage.provider_quota_policy", privilege, False))
+            allowed.add(
+                (
+                    owner,
+                    "TABLE",
+                    "vervfy_storage.provider_quota_policy",
+                    privilege,
+                    False,
+                )
+            )
 
     for table, column in (
         ("public.users", "id"),
@@ -868,7 +918,19 @@ def _check_storage_acl_inventory(
 
     if provider_aware:
         for privilege in ("SELECT", "UPDATE"):
-            effective_allowed.add((owner, "vervfy_storage.provider_quota_policy", privilege))
+            effective_allowed.add(
+                (owner, "vervfy_storage.provider_quota_policy", privilege)
+            )
+
+    if b2_runtime_api:
+        for table, privileges in {
+            "vervfy_b2.policy": ("SELECT", "UPDATE"),
+            "vervfy_b2.objects": ("SELECT", "INSERT", "UPDATE"),
+            "vervfy_b2.egress": ("SELECT", "INSERT"),
+            "vervfy_b2.track_objects": ("SELECT", "INSERT"),
+        }.items():
+            for privilege in privileges:
+                effective_allowed.add((owner, table, privilege))
 
     unexpected_effective = {
         (row.role_name, row.object_name, row.privilege_type)
@@ -911,6 +973,13 @@ def _check_storage_acl_inventory(
         (owner, "public.artist_photos.storage_path", "SELECT"),
         (owner, "public.upload_jobs.storage_path", "SELECT"),
     }
+    if b2_runtime_api:
+        expected_columns.update(
+            {
+                (owner, "public.tracks.user_id", "SELECT"),
+                (owner, "public.tracks.id", "SELECT"),
+            }
+        )
     unexpected_columns = {
         (row.role_name, row.object_name, row.privilege_type)
         for row in effective_columns
@@ -971,6 +1040,22 @@ def _check_storage_acl_inventory(
         for role in (executor, worker)
         for signature in executor_functions
     }
+    if b2_runtime_api:
+        expected_function_access.update(
+            (owner, "vervfy_b2." + signature)
+            for signature in (
+                "check_combined_quota()",
+                "guard_track_link()",
+                "require_enabled_actor()",
+                "reserve_object(p_id uuid, p_size bigint, p_digest text, p_content_type text)",
+                "mark_object_ready(p_id uuid, p_version text)",
+                "get_object(p_id uuid)",
+                "inventory_match(p_id uuid, p_size bigint, p_version text)",
+                "charge_egress(p_bytes bigint)",
+                "reserve_track_object(p_id uuid, p_track text, p_size bigint, p_digest text, p_content_type text)",
+                "get_track_object(p_track text)",
+            )
+        )
     actual_function_access = {
         (row.role_name, row.object_name) for row in effective_functions
     }
@@ -983,6 +1068,54 @@ def _check_storage_acl_inventory(
                 for role, name in sorted(unexpected_function_access)[:3]
             )
         )
+
+    if b2_runtime_api:
+        runtime_functions = (
+            connection.execute(
+                text("""
+            SELECT n.nspname::text || '.' || p.proname::text || '(' ||
+                pg_catalog.pg_get_function_identity_arguments(p.oid) || ')'
+            FROM pg_catalog.pg_proc p
+            JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
+            WHERE n.nspname='vervfy_b2'
+              AND pg_catalog.has_function_privilege('app_runtime',p.oid,'EXECUTE')
+        """)
+            )
+            .scalars()
+            .all()
+        )
+        expected_runtime_functions = {
+            "vervfy_b2." + signature
+            for signature in (
+                "reserve_object(p_id uuid, p_size bigint, p_digest text, p_content_type text)",
+                "mark_object_ready(p_id uuid, p_version text)",
+                "get_object(p_id uuid)",
+                "inventory_match(p_id uuid, p_size bigint, p_version text)",
+                "charge_egress(p_bytes bigint)",
+                "reserve_track_object(p_id uuid, p_track text, p_size bigint, p_digest text, p_content_type text)",
+                "get_track_object(p_track text)",
+            )
+        }
+        if set(runtime_functions) != expected_runtime_functions:
+            raise RuntimeError(
+                "B2 runtime function privileges differ from the reviewed allowlist"
+            )
+        if not connection.execute(
+            text(
+                "SELECT pg_catalog.has_schema_privilege('app_runtime','vervfy_b2','USAGE')"
+            )
+        ).scalar_one():
+            raise RuntimeError("B2 runtime schema usage is missing")
+        direct_table_access = connection.execute(
+            text("""
+            SELECT pg_catalog.has_table_privilege('app_runtime','vervfy_b2.policy','SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
+                OR pg_catalog.has_table_privilege('app_runtime','vervfy_b2.objects','SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
+                OR pg_catalog.has_table_privilege('app_runtime','vervfy_b2.egress','SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
+                OR pg_catalog.has_table_privilege('app_runtime','vervfy_b2.track_objects','SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
+        """)
+        ).scalar_one()
+        if direct_table_access:
+            raise RuntimeError("B2 runtime has direct table access")
 
     unsafe_schema_create = connection.execute(
         text("""
@@ -1046,6 +1179,21 @@ def _check_storage_acl_inventory(
     }
     if combined_quota:
         expected_owned_functions.add("vervfy_b2.check_combined_quota()")
+    if b2_runtime_api:
+        expected_owned_functions.update(
+            "vervfy_b2." + signature
+            for signature in (
+                "guard_track_link()",
+                "require_enabled_actor()",
+                "reserve_object(p_id uuid, p_size bigint, p_digest text, p_content_type text)",
+                "mark_object_ready(p_id uuid, p_version text)",
+                "get_object(p_id uuid)",
+                "inventory_match(p_id uuid, p_size bigint, p_version text)",
+                "charge_egress(p_bytes bigint)",
+                "reserve_track_object(p_id uuid, p_track text, p_size bigint, p_digest text, p_content_type text)",
+                "get_track_object(p_track text)",
+            )
+        )
     unexpected_ownership = [
         (row.role_name, row.object_type, row.object_name)
         for row in ownership

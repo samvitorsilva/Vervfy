@@ -98,14 +98,14 @@ test("downloaded audio works offline and logout unloads its blob without deletin
 
 test("B2 offline playback unlocks saved bytes until local logout", async ({ page, context }) => {
   const object = "/api/b2/objects/11111111-1111-4111-8111-111111111111";
-  await page.route("**" + object + "/lease", route => route.fulfill({ json: {
-    url: object + "/content?signature=mock", serverTime: 100, expiresAt: 160,
+  await page.route("**/api/tracks/playwright-track-1/playback-lease", route => route.fulfill({ json: {
+    provider: "b2", url: object + "/content?signature=mock", serverTime: 100, expiresAt: 160,
   } }));
   await page.route("**" + object + "/content?*", async route => {
     const media = await route.fetch({ url: "http://127.0.0.1:8100/storage/v1/object/sign/songs/playwright-track-1.wav?token=local-b2-fixture", maxRedirects: 0 });
     await route.fulfill({ response: media });
   });
-  await library(page, object + "/lease");
+  await library(page, "/api/tracks/playwright-track-1/playback-lease");
   await page.getByRole("button", { name: "Play Security fixture", exact: true }).click();
   await expect.poll(async () => (await audioState(page)).time).toBeGreaterThan(0);
   await page.getByRole("button", { name: "Download for offline listening", exact: true }).click();

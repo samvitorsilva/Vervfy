@@ -2531,17 +2531,21 @@ export default function LibraryApp() {
         return;
       }
 
+      const downloadLease = track.leaseUrl ? new AudioLease(track.leaseUrl) : null;
+      let source: string;
+      let sourceProvider: "b2" | "supabase" = "supabase";
+      try {
+        source = downloadLease ? await downloadLease.source() : track.streamUrl;
+        sourceProvider = downloadLease?.provider ?? "supabase";
+      }
+      finally { downloadLease?.dispose(); }
       let b2Session: string | undefined;
-      if (track.leaseUrl && new URL(track.leaseUrl, location.href).pathname.startsWith("/api/b2/objects/")) {
+      if (sourceProvider === "b2") {
         const cacheKey = localStorage.getItem(B2_CACHE_SESSION) ||
           crypto.randomUUID() + "." + btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))));
         localStorage.setItem(B2_CACHE_SESSION, cacheKey);
         b2Session = cacheKey.split(".")[0];
       }
-      const downloadLease = track.leaseUrl ? new AudioLease(track.leaseUrl) : null;
-      let source: string;
-      try { source = downloadLease ? await downloadLease.source() : track.streamUrl; }
-      finally { downloadLease?.dispose(); }
       if (sessionEndedRef.current) return;
       downloadAbortRef.current ??= new AbortController();
       const audioResponse = await expectOk(await apiFetch(source, {

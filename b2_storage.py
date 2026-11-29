@@ -20,7 +20,7 @@ import sqlalchemy as sa
 BUCKET = "vervfy-aiudio"
 REGION = "us-east-005"
 ENDPOINT = "https://s3.us-east-005.backblazeb2.com"
-PREFIX = "validation/"
+PREFIX = "media/"
 STORAGE_CEILING = 9_000_000_000  # decimal GB, including all retained attempts
 MAX_OBJECT = 64 * 1024 * 1024
 AUDIO_TYPES = {
@@ -72,22 +72,6 @@ class PostgresLedger:
             raise B2Error("B2 requires the private PostgreSQL ledger")
         self.engine = engine
 
-    def _policy(self, c):
-        if c.get_isolation_level() != "READ COMMITTED":
-            raise B2Error("B2 admission requires READ COMMITTED")
-        row = (
-            c.execute(sa.text("SELECT * FROM vervfy_b2.policy WHERE id=1 FOR UPDATE"))
-            .mappings()
-            .one()
-        )
-        if (row["bucket"], row["region"], row["endpoint"]) != (
-            BUCKET,
-            REGION,
-            ENDPOINT,
-        ):
-            raise B2Error("B2 destination mismatch")
-        return row
-
     def reserve(self, owner, data, content_type="audio/mpeg"):
         if not isinstance(owner, str) or not re.fullmatch(
             r"[A-Za-z0-9_-]{1,32}", owner
@@ -107,57 +91,80 @@ class PostgresLedger:
             content_type,
         )
         with self.engine.begin() as c:
-            p = self._policy(c)
-            if not c.execute(
-                sa.text("SELECT 1 FROM public.users WHERE id=:owner"), {"owner": owner}
-            ).scalar():
-                raise B2Error("Account context required")
-            total, tenant = c.execute(
-                sa.text("""SELECT coalesce(sum(size),0),
-                coalesce(sum(size) FILTER(WHERE owner=:owner),0) FROM vervfy_b2.objects"""),
-                {"owner": owner},
-            ).one()
-            if (
-                total + obj.size > min(p["storage_limit"], STORAGE_CEILING)
-                or tenant + obj.size > p["tenant_limit"]
-            ):
-                raise B2Error("Retained B2 storage ceiling reached")
+            self._set_actor(c, owner)
             c.execute(
-                sa.text(
-                    "INSERT INTO vervfy_b2.objects VALUES (:id,:owner,:size,:digest,'held',NULL,:content_type)"
-                ),
+                sa.text("SELECT vervfy_b2.reserve_object(:id,:size,:digest,:type)"),
                 {
                     "id": obj.id,
-                    "owner": owner,
                     "size": obj.size,
                     "digest": obj.digest,
-                    "content_type": content_type,
+                    "type": content_type,
                 },
             )
         return obj
 
+    def reserve_track(self, owner, track_id, data, content_type="audio/mpeg"):
+        if not isinstance(owner, str) or not re.fullmatch(
+            r"[A-Za-z0-9_-]{1,32}", owner
+        ):
+            raise B2Error("Account context required")
+        if not isinstance(track_id, str) or not 0 < len(track_id) <= 64:
+            raise B2Error("Track context required")
+        if not isinstance(data, bytes) or not 0 < len(data) <= MAX_OBJECT:
+            raise B2Error("B2 object size is invalid")
+        if content_type not in AUDIO_TYPES:
+            raise B2Error("Unsupported audio content type")
+        obj = Object(
+            uuid.uuid4(),
+            owner,
+            len(data),
+            hashlib.sha256(data).hexdigest(),
+            "held",
+            None,
+            content_type,
+        )
+        with self.engine.begin() as c:
+            self._set_actor(c, owner)
+            c.execute(
+                sa.text(
+                    "SELECT vervfy_b2.reserve_track_object(:id,:track,:size,:digest,:type)"
+                ),
+                {
+                    "id": obj.id,
+                    "track": track_id,
+                    "size": obj.size,
+                    "digest": obj.digest,
+                    "type": content_type,
+                },
+            )
+        return obj
+
+    @staticmethod
+    def _set_actor(connection, owner):
+        connection.execute(
+            sa.text("SELECT set_config('app.current_user_id',:owner,true)"),
+            {"owner": owner},
+        )
+
     def ready(self, obj, version):
         with self.engine.begin() as c:
-            result = c.execute(
-                sa.text("""UPDATE vervfy_b2.objects SET state='ready',version=:version
-                WHERE id=:id AND owner=:owner AND state='held'"""),
-                {"id": obj.id, "owner": obj.owner, "version": version},
+            self._set_actor(c, obj.owner)
+            c.execute(
+                sa.text("SELECT vervfy_b2.mark_object_ready(:id,:version)"),
+                {"id": obj.id, "version": version},
             )
-            if result.rowcount != 1:
-                raise B2Error("B2 allocation is not held")
 
     def owned(self, owner, object_id):
         try:
             object_id = uuid.UUID(str(object_id))
         except (ValueError, TypeError, AttributeError):
             raise B2Error("Object unavailable") from None
-        with self.engine.connect() as c:
+        with self.engine.begin() as c:
+            self._set_actor(c, owner)
             row = (
                 c.execute(
-                    sa.text(
-                        "SELECT * FROM vervfy_b2.objects WHERE id=:id AND owner=:owner AND state='ready'"
-                    ),
-                    {"id": object_id, "owner": owner},
+                    sa.text("SELECT * FROM vervfy_b2.get_object(:id)"),
+                    {"id": object_id},
                 )
                 .mappings()
                 .one_or_none()
@@ -166,42 +173,37 @@ class PostgresLedger:
             raise B2Error("Object unavailable")
         return Object(**row)
 
-    def inventory(self):
-        with self.engine.connect() as c:
-            rows = c.execute(sa.text("SELECT * FROM vervfy_b2.objects")).mappings()
-            return {obj.key: obj for obj in (Object(**row) for row in rows)}
+    def inventory_match(self, owner, object_id, size, version):
+        with self.engine.begin() as c:
+            self._set_actor(c, owner)
+            return c.execute(
+                sa.text("SELECT vervfy_b2.inventory_match(:id,:size,:version)"),
+                {"id": object_id, "size": size, "version": version},
+            ).scalar_one()
+
+    def track_object(self, owner, track_id):
+        with self.engine.begin() as c:
+            self._set_actor(c, owner)
+            row = (
+                c.execute(
+                    sa.text("SELECT * FROM vervfy_b2.get_track_object(:track)"),
+                    {"track": track_id},
+                )
+                .mappings()
+                .one_or_none()
+            )
+        if row is None:
+            raise B2Error("Track audio unavailable")
+        return Object(**row)
 
     def charge(self, owner, count):
         if type(count) is not int or not 0 < count <= MAX_OBJECT:
             raise B2Error("Invalid bandwidth reservation")
         with self.engine.begin() as c:
-            p = self._policy(c)
             # DB clock, UTC boundaries, fresh snapshot after the policy lock.
-            daily, monthly, tenant_daily, tenant_monthly = c.execute(
-                sa.text("""WITH bounds AS (
-                SELECT date_trunc('day',clock_timestamp() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' AS day,
-                       date_trunc('month',clock_timestamp() AT TIME ZONE 'UTC') AT TIME ZONE 'UTC' AS month)
-                SELECT coalesce(sum(bytes) FILTER(WHERE charged_at>=day),0), coalesce(sum(bytes),0),
-                       coalesce(sum(bytes) FILTER(WHERE charged_at>=day AND owner=:owner),0),
-                       coalesce(sum(bytes) FILTER(WHERE owner=:owner),0)
-                FROM vervfy_b2.egress CROSS JOIN bounds WHERE charged_at>=month"""),
-                {"owner": owner},
-            ).one()
-            if any(
-                used + count > p[limit]
-                for used, limit in (
-                    (daily, "daily_limit"),
-                    (monthly, "monthly_limit"),
-                    (tenant_daily, "tenant_daily_limit"),
-                    (tenant_monthly, "tenant_monthly_limit"),
-                )
-            ):
-                raise B2Error("B2 bandwidth ceiling reached")
+            self._set_actor(c, owner)
             c.execute(
-                sa.text(
-                    "INSERT INTO vervfy_b2.egress(id,owner,bytes) VALUES (:id,:owner,:bytes)"
-                ),
-                {"id": uuid.uuid4(), "owner": owner, "bytes": count},
+                sa.text("SELECT vervfy_b2.charge_egress(:bytes)"), {"bytes": count}
             )
 
 
@@ -299,29 +301,36 @@ class B2StorageAdapter:
         ):
             raise B2Error("B2 bucket must be private")
 
-    def _inventory(self):
-        response = self.client.list_object_versions(Bucket=BUCKET, Prefix=PREFIX, MaxKeys=1000)
+    def _inventory(self, owner):
+        response = self.client.list_object_versions(
+            Bucket=BUCKET, Prefix=PREFIX, MaxKeys=1000
+        )
         if (
             response.get("ResponseMetadata", {}).get("HTTPStatusCode") != 200
             or response.get("IsTruncated") is not False
             or response.get("DeleteMarkers")
         ):
             raise B2Error("B2 inventory needs reconciliation")
-        recorded, seen = self.ledger.inventory(), set()
+        seen = set()
         for row in response.get("Versions", []):
-            obj = recorded.get(row.get("Key"))
+            key = row.get("Key")
             version = row.get("VersionId")
+            try:
+                object_id = uuid.UUID(key.removeprefix(PREFIX))
+            except (ValueError, TypeError, AttributeError):
+                raise B2Error("Unaccounted B2 inventory") from None
             if (
-                obj is None
-                or obj.key in seen
-                or row.get("Size") != obj.size
+                key != f"{PREFIX}{object_id}"
+                or object_id in seen
                 or not isinstance(version, str)
                 or not 0 < len(version) <= 1024
                 or version == "null"
-                or (obj.version is not None and obj.version != version)
+                or not self.ledger.inventory_match(
+                    owner, object_id, row.get("Size"), version
+                )
             ):
                 raise B2Error("Unaccounted B2 inventory")
-            seen.add(obj.key)
+            seen.add(object_id)
 
     def _read(self, obj, byte_range=None):
         expected = obj.size if byte_range is None else byte_range[1] - byte_range[0] + 1
@@ -367,12 +376,21 @@ class B2StorageAdapter:
             body.close()
 
     def upload(self, owner, data, content_type="audio/mpeg"):
-        obj = self.ledger.reserve(owner, data, content_type)
+        return self._upload(owner, data, content_type, track_id=None)
+
+    def upload_for_track(self, owner, track_id, data, content_type="audio/mpeg"):
+        return self._upload(owner, data, content_type, track_id=track_id)
+
+    def _upload(self, owner, data, content_type, track_id):
+        if track_id is None:
+            obj = self.ledger.reserve(owner, data, content_type)
+        else:
+            obj = self.ledger.reserve_track(owner, track_id, data, content_type)
         # No retries: a timeout may have stored a version. A new attempt gets a
         # new key and a new retained charge. Never overwrite a previous key.
         try:
             self._private()
-            self._inventory()
+            self._inventory(owner)
             response = self.client.put_object(
                 Bucket=BUCKET,
                 Key=obj.key,
@@ -407,6 +425,10 @@ class B2StorageAdapter:
 
     def playback_url(self, owner, object_id, purpose="playback", ttl=60):
         obj = self.ledger.owned(owner, object_id)
+        return self.signer.issue(owner, obj, purpose, ttl)
+
+    def playback_url_for_track(self, owner, track_id, purpose="playback", ttl=60):
+        obj = self.ledger.track_object(owner, track_id)
         return self.signer.issue(owner, obj, purpose, ttl)
 
     def content(self, owner, object_id, expires, purpose, signature, range_header=None):

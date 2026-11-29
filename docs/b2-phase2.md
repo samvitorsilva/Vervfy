@@ -3,16 +3,20 @@
 Based on PR #33 head `27d48073269d09d346eee7e5e5a67856bb224594`.
 Supabase remains the default and the only registered application provider.
 `get_provider("b2")` and `configured_adapter()` fail closed, even if B2 environment
-variables are set. `server.py` does not import or mount the new router. No runtime
-role has access to the new private schema. Activation, grants and connection to
-existing track metadata require a separate reviewed change. This is dormant
+variables are set. `server.py` does not import or mount the new router. Revision
+0037 prepares a production namespace, immutable track/object mapping and scoped
+database procedures. `app_runtime` receives procedure grants only, with no direct
+B2 table access. The policy starts disabled and the adapter remains
+unconfigurable. This is dormant
 implementation, not a deployed or live-validated B2 rollout.
 
 ## Destination and limits
 
 The adapter and database pin bucket `vervfy-aiudio`, region `us-east-005` and
-endpoint `https://s3.us-east-005.backblazeb2.com`. No production configuration,
-credentials or existing objects were changed. Inventory and object keys use the restricted validation/ prefix.
+endpoint `https://s3.us-east-005.backblazeb2.com`. Production application objects
+use `media/<uuid>`. Disposable provider validation remains isolated under
+`validation/<uuid>/tone.wav`. No production configuration, credentials or existing
+objects were changed.
 
 | Admission | Hard policy maximum/default |
 | --- | ---: |
@@ -68,9 +72,14 @@ response bodies on success and failure. Invalid/unsatisfiable ranges return 416
 only after ownership/signature checks. Full downloads additionally verify SHA-256.
 Responses preserve audio content type, Accept-Ranges and private/no-store headers.
 
-The dormant HTTP router uses the application session resolver on lease and byte
-requests and binds each URL to the issuing session. The player renews the
-same-origin B2 lease 15 seconds before expiry. B2 offline audio and covers use
+Revision 0037 reserves a track mapping and B2 object in one database transaction,
+after confirming the track belongs to the current account. Playback can see the
+mapping only after exact-version verification marks the object ready. It keeps
+this mapping in the private schema without changing existing Supabase track columns. The track
+lease router uses the existing `/api/tracks/{id}/playback-lease` player contract
+and the application session resolver. Byte requests recheck the current session
+and the lease's issuing session. The player renews the same-origin B2 lease
+15 seconds before expiry. B2 offline audio and covers use
 AES-GCM with account, track and field as authenticated data. Local logout discards
 the browser key. Previously saved Supabase downloads retain their existing format.
 
@@ -85,10 +94,12 @@ No live validation is part of this change.
 
 ## Migration and validation
 
-Revision `0036_b2_disabled` adds the private B2 schema and a combined quota trigger on managed storage; it preserves Phase 1
+Revision `0036_b2_disabled` adds the private B2 schema and combined quota trigger.
+Revision `0037_b2_track_runtime_api` adds disabled track mapping, scoped database
+procedures, and the `media/` application namespace. Both preserve Phase 1
 namespaces, existing object rows, account data, references, quota policies and
 physical cleanup barriers. New tables have FORCE RLS and scrubbed default table
-grants; no new runtime capabilities are granted. The old production runner only
+grants. `app_runtime` has no direct B2 table grants. The production runner
 recognizes the exact additive source chain while retaining its explicit 0034 target
 and database pre/postflight gates. Nothing applies migrations on startup.
 

@@ -17,7 +17,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy.exc import DBAPIError
 
 import audio_store
-from b2_routes import build_router
+from b2_routes import build_router, build_track_router
 from b2_storage import (
     BUCKET,
     CACHE_CONTROL,
@@ -41,6 +41,7 @@ class MemoryLedger:
     def __init__(self):
         self.objects = {}
         self.charges = []
+        self.track_objects = {}
 
     def reserve(self, owner, data, content_type="audio/mpeg"):
         obj = Object(
@@ -54,6 +55,13 @@ class MemoryLedger:
         self.objects[obj.id] = obj
         return obj
 
+    def reserve_track(self, owner, track_id, data, content_type="audio/mpeg"):
+        obj = self.reserve(owner, data, content_type)
+        if (owner, track_id) in self.track_objects:
+            raise B2Error("Track already has retained audio")
+        self.track_objects[(owner, track_id)] = obj.id
+        return obj
+
     def ready(self, obj, version):
         self.objects[obj.id] = dataclasses.replace(obj, state="ready", version=version)
 
@@ -63,11 +71,26 @@ class MemoryLedger:
             raise B2Error("Object unavailable")
         return obj
 
-    def inventory(self):
+    def inventory(self, owner=None):
         return {obj.key: obj for obj in self.objects.values()}
+
+    def inventory_match(self, owner, object_id, size, version):
+        obj = self.objects.get(uuid.UUID(str(object_id)))
+        return bool(
+            obj
+            and obj.owner == owner
+            and obj.size == size
+            and (obj.version is None or obj.version == version)
+        )
 
     def charge(self, owner, count):
         self.charges.append((owner, count))
+
+    def track_object(self, owner, track_id):
+        object_id = self.track_objects.get((owner, track_id))
+        if object_id is None:
+            raise B2Error("Track audio unavailable")
+        return self.owned(owner, object_id)
 
 
 class B2MockTests(unittest.TestCase):
@@ -145,9 +168,9 @@ class B2MockTests(unittest.TestCase):
         args = self.client.put_object.call_args.kwargs
         self.assertEqual(args["CacheControl"], CACHE_CONTROL)
         self.assertNotIn("ACL", args)
-        self.assertEqual(args["Key"], f"validation/{object_id}")
+        self.assertEqual(args["Key"], f"media/{object_id}")
         self.client.list_object_versions.assert_called_once_with(
-            Bucket=BUCKET, Prefix="validation/", MaxKeys=1000
+            Bucket=BUCKET, Prefix="media/", MaxKeys=1000
         )
         self.assertEqual(self.ledger.charges, [("a", len(DATA))])
 
@@ -233,6 +256,29 @@ class B2MockTests(unittest.TestCase):
         )
         with self.assertRaises(B2Error):
             self.adapter.content("a", object_id, **values)
+
+    def test_track_linked_lease_uses_existing_player_route_and_tenant_owner(self):
+        object_id = self.adapter.upload_for_track("a", "track-a", DATA)
+        app = FastAPI()
+
+        @app.middleware("http")
+        async def inject_test_session(request: Request, call_next):
+            request.scope["session"] = {"sid": "track-session"}
+            return await call_next(request)
+
+        app.include_router(
+            build_track_router(self.adapter, lambda request: {"id": "a"})
+        )
+        with TestClient(app) as client:
+            response = client.get("/api/tracks/track-a/playback-lease")
+            self.assertEqual(response.status_code, 200)
+            payload = response.json()
+            self.assertEqual(payload["provider"], "b2")
+            self.assertEqual(payload["expiresAt"] - payload["serverTime"], 60)
+            self.assertIn(f"/api/b2/objects/{object_id}/content?", payload["url"])
+            self.assertEqual(
+                client.get("/api/tracks/track-b/playback-lease").status_code, 404
+            )
 
     def test_ignored_range_wrong_version_checksum_truncation_and_oversize_fail_closed(
         self,
@@ -337,7 +383,7 @@ class B2MockTests(unittest.TestCase):
 
 
 class B2PostgresTests(unittest.TestCase):
-    migration_target = "0035_storage_providers"
+    migration_target = "0037_b2_track_runtime_api"
     account_snapshot = staticmethod(fixtures.StagingPostgresTests.account_snapshot)
 
     @classmethod
@@ -360,10 +406,16 @@ class B2PostgresTests(unittest.TestCase):
             },
         ):
             command.upgrade(Config(str(fixtures.ROOT / "alembic.ini")), "head")
+        with cls.private.connect() as c:
+            cls.policy_default_disabled = not c.exec_driver_sql(
+                "SELECT enabled FROM vervfy_b2.policy WHERE id=1"
+            ).scalar_one()
 
     def setUp(self):
         # Tests retain their synthetic reservations; no refund/reset path is used.
         self.ledger = PostgresLedger(self.private)
+        with self.private.begin() as c:
+            c.exec_driver_sql("UPDATE vervfy_b2.policy SET enabled=true")
 
     def policy(self, **values):
         allowed = {
@@ -373,6 +425,7 @@ class B2PostgresTests(unittest.TestCase):
             "monthly_limit",
             "tenant_daily_limit",
             "tenant_monthly_limit",
+            "enabled",
         }
         assert set(values) <= allowed
         with self.private.begin() as c:
@@ -407,16 +460,16 @@ class B2PostgresTests(unittest.TestCase):
                     c.execute(second, {"id": uuid.uuid4()})
                 self.assertEqual(error.exception.orig.sqlstate, "54000")
 
-    def test_01_upgrade_preserves_accounts_and_runtime_cannot_access_ledger(self):
+    def test_01_upgrade_preserves_accounts_and_runtime_uses_scoped_functions(self):
         with self.engine.connect() as c:
             self.assertEqual(self.account_snapshot(c), self.before)
-            self.assertFalse(
+            self.assertTrue(
                 c.exec_driver_sql(
                     "SELECT has_schema_privilege('app_runtime','vervfy_b2','USAGE')"
                 ).scalar_one()
             )
             for role in ("app_runtime", "storage_cleanup_worker", "google_auth_lookup"):
-                for table in ("policy", "objects", "egress"):
+                for table in ("policy", "objects", "egress", "track_objects"):
                     self.assertFalse(
                         c.execute(
                             sa.text(
@@ -425,6 +478,61 @@ class B2PostgresTests(unittest.TestCase):
                             {"role": role, "table": "vervfy_b2." + table},
                         ).scalar_one()
                     )
+            for signature in (
+                "reserve_object(uuid,bigint,text,text)",
+                "mark_object_ready(uuid,text)",
+                "get_object(uuid)",
+                "inventory_match(uuid,bigint,text)",
+                "charge_egress(bigint)",
+                "reserve_track_object(uuid,text,bigint,text,text)",
+                "get_track_object(text)",
+            ):
+                self.assertTrue(
+                    c.execute(
+                        sa.text(
+                            "SELECT has_function_privilege('app_runtime',:name,'EXECUTE')"
+                        ),
+                        {"name": "vervfy_b2." + signature},
+                    ).scalar_one()
+                )
+            self.assertFalse(
+                c.exec_driver_sql(
+                    "SELECT has_function_privilege('app_runtime','vervfy_b2.guard_track_link()','EXECUTE')"
+                ).scalar_one()
+            )
+            self.assertTrue(self.policy_default_disabled)
+        self.policy(enabled=False)
+        runtime = sa.create_engine(self.url.set(username="app_runtime"))
+        try:
+            with runtime.begin() as c:
+                c.execute(sa.text("SELECT set_config('app.current_user_id','a',true)"))
+                with self.assertRaises(DBAPIError):
+                    c.execute(
+                        sa.text(
+                            "SELECT vervfy_b2.reserve_object(:id,1,:digest,'audio/mpeg')"
+                        ),
+                        {"id": uuid.uuid4(), "digest": "0" * 64},
+                    )
+        finally:
+            runtime.dispose()
+        self.policy(enabled=True)
+        runtime = sa.create_engine(self.url.set(username="app_runtime"))
+        try:
+            with (
+                self.assertRaisesRegex(RuntimeError, "roll back test allocation"),
+                runtime.begin() as c,
+            ):
+                c.execute(sa.text("SELECT set_config('app.current_user_id','a',true)"))
+                result = c.execute(
+                    sa.text(
+                        "SELECT vervfy_b2.reserve_object(:id,1,:digest,'audio/mpeg')"
+                    ),
+                    {"id": uuid.uuid4(), "digest": "1" * 64},
+                ).scalar_one()
+                self.assertIsNotNone(result)
+                raise RuntimeError("roll back test allocation")
+        finally:
+            runtime.dispose()
         with self.private.begin() as c:
             self.assertEqual(
                 c.exec_driver_sql(
@@ -469,7 +577,7 @@ class B2PostgresTests(unittest.TestCase):
         with self.assertRaises(B2Error):
             self.ledger.charge("b", 1)
         with self.private.begin() as c:
-            for table in ("objects", "egress"):
+            for table in ("objects", "egress", "track_objects"):
                 for statement in (
                     f"DELETE FROM vervfy_b2.{table}",
                     f"TRUNCATE vervfy_b2.{table}",
@@ -537,6 +645,32 @@ class B2PostgresTests(unittest.TestCase):
                     )
         with self.assertRaises(B2Error):
             self.ledger.ready(obj, "v2")
+
+    def test_track_object_mapping_is_owner_scoped_and_append_only(self):
+        obj = self.ledger.reserve_track("a", "embedded", DATA)
+        self.ledger.ready(obj, "track-v1")
+        self.assertTrue(self.ledger.inventory_match("a", obj.id, obj.size, "track-v1"))
+        self.assertFalse(self.ledger.inventory_match("b", obj.id, obj.size, "track-v1"))
+        linked = self.ledger.track_object("a", "embedded")
+        self.assertEqual(
+            (linked.id, linked.owner, linked.version), (obj.id, "a", "track-v1")
+        )
+        with self.assertRaises(B2Error):
+            self.ledger.track_object("b", "embedded")
+        with self.assertRaises(B2Error):
+            self.ledger.reserve_track("b", "embedded", DATA)
+        with self.assertRaises(DBAPIError), self.private.begin() as c:
+            c.execute(
+                sa.text(
+                    "DELETE FROM vervfy_b2.track_objects WHERE owner='a' AND track_id='embedded'"
+                )
+            )
+
+    def test_inventory_reconciliation_is_account_scoped(self):
+        obj = self.ledger.reserve("a", DATA)
+        self.ledger.ready(obj, "inventory-v1")
+        self.assertTrue(self.ledger.inventory_match("a", obj.id, obj.size, "inventory-v1"))
+        self.assertFalse(self.ledger.inventory_match("b", obj.id, obj.size, "inventory-v1"))
 
     def test_05_invalid_accounts_and_isolation_fail_closed(self):
         for owner in ("missing", "bad/owner", ""):
