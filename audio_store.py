@@ -50,10 +50,30 @@ class SignedLease:
 _signed_url_cache: OrderedDict[tuple[str, str, str, int], SignedLease] = OrderedDict()
 _signed_url_cache_lock = threading.Lock()
 _SIGNED_URL_CACHE_MAX_SIZE = 512
+_supabase_storage_available = True
 
 
 class StorageError(RuntimeError):
     """Storage is misconfigured or Supabase refused / failed a request."""
+
+
+class SupabaseStorageUnavailable(StorageError):
+    """Supabase-backed files are closed while the provider is degraded."""
+
+
+class SupabaseStoragePaymentRequired(StorageError):
+    """The Supabase private-bucket verification endpoint returned HTTP 402."""
+
+
+def set_supabase_storage_available(available: bool) -> None:
+    """Set process-local Supabase I/O availability after private-bucket verification."""
+    global _supabase_storage_available
+    _supabase_storage_available = bool(available)
+
+
+def require_supabase_storage_available() -> None:
+    if not _supabase_storage_available:
+        raise SupabaseStorageUnavailable("Supabase Storage is unavailable")
 
 
 def _scrub(text: str) -> str:
@@ -73,7 +93,7 @@ def _wrap_errors(fn):
         try:
             return fn(*args, **kwargs)
         except StorageError as exc:
-            raise StorageError(_scrub(str(exc))[:300]) from None
+            raise type(exc)(_scrub(str(exc))[:300]) from None
         except (httpx.HTTPError, httpx.InvalidURL, ValueError, OSError) as exc:  # ValueError covers UnicodeError
             # Exception chains are logged by callers: never retain raw network
             # errors, which can include credentials, signed URLs or response data.
@@ -152,10 +172,12 @@ def _new_client() -> httpx.Client:
     return client
 
 
-def _client() -> httpx.Client:
+def _client(*, allow_unavailable: bool = False) -> httpx.Client:
     global _shared_client, _shared_client_key
     if _local_adapter() is not None:
         raise StorageError("Local filesystem storage does not use a Supabase client")
+    if not allow_unavailable:
+        require_supabase_storage_available()
     url, key, bucket = _settings()
     client_key = (url, key, bucket, id(_transport))
     if _shared_client is None or _shared_client_key != client_key:
@@ -236,6 +258,8 @@ def _signed_lease(path: str, expires_in: int, minimum_validity: float) -> Signed
     _guard_managed_read(path)
     if _local_adapter() is not None:
         raise StorageError("Local filesystem objects do not have signed URLs")
+    # A previously cached bearer URL must not bypass degraded-mode denial.
+    require_supabase_storage_available()
     project, _, bucket = _settings()
     key = (project, bucket, path, expires_in)
     with _signed_url_cache_lock:
@@ -429,7 +453,15 @@ def bucket_is_private() -> bool:
     if adapter is not None:
         return adapter.is_private()
     _, _, bucket = _settings()
-    response = _client().get(f"/bucket/{quote(bucket, safe='')}")
+    # This exact read-only probe is allowed while degraded so a process may
+    # verify recovery without enabling ordinary Supabase file access.
+    response = _client(allow_unavailable=True).get(
+        f"/bucket/{quote(bucket, safe='')}"
+    )
+    if response.status_code == 402:
+        raise SupabaseStoragePaymentRequired(
+            "Supabase Storage bucket verification returned HTTP 402"
+        )
     if response.status_code != 200:
         raise StorageError(f"bucket verification failed ({response.status_code})")
     payload = response.json()

@@ -1,16 +1,32 @@
 # Phase 2: disabled B2 implementation
 
 Based on PR #33 head `27d48073269d09d346eee7e5e5a67856bb224594`.
-Supabase remains the default and the only registered application provider.
-`get_provider("b2")` and `configured_adapter()` fail closed, even if B2 environment
-variables are set. `server.py` mounts only fail-closed routes and leaves the B2
-adapter capability absent. An isolated copy endpoint accepts only byte-identical
-audio for an already-owned track; it never changes the existing Supabase track
-reference. Revision 0037 prepares a production namespace, immutable track/object
-mapping and scoped database procedures. `app_runtime` receives procedure grants
-only, with no direct B2 table access. The policy starts disabled and no runtime
-configuration can construct the adapter. This is dormant implementation, not a
-deployed or live-validated B2 rollout.
+Supabase remains the default generic provider; `get_provider("b2")` remains
+fail-closed. A separate B2 adapter and its routes are default-off. Startup only
+constructs the adapter when `VERVFY_B2_ENABLED=1`, exactly one account is
+allowlisted, and the explicit credentials and signing key pass validation. The
+database policy is a separate required gate and starts disabled. Without an
+adapter, B2 routes fail closed. An isolated copy endpoint accepts only
+byte-identical audio for an already-owned track; it never changes the existing
+Supabase track reference. Revision 0037 prepares a production namespace,
+immutable track/object mapping and scoped database procedures. `app_runtime`
+receives procedure grants only, with no direct B2 table access. This is not a
+globally enabled or live-validated B2 rollout.
+
+## Supabase HTTP 402 degraded mode
+
+Startup always performs the Supabase private-bucket verification when Supabase
+Storage is configured. Only HTTP 402 from that probe enters degraded mode: the
+application can start, but Supabase reads, signed URLs, and writes fail closed
+for that process. Uploads are rejected before a retained-byte reservation, and
+the existing Supabase objects and references are not changed. There is no
+fallback from an existing Supabase path to B2 or inline database audio.
+
+The probe remains a strict privacy check. A public bucket, malformed metadata,
+HTTP 401/403, or any other probe/network error still blocks startup. A separate
+B2 adapter may continue only through its own explicit single-account startup
+gates, private ACL and object-inventory checks, owner checks, and database quota
+policy. Supabase degradation does not alter or bypass those checks.
 
 ## Destination and limits
 

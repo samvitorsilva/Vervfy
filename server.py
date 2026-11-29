@@ -197,6 +197,7 @@ def close_b2_adapter(application: FastAPI = app) -> None:
 # if a request somehow arrives before the startup hook finishes.
 app.state.is_first_account = True
 app.state.b2_storage_adapter = None
+app.state.supabase_storage_status = "unverified"
 environment = runtime_environment()
 staging_guard.validate_runtime_redis_url(
     os.environ.get("REDIS_URL"), environment, os.environ
@@ -1691,6 +1692,30 @@ def _require_private_upload_storage() -> None:
         )
 
 
+def _verify_supabase_storage_at_startup() -> None:
+    """Verify Supabase privacy, isolating only HTTP 402 as degraded mode."""
+    app.state.supabase_storage_status = "unverified"
+    if not audio_store.enabled():
+        audio_store.set_supabase_storage_available(True)
+        app.state.supabase_storage_status = "not_configured"
+        return
+
+    # Fail closed while the explicit private-bucket probe is in progress.
+    audio_store.set_supabase_storage_available(False)
+    try:
+        _require_private_upload_storage()
+    except audio_store.SupabaseStoragePaymentRequired:
+        app.state.supabase_storage_status = "degraded"
+        log.warning(
+            "Supabase Storage private-bucket verification returned HTTP 402; "
+            "Supabase file operations are disabled for this process"
+        )
+        return
+
+    audio_store.set_supabase_storage_available(True)
+    app.state.supabase_storage_status = "verified"
+
+
 def startup() -> None:
     _require_migrated_schema()
     if is_production:
@@ -1698,7 +1723,7 @@ def startup() -> None:
             raise RuntimeError(
                 "SUPABASE_URL and SUPABASE_SERVICE_KEY are required in production"
             )
-        _require_private_upload_storage()
+        _verify_supabase_storage_at_startup()
         if "VERVFY_TRUSTED_PROXY_HOPS" not in os.environ:
             log.warning(
                 "VERVFY_TRUSTED_PROXY_HOPS is unset in production; rate limits may use the proxy IP"
@@ -1706,7 +1731,7 @@ def startup() -> None:
         app.state.is_first_account = user_store.count() == 0
         configure_b2_adapter()
         return
-    _require_private_upload_storage()
+    _verify_supabase_storage_at_startup()
     app.state.is_first_account = user_store.count() == 0
     configure_b2_adapter()
 

@@ -95,6 +95,7 @@ class MemoryLedger:
 
 class B2MockTests(unittest.TestCase):
     def setUp(self):
+        audio_store.set_supabase_storage_available(True)
         self.ledger = MemoryLedger()
         self.client = Mock()
         self.client.get_bucket_acl.return_value = {
@@ -122,6 +123,9 @@ class B2MockTests(unittest.TestCase):
             self.client,
             PlaybackSigner(b"synthetic-signing-secret-32-bytes!"),
         )
+
+    def tearDown(self):
+        audio_store.set_supabase_storage_available(True)
 
     def response(self, **params):
         self.assertEqual(params["Bucket"], BUCKET)
@@ -172,6 +176,15 @@ class B2MockTests(unittest.TestCase):
         self.client.list_object_versions.assert_called_once_with(
             Bucket=BUCKET, Prefix="media/", MaxKeys=1000
         )
+        self.assertEqual(self.ledger.charges, [("a", len(DATA))])
+
+    def test_b2_upload_keeps_its_private_and_quota_checks_when_supabase_is_degraded(self):
+        audio_store.set_supabase_storage_available(False)
+        object_id = self.uploaded()
+
+        self.assertEqual(self.ledger.owned("a", object_id).version, "v1")
+        self.client.get_bucket_acl.assert_called_once_with(Bucket=BUCKET)
+        self.client.list_object_versions.assert_called_once()
         self.assertEqual(self.ledger.charges, [("a", len(DATA))])
 
     def test_failed_and_unknown_uploads_never_refund_or_retry(self):
