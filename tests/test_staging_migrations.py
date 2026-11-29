@@ -120,7 +120,7 @@ class StagingPostgresTests(unittest.TestCase):
                 "-A",
                 "trust",
                 "-U",
-                "test_admin",
+                "postgres",
                 "--no-locale",
                 "--encoding=UTF8",
             ],
@@ -153,7 +153,7 @@ class StagingPostgresTests(unittest.TestCase):
         )
         cls.url = sa.URL.create(
             "postgresql+psycopg",
-            username="test_admin",
+            username="postgres",
             database="postgres",
             port=POSTGRES_TEST_PORT,
             query={"host": str(cls.root)},
@@ -161,7 +161,8 @@ class StagingPostgresTests(unittest.TestCase):
         cls.engine = sa.create_engine(cls.url)
         cls.addClassCleanup(cls.engine.dispose)
         with cls.engine.begin() as c:
-            c.exec_driver_sql("CREATE ROLE postgres LOGIN CREATEROLE BYPASSRLS")
+            # initdb created this disposable cluster's bootstrap superuser.
+            c.exec_driver_sql("ALTER ROLE postgres LOGIN CREATEROLE BYPASSRLS")
             c.exec_driver_sql("CREATE ROLE supabase_admin NOLOGIN CREATEROLE")
             c.exec_driver_sql(
                 "CREATE ROLE migration_owner LOGIN NOINHERIT NOSUPERUSER NOBYPASSRLS"
@@ -229,15 +230,15 @@ class StagingPostgresTests(unittest.TestCase):
                 SELECT current_user, current_role, rolsuper
                 FROM pg_catalog.pg_roles WHERE rolname=current_user
             """)).one()
-            if tuple(bootstrap) != ("test_admin", "test_admin", True):
+            if tuple(bootstrap) != ("postgres", "postgres", True):
                 raise RuntimeError("Storage fixture requires its bootstrap superuser")
             c.exec_driver_sql(
                 "GRANT vervfy_storage_lifecycle_owner TO migration_owner "
-                "WITH INHERIT FALSE, SET TRUE, ADMIN FALSE GRANTED BY postgres"
+                "WITH INHERIT FALSE, SET TRUE, ADMIN FALSE"
             )
             c.exec_driver_sql(
                 "GRANT vervfy_storage_cleanup TO storage_cleanup_worker "
-                "WITH INHERIT TRUE, SET FALSE, ADMIN FALSE GRANTED BY postgres"
+                "WITH INHERIT TRUE, SET FALSE, ADMIN FALSE"
             )
             recorded = c.execute(sa.text("""
                 SELECT granted.rolname, member.rolname, grantor.rolname,
