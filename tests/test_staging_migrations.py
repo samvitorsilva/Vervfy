@@ -223,14 +223,41 @@ class StagingPostgresTests(unittest.TestCase):
                     "NOCREATEROLE NOREPLICATION"
                 )
 
+            # Grant from the disposable cluster bootstrap superuser while
+            # recording postgres as grantor, matching the guarded role graph.
+            bootstrap = c.execute(sa.text("""
+                SELECT current_user, current_role, rolsuper
+                FROM pg_catalog.pg_roles WHERE rolname=current_user
+            """)).one()
+            if tuple(bootstrap) != ("test_admin", "test_admin", True):
+                raise RuntimeError("Storage fixture requires its bootstrap superuser")
             c.exec_driver_sql(
                 "GRANT vervfy_storage_lifecycle_owner TO migration_owner "
-                "WITH INHERIT FALSE, SET TRUE, ADMIN FALSE"
+                "WITH INHERIT FALSE, SET TRUE, ADMIN FALSE GRANTED BY postgres"
             )
             c.exec_driver_sql(
                 "GRANT vervfy_storage_cleanup TO storage_cleanup_worker "
-                "WITH INHERIT TRUE, SET FALSE, ADMIN FALSE"
+                "WITH INHERIT TRUE, SET FALSE, ADMIN FALSE GRANTED BY postgres"
             )
+            recorded = c.execute(sa.text("""
+                SELECT granted.rolname, member.rolname, grantor.rolname,
+                       m.admin_option, m.inherit_option, m.set_option
+                FROM pg_catalog.pg_auth_members AS m
+                JOIN pg_catalog.pg_roles AS granted ON granted.oid=m.roleid
+                JOIN pg_catalog.pg_roles AS member ON member.oid=m.member
+                JOIN pg_catalog.pg_roles AS grantor ON grantor.oid=m.grantor
+                WHERE (granted.rolname, member.rolname) IN (
+                    ('vervfy_storage_lifecycle_owner','migration_owner'),
+                    ('vervfy_storage_cleanup','storage_cleanup_worker')
+                )
+                ORDER BY granted.rolname
+            """)).all()
+            expected = [
+                ("vervfy_storage_cleanup", "storage_cleanup_worker", "postgres", False, True, False),
+                ("vervfy_storage_lifecycle_owner", "migration_owner", "postgres", False, False, True),
+            ]
+            if [tuple(row) for row in recorded] != expected:
+                raise RuntimeError("Storage fixture capability memberships differ from the reviewed graph")
 
         cls.migration_url = cls.url.set(username="migration_owner").render_as_string(
             hide_password=False
