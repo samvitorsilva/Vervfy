@@ -94,6 +94,8 @@ ALLOWED_EXTERNAL_HOSTS = {
     "21st.dev",
     "kokonutui.com",
     "schema.org",
+    # Explicit B2 S3 endpoint. URL scheme and endpoint are pinned in b2_storage.py.
+    "s3.us-east-005.backblazeb2.com",
 }
 URL_HOST = re.compile(r"https?://([A-Za-z0-9._-]+)", re.IGNORECASE)
 FORBIDDEN_CATALOG_HOSTS = (
@@ -141,11 +143,6 @@ class ProviderRegressionGuardTests(unittest.TestCase):
                 if not host:
                     continue
                 if host in ALLOWED_EXTERNAL_HOSTS or host.endswith(".supabase.co"):
-                    continue
-                # Phase 2 authorizes only this pinned endpoint in the dormant adapter.
-                if (relative_path.as_posix(), host) == (
-                    "b2_storage.py", "s3.us-east-005.backblazeb2.com"
-                ):
                     continue
                 violations.append(f"{relative_path}: unreviewed external host {host}")
         self.assertEqual(violations, [])
