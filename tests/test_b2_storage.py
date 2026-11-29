@@ -586,6 +586,11 @@ class B2PostgresTests(unittest.TestCase):
         with self.assertRaises(B2Error):
             self.ledger.charge("b", 1)
         with self.private.begin() as c:
+            c.exec_driver_sql(
+                "INSERT INTO vervfy_b2.track_objects(owner,track_id,object_id) "
+                "SELECT owner,'retained-test',id FROM vervfy_b2.objects "
+                "ORDER BY id LIMIT 1"
+            )
             for table in ("objects", "egress", "track_objects"):
                 for statement in (
                     f"DELETE FROM vervfy_b2.{table}",
