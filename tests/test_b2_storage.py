@@ -675,7 +675,7 @@ class B2PostgresTests(unittest.TestCase):
             self.ledger.track_object("b", "embedded")
         with self.assertRaises(B2Error):
             self.ledger.reserve_track("b", "embedded", DATA)
-        with self.assertRaises(DBAPIError), self.private.begin() as c:
+        with self.assertRaises(DBAPIError), self.engine.begin() as c:
             c.execute(
                 sa.text(
                     "DELETE FROM vervfy_b2.track_objects WHERE owner='a' AND track_id='embedded'"
