@@ -88,7 +88,11 @@ def _required(env: Mapping[str, str], name: str) -> str:
     return value
 
 
-def load_target(env: Mapping[str, str] | None = None) -> ProductionTarget:
+def load_target(
+    env: Mapping[str, str] | None = None,
+    *,
+    allowed_start_revisions: tuple[str, ...] | None = None,
+) -> ProductionTarget:
     values = os.environ if env is None else env
     if values.get("VERVFY_ENVIRONMENT", "").strip().lower() != "production":
         raise MigrationBlocked("VERVFY_ENVIRONMENT must be exactly production")
@@ -124,7 +128,12 @@ def load_target(env: Mapping[str, str] | None = None) -> ProductionTarget:
         )
 
     start_revision = values.get("VERVFY_PRODUCTION_START_REVISION", START_REVISION)
-    if start_revision not in SUPPORTED_START_REVISIONS:
+    accepted_starts = (
+        SUPPORTED_START_REVISIONS
+        if allowed_start_revisions is None
+        else allowed_start_revisions
+    )
+    if start_revision not in accepted_starts:
         raise MigrationBlocked(
             "Production start revision is not an approved upgrade boundary"
         )
@@ -1249,6 +1258,7 @@ def preflight(
     target: ProductionTarget,
     *,
     _for_internal_acl_repair: bool = False,
+    allow_b2_start: bool = False,
 ) -> None:
     _verify_client_tls(connection)
     with connection.begin():
@@ -1333,7 +1343,10 @@ def preflight(
             .scalars()
             .all()
         )
-        if target.start_revision not in SUPPORTED_START_REVISIONS or revision != [
+        allowed_starts = SUPPORTED_START_REVISIONS + (
+            (TARGET_REVISION,) if allow_b2_start else ()
+        )
+        if target.start_revision not in allowed_starts or revision != [
             target.start_revision
         ]:
             raise MigrationBlocked(
@@ -1503,7 +1516,10 @@ def run_check(target: ProductionTarget) -> None:
 
 
 def _verify_followup_result(
-    connection: Connection, *, installation: bool = True
+    connection: Connection,
+    *,
+    installation: bool = True,
+    expected_revision: str = TARGET_REVISION,
 ) -> None:
     """Verify the quota-aware head without enabling cleanup or changing data."""
     with (
@@ -1515,7 +1531,7 @@ def _verify_followup_result(
             .all()
         )
 
-        if revision != [TARGET_REVISION]:
+        if revision != [expected_revision]:
             raise MigrationBlocked("Post-migration revision verification failed")
 
         _check_auth_sessions(connection, expected_exists=True)

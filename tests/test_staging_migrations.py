@@ -224,11 +224,12 @@ class StagingPostgresTests(unittest.TestCase):
                     "NOCREATEROLE NOREPLICATION"
                 )
 
-            # Grant from the disposable cluster bootstrap superuser while
-            # recording postgres as grantor, matching the guarded role graph.
+            # Grant as the disposable cluster's bootstrap superuser. This
+            # naturally records postgres as current_role and as grantor.
             bootstrap = c.execute(sa.text("""
                 SELECT current_user, current_role, rolsuper
-                FROM pg_catalog.pg_roles WHERE rolname=current_user
+                FROM pg_catalog.pg_roles
+                WHERE rolname=current_user
             """)).one()
             if tuple(bootstrap) != ("postgres", "postgres", True):
                 raise RuntimeError("Storage fixture requires its bootstrap superuser")

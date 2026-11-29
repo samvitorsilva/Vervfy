@@ -5,7 +5,7 @@ import hashlib
 import unittest
 import uuid
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from fastapi import FastAPI, HTTPException, Request
 
@@ -14,6 +14,7 @@ from b2_routes import build_router
 from b2_storage import (
     B2Error,
     B2QuotaError,
+    B2StorageAdapter,
     Object,
     PlaybackSigner,
     PostgresLedger,
@@ -93,6 +94,76 @@ class B2ApplicationIntegrationTests(unittest.TestCase):
             "session": session or {},
         }
         return Request(scope)
+
+    def test_startup_builds_b2_adapter_only_from_explicit_single_account_secrets(self):
+        import base64
+
+        client = Mock()
+        database_engine = SimpleNamespace(dialect=SimpleNamespace(name="postgresql"))
+        signing_key = base64.urlsafe_b64encode(b"s" * 32).decode().rstrip("=")
+        settings = {
+            "VERVFY_B2_ENABLED": "1",
+            "VERVFY_B2_ACCOUNT_ALLOWLIST": "account-one",
+            "VERVFY_B2_KEY_ID": "synthetickeyid1234567890",
+            "VERVFY_B2_APPLICATION_KEY": "synthetic-application-key-value",
+            "VERVFY_B2_PLAYBACK_SIGNING_KEY_B64": signing_key,
+        }
+        with (
+            patch.object(server, "_require_migrated_schema"),
+            patch.object(server, "is_production", False),
+            patch.object(server.audio_store, "enabled", return_value=False),
+            patch.object(server.user_store, "count", return_value=1),
+            patch("database.engine", database_engine),
+            patch("b2_s3.build_s3_transport", return_value=client) as build,
+            patch.dict("os.environ", settings, clear=False),
+        ):
+            server.startup()
+
+        adapter = server.app.state.b2_storage_adapter
+        self.assertIsInstance(adapter, B2StorageAdapter)
+        self.assertIs(adapter.ledger.engine, database_engine)
+        self.assertIs(adapter.client, client)
+        self.assertEqual(adapter.signer.secret, b"s" * 32)
+        build.assert_called_once_with(
+            settings["VERVFY_B2_KEY_ID"], settings["VERVFY_B2_APPLICATION_KEY"]
+        )
+        server.close_b2_adapter()
+        client.close.assert_called_once()
+
+    def test_startup_keeps_b2_absent_by_default_and_preserves_supabase(self):
+        with (
+            patch.object(server, "_require_migrated_schema"),
+            patch.object(server, "is_production", False),
+            patch.object(server.audio_store, "enabled", return_value=False),
+            patch.object(server.user_store, "count", return_value=1),
+            patch("b2_s3.build_s3_transport") as build,
+            patch.dict("os.environ", {"VERVFY_B2_ENABLED": "0"}, clear=False),
+        ):
+            server.startup()
+
+        self.assertIsNone(server.app.state.b2_storage_adapter)
+        build.assert_not_called()
+
+    def test_invalid_b2_startup_settings_disable_only_b2(self):
+        with (
+            patch.object(server, "_require_migrated_schema"),
+            patch.object(server, "is_production", False),
+            patch.object(server.audio_store, "enabled", return_value=False),
+            patch.object(server.user_store, "count", return_value=1),
+            patch("b2_s3.build_s3_transport") as build,
+            patch.dict(
+                "os.environ",
+                {
+                    "VERVFY_B2_ENABLED": "1",
+                    "VERVFY_B2_ACCOUNT_ALLOWLIST": "account-one,account-two",
+                },
+                clear=False,
+            ),
+        ):
+            server.startup()
+
+        self.assertIsNone(server.app.state.b2_storage_adapter)
+        build.assert_not_called()
 
     def test_http_surface_is_closed_without_explicit_adapter_injection(self):
         app = FastAPI()

@@ -1,9 +1,18 @@
 # B2 activation and migration plan
 
 Current revisions are additive and keep the provider dormant. Production storage
-stays Supabase. Migration 0037 defaults `vervfy_b2.policy.enabled` to false,
-`configured_adapter()` remains closed, and the app mounts only fail-closed B2
-routes. No startup or environment path injects a B2 adapter capability.
+stays Supabase. Migration 0037 defaults `vervfy_b2.policy.enabled` to false.
+Startup constructs a B2 adapter only when `VERVFY_B2_ENABLED=1`, exactly one
+valid account is allowlisted, and all explicit credentials are valid. The
+deployment default remains `VERVFY_B2_ENABLED=0`; invalid settings leave B2
+unavailable and preserve Supabase playback. The database policy remains a
+separate required gate.
+
+The B2 transport accepts only `VERVFY_B2_KEY_ID` and
+`VERVFY_B2_APPLICATION_KEY`; it does not use the AWS credential chain, instance
+metadata, or ambient profiles. `VERVFY_B2_PLAYBACK_SIGNING_KEY_B64` must be an
+unpadded URL-safe base64 encoding of exactly 32 random bytes. Secrets are read
+only at startup, are never logged, and are not committed to Render config.
 
 ## Schema changes
 
@@ -32,12 +41,13 @@ and deployment preflight. It is not applied on startup.
 3. Deploy to an isolated staging database first. Verify the migration head, default
    disabled policy, no direct B2 table privileges for `app_runtime`, exact function
    grants, combined quota concurrency and retained-row triggers.
-4. Keep policy disabled and the adapter capability absent until a separate
-   activation change has passed review. The isolated upload endpoint accepts only
+4. Keep policy disabled and `VERVFY_B2_ENABLED=0` until a separate activation
+   review. Startup must leave `app.state.b2_storage_adapter` empty. The isolated upload endpoint accepts only
    byte-identical copies for an existing account-owned track, while leaving its
    Supabase reference intact. The database reserves combined quota and the B2
    ledger appends the immutable track mapping. Normal uploads and playback remain
-   Supabase unless that separate activation explicitly injects the capability.
+   Supabase unless the explicit startup gates and database policy are separately
+   enabled after review.
 5. Define a controlled migration from disposable `validation/` objects to no
    production objects. Do not reuse or relabel validation data as user media.
 6. Before any rollout, complete isolated live provider checks with a restricted,

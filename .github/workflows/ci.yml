@@ -71,7 +71,7 @@ jobs:
           REDIS_URL: ""
         run: |
           export PATH="$(pg_config --bindir):$PATH"
-          python -m pytest -q tests/test_b2_storage.py tests/test_b2_s3_transport.py tests/test_security_regressions.py tests/test_security_audit_remediation.py tests/test_sql_idor_isolation.py tests/test_audio_security.py tests/test_audio_stream_redirect.py tests/test_audio_store_streaming.py tests/test_audio_cache_remediation.py tests/test_audio_cache_remediation_postgres.py tests/test_storage_providers.py tests/test_storage_quota_postgres.py tests/test_staging_migrations.py tests/test_storage_acl_inventory.py tests/test_storage_cleanup_worker_disabled.py
+          python -m pytest -q tests/test_b2_storage.py tests/test_b2_production_migration_runner.py tests/test_b2_s3_transport.py tests/test_security_regressions.py tests/test_security_audit_remediation.py tests/test_sql_idor_isolation.py tests/test_audio_security.py tests/test_audio_stream_redirect.py tests/test_audio_store_streaming.py tests/test_audio_cache_remediation.py tests/test_audio_cache_remediation_postgres.py tests/test_storage_providers.py tests/test_storage_quota_postgres.py tests/test_staging_migrations.py tests/test_storage_acl_inventory.py tests/test_storage_cleanup_worker_disabled.py
 
   frontend:
     runs-on: ubuntu-latest

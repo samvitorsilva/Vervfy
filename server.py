@@ -58,6 +58,8 @@ import upload_queue
 from b2_routes import account_enabled as b2_account_enabled
 from b2_routes import build_router as build_b2_router
 from b2_routes import issue_track_lease as issue_b2_track_lease
+from b2_storage import B2Error
+from b2_storage import configured_adapter as configured_b2_adapter
 from runtime_environment import runtime_environment
 
 # Password/Google authentication must not require the optional WebAuthn stack.
@@ -141,10 +143,11 @@ def _load_or_create_secret_key() -> str:
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    await run_in_threadpool(startup)
     try:
+        await run_in_threadpool(startup)
         yield
     finally:
+        close_b2_adapter(_app)
         close_audio_store()
 
 
@@ -179,9 +182,21 @@ def close_audio_store() -> None:
         google_oauth_service.close()
 
 
+def close_b2_adapter(application: FastAPI = app) -> None:
+    adapter = getattr(application.state, "b2_storage_adapter", None)
+    application.state.b2_storage_adapter = None
+    close = getattr(getattr(adapter, "client", None), "close", None)
+    if callable(close):
+        try:
+            close()
+        except Exception:  # noqa: BLE001 - shutdown must continue without leaking details
+            log.warning("B2 client shutdown failed; details omitted")
+
+
 # Provisional until startup reads the DB; must exist so /register never AttributeErrors
 # if a request somehow arrives before the startup hook finishes.
 app.state.is_first_account = True
+app.state.b2_storage_adapter = None
 environment = runtime_environment()
 staging_guard.validate_runtime_redis_url(
     os.environ.get("REDIS_URL"), environment, os.environ
@@ -575,6 +590,20 @@ google_oauth_service = (
 )
 log = logging.getLogger("vervfy")
 logging.getLogger("uvicorn.access").addFilter(google_oauth.OAuthAccessLogFilter())
+
+
+def configure_b2_adapter() -> None:
+    """Install B2 only when startup configuration opts in successfully."""
+    close_b2_adapter(app)
+    try:
+        app.state.b2_storage_adapter = configured_b2_adapter()
+    except B2Error as exc:
+        # Bad B2 settings must not take Supabase offline. Routes stay closed
+        # and existing Supabase leases remain the fallback.
+        app.state.b2_storage_adapter = None
+        log.warning("B2 remains disabled: %s", exc)
+
+
 USER_QUOTA_BYTES = int(os.environ.get("VERVFY_USER_QUOTA_MB", "150")) * 1024 * 1024
 MAX_TRACKS_PER_USER = int(os.environ.get("VERVFY_MAX_TRACKS_PER_USER", "200"))
 MAX_PROFILE_PHOTO_BYTES = 5 * 1024 * 1024
@@ -1675,9 +1704,11 @@ def startup() -> None:
                 "VERVFY_TRUSTED_PROXY_HOPS is unset in production; rate limits may use the proxy IP"
             )
         app.state.is_first_account = user_store.count() == 0
+        configure_b2_adapter()
         return
     _require_private_upload_storage()
     app.state.is_first_account = user_store.count() == 0
+    configure_b2_adapter()
 
 
 # ------------------------------------------------------------------ accounts
@@ -4947,8 +4978,8 @@ def _legacy_audio_response(
     )
 
 
-# The endpoints fail closed while app.state has no injected adapter. No startup
-# code reads B2 credentials, toggles policy, or registers a provider.
+# B2 routes fail closed unless startup creates the explicitly configured
+# capability. Invalid settings leave the existing Supabase path available.
 app.include_router(
     build_b2_router(
         require_user=require_api_user,

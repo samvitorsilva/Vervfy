@@ -13,6 +13,14 @@ from unittest.mock import MagicMock, patch
 import pytest
 from sqlalchemy.engine import URL
 
+from storage_internal_acl import (
+    EXPOSED_ROLES,
+    PRESERVED_GRANT_ROLES,
+    TARGETS,
+    _full_table_privileges,
+    _verify_effective_acl,
+)
+
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
@@ -166,6 +174,74 @@ def test_acl_diagnostics_classify_inventory_acl_drift():
     )
 
     assert acl_repair._diagnostic_reason_code(exc) == "INTERNAL_ACL_DRIFT"
+
+
+def test_internal_acl_effective_query_types_bound_role_names():
+    full_privileges = (
+        "SELECT",
+        "INSERT",
+        "UPDATE",
+        "DELETE",
+        "TRUNCATE",
+        "REFERENCES",
+        "TRIGGER",
+        "MAINTAIN",
+    )
+
+    class Result:
+        def __init__(self, rows):
+            self._rows = rows
+
+        def all(self):
+            return self._rows
+
+    class Connection:
+        statement = ""
+
+        def execute(self, statement, parameters):
+            self.statement = str(statement)
+            roles = [
+                parameters[f"role_{i}"] for i in range(len(EXPOSED_ROLES) + 1)
+            ]
+            tables = [parameters[f"table_{i}"] for i in range(len(TARGETS))]
+            privileges = [
+                parameters[f"privilege_{i}"] for i in range(len(full_privileges))
+            ]
+            rows = []
+            for role in roles:
+                for table in tables:
+                    for privilege in privileges:
+                        granted = (
+                            role == "app_runtime" and privilege in TARGETS[table]
+                        ) or (
+                            role in PRESERVED_GRANT_ROLES.get(table, ())
+                            and privilege in full_privileges
+                        )
+                        rows.append((role, table, privilege, granted))
+            return Result(rows)
+
+    connection = Connection()
+
+    _verify_effective_acl(connection, full_privileges)
+
+    assert "CAST(roles.role_name AS pg_catalog.name)" in connection.statement
+
+
+@pytest.mark.parametrize(
+    ("server_version", "has_maintain"),
+    [(160000, False), (170000, True), (180000, True)],
+)
+def test_full_table_privilege_set_tracks_maintain_support(server_version, has_maintain):
+    class VersionResult:
+        def scalar_one(self):
+            return str(server_version)
+
+    class Connection:
+        def exec_driver_sql(self, statement):
+            assert statement == "SHOW server_version_num"
+            return VersionResult()
+
+    assert ("MAINTAIN" in _full_table_privileges(Connection())) is has_maintain
 
 
 def test_acl_cli_reports_reason_code_without_exception_details(tmp_path):

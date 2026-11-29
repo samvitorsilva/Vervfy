@@ -6,12 +6,16 @@ network connection, bootstrap or provider switch occurs on import.
 
 from __future__ import annotations
 
+import base64
+import binascii
 import hashlib
 import hmac
 import io
+import os
 import re
 import time
 import uuid
+from contextlib import suppress
 from dataclasses import dataclass, field
 from urllib.parse import urlencode
 
@@ -501,5 +505,63 @@ class B2StorageAdapter:
 
 
 def configured_adapter():
-    # Deliberately no environment-variable escape hatch in this phase.
-    raise B2Error("B2 is disabled; Supabase remains the default")
+    """Build the optional adapter from explicit secrets only when enabled.
+
+    The default path does not import the SDK, inspect credentials, connect to
+    PostgreSQL, or contact B2. A single-account allowlist is required whenever
+    the capability is enabled.
+    """
+    enabled = os.environ.get("VERVFY_B2_ENABLED", "0")
+    if enabled == "0":
+        return None
+    if enabled != "1":
+        raise B2Error("VERVFY_B2_ENABLED must be 0 or 1")
+
+    accounts = [
+        value.strip()
+        for value in os.environ.get("VERVFY_B2_ACCOUNT_ALLOWLIST", "").split(",")
+        if value.strip()
+    ]
+    if len(accounts) != 1 or re.fullmatch(r"[A-Za-z0-9_-]{1,32}", accounts[0]) is None:
+        raise B2Error("B2 requires exactly one valid account in the allowlist")
+
+    key_id = os.environ.get("VERVFY_B2_KEY_ID", "")
+    application_key = os.environ.get("VERVFY_B2_APPLICATION_KEY", "")
+    signing_key = os.environ.get("VERVFY_B2_PLAYBACK_SIGNING_KEY_B64", "")
+    if (
+        not re.fullmatch(r"[A-Za-z0-9]{1,64}", key_id)
+        or not application_key
+        or len(application_key) > 128
+        or any(ord(char) < 33 or ord(char) > 126 for char in application_key)
+        or re.fullmatch(r"[A-Za-z0-9_-]{43}", signing_key) is None
+    ):
+        raise B2Error("B2 explicit credentials are missing or invalid")
+    try:
+        signing_secret = base64.urlsafe_b64decode(signing_key + "=")
+    except (ValueError, binascii.Error):
+        raise B2Error("B2 playback signing key is invalid") from None
+    if (
+        len(signing_secret) != 32
+        or base64.urlsafe_b64encode(signing_secret).decode().rstrip("=") != signing_key
+    ):
+        raise B2Error("B2 playback signing key must encode exactly 32 bytes")
+
+    client = None
+    try:
+        from b2_s3 import build_s3_transport
+        from database import engine
+
+        client = build_s3_transport(key_id, application_key)
+        ledger = PostgresLedger(engine)
+        return B2StorageAdapter(ledger, client, PlaybackSigner(signing_secret))
+    except B2Error:
+        if client is not None:
+            with suppress(Exception):
+                client.close()
+        raise
+    except Exception:  # noqa: BLE001 - startup errors must not expose provider details
+        if client is not None:
+            with suppress(Exception):
+                client.close()
+        # Never expose SDK, connection, or credential details in startup logs.
+        raise B2Error("B2 adapter configuration failed") from None
