@@ -363,6 +363,10 @@ class B2MockTests(unittest.TestCase):
                 side_effect=lambda uid: {"id": uid, "session_version": 1},
             ),
             patch.object(server.session_store, "is_valid", return_value=True) as valid,
+            patch.dict(
+                "os.environ",
+                {"VERVFY_B2_ENABLED": "1", "VERVFY_B2_ACCOUNT_ALLOWLIST": "a"},
+            ),
             TestClient(app) as client,
         ):
             lease = client.get(f"/api/b2/objects/{object_id}/lease").json()
