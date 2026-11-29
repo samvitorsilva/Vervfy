@@ -1,6 +1,3 @@
-Warning: truncated output (original token count: 7515)
-Total output lines: 733
-
 """Mock-only S3 tests plus real disposable PostgreSQL atomic admission tests."""
 
 import concurrent.futures
@@ -363,7 +360,54 @@ class B2MockTests(unittest.TestCase):
             patch.object(
                 server.user_store,
                 "get_by_id",
-      …515 tokens truncated…c:
+                side_effect=lambda uid: {"id": uid, "session_version": 1},
+            ),
+            patch.object(server.session_store, "is_valid", return_value=True) as valid,
+            TestClient(app) as client,
+        ):
+            lease = client.get(f"/api/b2/objects/{object_id}/lease").json()
+            self.assertIn(lease["expiresAt"] - lease["serverTime"], (60, 61))
+            url = lease["url"]
+            response = client.get(url, headers={"Range": "bytes=2-5"})
+            self.assertEqual(response.status_code, 206)
+            self.assertEqual(response.content, DATA[2:6])
+            session["user_id"] = "b"
+            self.assertEqual(client.get(url).status_code, 404)
+            session.update(user_id="a", sid="second")
+            self.assertEqual(client.get(url).status_code, 403)
+            session["sid"] = "first"
+            valid.return_value = False
+            self.assertEqual(client.get(url).status_code, 401)
+            self.assertEqual(
+                client.get(f"/api/b2/objects/{object_id}/lease").status_code, 401
+            )
+
+
+class B2PostgresTests(unittest.TestCase):
+    migration_target = "0037_b2_track_runtime_api"
+    account_snapshot = staticmethod(fixtures.StagingPostgresTests.account_snapshot)
+
+    @classmethod
+    def setUpClass(cls):
+        fixtures.StagingPostgresTests.setUpClass.__func__(cls)
+        cls.private = sa.create_engine(cls.url.set(username="migration_owner"))
+        cls.addClassCleanup(cls.private.dispose)
+        # Additive upgrade from the exact Phase 1 schema; snapshot every old row.
+        with cls.engine.connect() as c:
+            cls.before = cls.account_snapshot(c)
+        from alembic.config import Config
+
+        from alembic import command
+
+        with patch.dict(
+            "os.environ",
+            {
+                "DATABASE_URL": cls.migration_url,
+                "MIGRATION_DATABASE_URL": cls.migration_url,
+            },
+        ):
+            command.upgrade(Config(str(fixtures.ROOT / "alembic.ini")), "head")
+        with cls.private.connect() as c:
             cls.policy_default_disabled = not c.exec_driver_sql(
                 "SELECT enabled FROM vervfy_b2.policy WHERE id=1"
             ).scalar_one()

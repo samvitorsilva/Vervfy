@@ -201,12 +201,7 @@ def upgrade():
         op.execute(f"REVOKE ALL ON FUNCTION {name} FROM PUBLIC, app_runtime")
         if signature != "require_enabled_actor()":
             op.execute(f"GRANT EXECUTE ON FUNCTION {name} TO app_runtime")
-    op.execute(
-        "REVOKE ALL ON FUNCTION vervfy_b2.guard_track_link() FROM PUBLIC, app_runtime"
-    )
-
     op.execute("RESET ROLE")
-    op.execute(f"REVOKE CREATE ON SCHEMA vervfy_b2 FROM {OWNER}")
     # The migration principal owns track_objects and attaches the guard triggers.
     op.execute(
         "CREATE TRIGGER b2_track_link_immutable BEFORE UPDATE OR DELETE ON vervfy_b2.track_objects FOR EACH ROW EXECUTE FUNCTION vervfy_b2.guard_track_link()"
@@ -214,6 +209,12 @@ def upgrade():
     op.execute(
         "CREATE TRIGGER b2_track_link_no_truncate BEFORE TRUNCATE ON vervfy_b2.track_objects FOR EACH STATEMENT EXECUTE FUNCTION vervfy_b2.guard_track_link()"
     )
+    op.execute(f"SET LOCAL ROLE {OWNER}")
+    op.execute(
+        "REVOKE ALL ON FUNCTION vervfy_b2.guard_track_link() FROM PUBLIC, app_runtime"
+    )
+    op.execute(f"REVOKE CREATE ON SCHEMA vervfy_b2 FROM {OWNER}")
+    op.execute("RESET ROLE")
 def downgrade():
     raise RuntimeError(
         "0037 is forward-only: retained storage references cannot be rolled back"
