@@ -662,7 +662,7 @@ class B2PostgresTests(unittest.TestCase):
         with self.assertRaises(B2Error):
             self.ledger.ready(obj, "v2")
 
-    def test_track_object_mapping_is_owner_scoped_and_append_only(self):
+    def test_04b_track_object_mapping_is_owner_scoped_and_append_only(self):
         obj = self.ledger.reserve_track("a", "embedded", DATA)
         self.ledger.ready(obj, "track-v1")
         self.assertTrue(self.ledger.inventory_match("a", obj.id, obj.size, "track-v1"))
@@ -682,7 +682,7 @@ class B2PostgresTests(unittest.TestCase):
                 )
             )
 
-    def test_inventory_reconciliation_is_account_scoped(self):
+    def test_04a_inventory_reconciliation_is_account_scoped(self):
         obj = self.ledger.reserve("a", DATA)
         self.ledger.ready(obj, "inventory-v1")
         self.assertTrue(self.ledger.inventory_match("a", obj.id, obj.size, "inventory-v1"))
