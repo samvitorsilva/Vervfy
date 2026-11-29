@@ -115,10 +115,12 @@ def initialize_namespace(connection, binding: NamespaceBinding) -> NamespaceBind
             ("0031_cleanup_retry_limits",),
             ("0034_storage_byte_reservations",),
             ("0035_storage_providers",),
+            ("0036_b2_disabled",),
+            ("0037_b2_track_runtime_api",),
         }
         if tuple(revision) not in supported_revisions:
             raise RuntimeError(
-                "Namespace initialization requires a supported lifecycle revision (0027, 0031, 0034, or 0035)"
+                "Namespace initialization requires a supported lifecycle revision"
             )
         # Serialize empty-table initializers as well as retries. No UPDATE is
         # attempted: the immutable trigger also rejects no-op UPDATE statements.

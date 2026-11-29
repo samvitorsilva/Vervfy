@@ -46,8 +46,8 @@ from sqlalchemy.orm import selectinload
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.sessions import SessionMiddleware
 
-import audio_store
 import audio_security
+import audio_store
 import auth
 import email_smtp
 import google_oauth
@@ -55,6 +55,11 @@ import password_reset
 import staging_guard
 import storage_lifecycle
 import upload_queue
+from b2_routes import account_enabled as b2_account_enabled
+from b2_routes import build_router as build_b2_router
+from b2_routes import issue_track_lease as issue_b2_track_lease
+from b2_storage import B2Error
+from b2_storage import configured_adapter as configured_b2_adapter
 from runtime_environment import runtime_environment
 
 # Password/Google authentication must not require the optional WebAuthn stack.
@@ -138,10 +143,11 @@ def _load_or_create_secret_key() -> str:
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    await run_in_threadpool(startup)
     try:
+        await run_in_threadpool(startup)
         yield
     finally:
+        close_b2_adapter(_app)
         close_audio_store()
 
 
@@ -176,9 +182,21 @@ def close_audio_store() -> None:
         google_oauth_service.close()
 
 
+def close_b2_adapter(application: FastAPI = app) -> None:
+    adapter = getattr(application.state, "b2_storage_adapter", None)
+    application.state.b2_storage_adapter = None
+    close = getattr(getattr(adapter, "client", None), "close", None)
+    if callable(close):
+        try:
+            close()
+        except Exception:  # noqa: BLE001 - shutdown must continue without leaking details
+            log.warning("B2 client shutdown failed; details omitted")
+
+
 # Provisional until startup reads the DB; must exist so /register never AttributeErrors
 # if a request somehow arrives before the startup hook finishes.
 app.state.is_first_account = True
+app.state.b2_storage_adapter = None
 environment = runtime_environment()
 staging_guard.validate_runtime_redis_url(
     os.environ.get("REDIS_URL"), environment, os.environ
@@ -296,6 +314,9 @@ async def add_security_headers(request: Request, call_next):
     elif request.method in {"POST", "PUT", "DELETE", "PATCH"}:
         if path.startswith("/api/"):
             is_upload = path in {"/api/library/upload", "/api/account/photo"} or (
+                request.method == "PUT"
+                and path.startswith("/api/b2/objects/tracks/")
+            ) or (
                 request.method == "PUT"
                 and (path.endswith("/cover") or path == "/api/artists/photo")
             )
@@ -569,6 +590,20 @@ google_oauth_service = (
 )
 log = logging.getLogger("vervfy")
 logging.getLogger("uvicorn.access").addFilter(google_oauth.OAuthAccessLogFilter())
+
+
+def configure_b2_adapter() -> None:
+    """Install B2 only when startup configuration opts in successfully."""
+    close_b2_adapter(app)
+    try:
+        app.state.b2_storage_adapter = configured_b2_adapter()
+    except B2Error as exc:
+        # Bad B2 settings must not take Supabase offline. Routes stay closed
+        # and existing Supabase leases remain the fallback.
+        app.state.b2_storage_adapter = None
+        log.warning("B2 remains disabled: %s", exc)
+
+
 USER_QUOTA_BYTES = int(os.environ.get("VERVFY_USER_QUOTA_MB", "150")) * 1024 * 1024
 MAX_TRACKS_PER_USER = int(os.environ.get("VERVFY_MAX_TRACKS_PER_USER", "200"))
 MAX_PROFILE_PHOTO_BYTES = 5 * 1024 * 1024
@@ -1669,9 +1704,11 @@ def startup() -> None:
                 "VERVFY_TRUSTED_PROXY_HOPS is unset in production; rate limits may use the proxy IP"
             )
         app.state.is_first_account = user_store.count() == 0
+        configure_b2_adapter()
         return
     _require_private_upload_storage()
     app.state.is_first_account = user_store.count() == 0
+    configure_b2_adapter()
 
 
 # ------------------------------------------------------------------ accounts
@@ -4820,13 +4857,22 @@ def update_track_metadata(
 
 
 @app.get("/api/tracks/{track_id}/playback-lease")
-def track_playback_lease(track_id: str, user=Depends(require_api_user)) -> Response:
+def track_playback_lease(
+    track_id: str, request: Request, user=Depends(require_api_user)
+) -> Response:
     if not audio_security.enabled(user["id"]):
         raise HTTPException(status_code=404, detail="Not found")
     library = get_library(user["id"])
     info = library.audio_info(track_id)
     if info is None:
         raise HTTPException(status_code=404, detail="Track not found")
+    # B2 is dormant unless a separately reviewed activation injects this
+    # capability. Existing Supabase tracks and lease behavior remain the default.
+    b2_adapter = getattr(request.app.state, "b2_storage_adapter", None)
+    if b2_adapter is not None and b2_account_enabled(user["id"]):
+        b2_lease = issue_b2_track_lease(b2_adapter, track_id, request, user)
+        if b2_lease is not None:
+            return b2_lease
     # Renewal must never create objects, change references, or bypass a writer pause.
     if not info.storage_path:
         raise HTTPException(status_code=409, detail="Audio requires a reviewed storage migration")
@@ -4930,3 +4976,15 @@ def _legacy_audio_response(
         media_type=audio_store.guess_content_type(filename),
         headers=headers,
     )
+
+
+# B2 routes fail closed unless startup creates the explicitly configured
+# capability. Invalid settings leave the existing Supabase path available.
+app.include_router(
+    build_b2_router(
+        require_user=require_api_user,
+        require_csrf=auth.verify_api_csrf,
+        require_writes=require_storage_writes_enabled,
+        library_factory=get_library,
+    )
+)

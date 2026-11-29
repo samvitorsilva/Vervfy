@@ -10,10 +10,19 @@ export class AudioLease {
   private abort = new AbortController();
   private disposed = false;
   private inlineSource: string | null = null;
+  private b2Lease = false;
+
+  private readonly b2Path: string | null;
+
+  private get renewalMargin(): number { return this.b2Path || this.b2Lease ? 15_000 : 120_000; }
+
+  get provider(): "b2" | "supabase" { return this.b2Lease ? "b2" : "supabase"; }
 
   constructor(private readonly endpoint: string) {
     const url = new URL(endpoint, window.location.href);
-    if (url.origin !== window.location.origin || !/^\/api\/tracks\/[^/]+\/playback-lease$/.test(url.pathname) || url.search || url.hash) {
+    const b2 = /^\/api\/b2\/objects\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/lease$/.exec(url.pathname);
+    this.b2Path = b2 ? `/api/b2/objects/${b2[1]}/content` : null;
+    if (url.username || url.password || url.origin !== window.location.origin || !this.b2Path && !/^\/api\/tracks\/[^/]+\/playback-lease$/.test(url.pathname) || url.search || url.hash) {
       throw new Error("Invalid playback lease endpoint");
     }
   }
@@ -21,7 +30,7 @@ export class AudioLease {
   async source(): Promise<string> {
     if (this.disposed) throw new DOMException("Playback cancelled", "AbortError");
     if (this.inlineSource) return this.inlineSource;
-    if (this.lease && this.lease.deadline - performance.now() > 120_000) return this.lease.url;
+    if (this.lease && this.lease.deadline - performance.now() > this.renewalMargin) return this.lease.url;
     if (this.pending) return this.pending;
     const started = performance.now();
     const requestAbort = new AbortController();
@@ -32,7 +41,7 @@ export class AudioLease {
       const response = await apiFetch(this.endpoint, {
         cache: "no-store", signal: requestAbort.signal,
       });
-      if (response.status === 409) {
+      if (!this.b2Path && response.status === 409) {
         // Legacy audio stays on the authenticated application Range endpoint.
         // Never downgrade authentication errors to a redirect or public source.
         if (this.disposed) throw new DOMException("Playback cancelled", "AbortError");
@@ -46,16 +55,23 @@ export class AudioLease {
           !("serverTime" in data) || typeof data.serverTime !== "number") {
         throw new Error("Invalid playback lease");
       }
+      const isB2 = "provider" in data && data.provider === "b2";
       const url = new URL(data.url, window.location.href);
       const validity = (data.expiresAt - data.serverTime) * 1000;
-      if (!Number.isFinite(validity) || validity <= 120_000 || validity > 901_000 ||
+      const margin = isB2 ? 15_000 : this.renewalMargin;
+      const validPath = isB2
+        ? /^\/api\/b2\/objects\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/content$/.test(url.pathname)
+        : this.b2Path ? url.origin === window.location.origin && url.pathname === this.b2Path
+          : url.pathname.startsWith("/storage/v1/object/sign/");
+      if (!Number.isFinite(validity) || validity <= margin || validity > (isB2 || this.b2Path ? 61_000 : 901_000) ||
           url.username || url.password || url.hash ||
           (url.protocol !== "https:" && !(window.location.hostname === "127.0.0.1" && url.hostname === "127.0.0.1")) ||
-          !url.pathname.startsWith("/storage/v1/object/sign/")) {
+          ((isB2 || this.b2Path) && url.origin !== window.location.origin) || !validPath) {
         throw new Error("Invalid playback lease");
       }
-      const deadline = started + Math.min(validity, 900_000);
-      if (this.disposed || deadline - performance.now() <= 120_000) throw new Error("Playback lease unavailable");
+      this.b2Lease = isB2 || Boolean(this.b2Path);
+      const deadline = started + Math.min(validity, this.b2Lease ? 60_000 : 900_000);
+      if (this.disposed || deadline - performance.now() <= (this.b2Lease ? 15_000 : 120_000)) throw new Error("Playback lease unavailable");
       this.lease = { url: url.href, deadline };
       this.schedule();
       return url.href;
@@ -75,7 +91,7 @@ export class AudioLease {
     });
   }
 
-  invalidate(): void { this.lease = null; this.inlineSource = null; }
+  invalidate(): void { this.lease = null; this.inlineSource = null; this.b2Lease = false; }
 
   dispose(): void {
     this.disposed = true;
@@ -84,11 +100,12 @@ export class AudioLease {
     this.timer = null;
     this.lease = null;
     this.inlineSource = null;
+    this.b2Lease = false;
   }
 
   private schedule(retryDelay?: number): void {
     if (this.timer !== null) window.clearTimeout(this.timer);
-    const delay = retryDelay ?? Math.max(1000, (this.lease?.deadline ?? 0) - performance.now() - 120_000);
+    const delay = retryDelay ?? Math.max(1000, (this.lease?.deadline ?? 0) - performance.now() - this.renewalMargin);
     this.timer = window.setTimeout(() => { this.timer = null; this.warm(); }, delay);
   }
 }

@@ -4,7 +4,7 @@ test.beforeEach(() => {
   test.skip(Boolean(process.env.PLAYWRIGHT_BASE_URL || process.env.PLAYWRIGHT_BACKEND_URL), "Synthetic local servers only; never run these mutations against a remote service.");
 });
 
-async function library(page: Page) {
+async function library(page: Page, leaseEndpoint = "/api/tracks/playwright-track-1/playback-lease") {
   // Keep the production CSP intact. This synthetic HTTPS host never leaves the
   // test harness; its requests are fulfilled from our loopback fixture server.
   await page.context().route("https://audio-test.supabase.co/**", async route => {
@@ -16,7 +16,7 @@ async function library(page: Page) {
     duration: 30, has_cover: false, cover_source: "placeholder",
     cover_url: "/api/tracks/playwright-track-1/cover",
     stream_url: "/api/tracks/playwright-track-1/stream",
-    lease_url: "/api/tracks/playwright-track-1/playback-lease",
+    lease_url: leaseEndpoint,
   }] } }));
   await page.goto("/login");
   await page.getByLabel("Username").fill("playwright");
@@ -94,6 +94,32 @@ test("downloaded audio works offline and logout unloads its blob without deletin
   }));
   expect(saved).toBe(1);
   await context.setOffline(false);
+});
+
+test("B2 offline playback unlocks saved bytes until local logout", async ({ page, context }) => {
+  const object = "/api/b2/objects/11111111-1111-4111-8111-111111111111";
+  await page.route("**/api/tracks/playwright-track-1/playback-lease", route => route.fulfill({ json: {
+    provider: "b2", url: object + "/content?signature=mock", serverTime: 100, expiresAt: 160,
+  } }));
+  await page.route("**" + object + "/content?*", async route => {
+    const media = await route.fetch({ url: "http://127.0.0.1:8100/storage/v1/object/sign/songs/playwright-track-1.wav?token=local-b2-fixture", maxRedirects: 0 });
+    await route.fulfill({ response: media });
+  });
+  await library(page, "/api/tracks/playwright-track-1/playback-lease");
+  await page.getByRole("button", { name: "Play Security fixture", exact: true }).click();
+  await expect.poll(async () => (await audioState(page)).time).toBeGreaterThan(0);
+  await page.getByRole("button", { name: "Download for offline listening", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Remove offline download", exact: true })).toBeVisible();
+  // Reload to exercise decryption from IndexedDB, then disconnect before play.
+  await page.reload();
+  await expect(page.getByRole("button", { name: "Play Security fixture", exact: true })).toBeVisible();
+  await context.setOffline(true);
+  await page.getByRole("button", { name: "Play Security fixture", exact: true }).click();
+  await expect.poll(async () => (await audioState(page)).src?.startsWith("blob:")).toBe(true);
+  await expect.poll(async () => (await audioState(page)).time).toBeGreaterThan(0);
+  await page.evaluate(() => window.dispatchEvent(new StorageEvent("storage", { key: "vervfy:logout", newValue: "test" })));
+  await expect.poll(async () => (await audioState(page)).src).toBeNull();
+  expect(await page.evaluate(() => localStorage.getItem("vervfy:b2-cache-session"))).toBeNull();
 });
 
 test("real HTTP Range requests reject the same capability after wall-clock expiry", async ({ request }) => {

@@ -1,0 +1,363 @@
+"""Synthetic app-level B2 upload, player lease, seek and session checks."""
+
+import asyncio
+import hashlib
+import unittest
+import uuid
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
+
+from fastapi import FastAPI, HTTPException, Request
+
+import server
+from b2_routes import build_router
+from b2_storage import (
+    B2Error,
+    B2QuotaError,
+    B2StorageAdapter,
+    Object,
+    PlaybackSigner,
+    PostgresLedger,
+    parse_range,
+)
+from request_limits import RequestSizeLimitMiddleware
+
+DATA = b"synthetic-audio-content"
+
+
+class SyntheticAdapter:
+    def __init__(self):
+        self.signer = PlaybackSigner(b"synthetic-signing-secret-32-bytes!")
+        self.tracks = {}
+
+    def upload_for_track(self, owner, track_id, data, content_type):
+        if hashlib.sha256(data).hexdigest() != track_id:
+            raise B2Error("Track content mismatch")
+        if (owner, track_id) in self.tracks:
+            raise B2Error("Track already has a B2 object")
+        obj = Object(uuid.uuid4(), owner, len(data), hashlib.sha256(data).hexdigest(), "ready", "synthetic-v1", content_type)
+        self.tracks[(owner, track_id)] = obj
+        return obj.id
+
+    def playback_url_for_track(self, owner, track_id, purpose="playback", ttl=60):
+        obj = self.tracks.get((owner, track_id))
+        if obj is None:
+            raise B2Error("Track audio unavailable")
+        return self.signer.issue(owner, obj, purpose, ttl)
+
+    def content(self, owner, object_id, expires, purpose, signature, range_header=None):
+        obj = next((item for item in self.tracks.values() if str(item.id) == str(object_id)), None)
+        if obj is None or obj.owner != owner:
+            raise B2Error("Object unavailable")
+        self.signer.verify(owner, obj, expires, purpose, signature)
+        byte_range = parse_range(range_header, obj.size)
+        data = DATA if byte_range is None else DATA[byte_range[0] : byte_range[1] + 1]
+        headers = {"Accept-Ranges": "bytes", "Content-Length": str(len(data))}
+        if byte_range:
+            headers["Content-Range"] = f"bytes {byte_range[0]}-{byte_range[1]}/{obj.size}"
+        return data, 206 if byte_range else 200, headers
+
+
+class SyntheticUploadFile:
+    filename = "track.mp3"
+
+    def __init__(self, data):
+        self.data = data
+        self.reads = 0
+
+    async def read(self, _size):
+        if self.reads:
+            return b""
+        self.reads += 1
+        return self.data
+
+    async def close(self):
+        return None
+
+
+class B2ApplicationIntegrationTests(unittest.TestCase):
+    def setUp(self):
+        self.adapter = SyntheticAdapter()
+
+    @staticmethod
+    def request(app, session=None):
+        scope = {
+            "type": "http",
+            "method": "GET",
+            "path": "/",
+            "headers": [],
+            "query_string": b"",
+            "server": ("test", 80),
+            "client": ("test", 1),
+            "scheme": "http",
+            "app": app,
+            "session": session or {},
+        }
+        return Request(scope)
+
+    def test_startup_builds_b2_adapter_only_from_explicit_single_account_secrets(self):
+        import base64
+
+        client = Mock()
+        database_engine = SimpleNamespace(dialect=SimpleNamespace(name="postgresql"))
+        signing_key = base64.urlsafe_b64encode(b"s" * 32).decode().rstrip("=")
+        settings = {
+            "VERVFY_B2_ENABLED": "1",
+            "VERVFY_B2_ACCOUNT_ALLOWLIST": "account-one",
+            "VERVFY_B2_KEY_ID": "synthetickeyid1234567890",
+            "VERVFY_B2_APPLICATION_KEY": "synthetic-application-key-value",
+            "VERVFY_B2_PLAYBACK_SIGNING_KEY_B64": signing_key,
+        }
+        with (
+            patch.object(server, "_require_migrated_schema"),
+            patch.object(server, "is_production", False),
+            patch.object(server.audio_store, "enabled", return_value=False),
+            patch.object(server.user_store, "count", return_value=1),
+            patch("database.engine", database_engine),
+            patch("b2_s3.build_s3_transport", return_value=client) as build,
+            patch.dict("os.environ", settings, clear=False),
+        ):
+            server.startup()
+
+        adapter = server.app.state.b2_storage_adapter
+        self.assertIsInstance(adapter, B2StorageAdapter)
+        self.assertIs(adapter.ledger.engine, database_engine)
+        self.assertIs(adapter.client, client)
+        self.assertEqual(adapter.signer.secret, b"s" * 32)
+        build.assert_called_once_with(
+            settings["VERVFY_B2_KEY_ID"], settings["VERVFY_B2_APPLICATION_KEY"]
+        )
+        server.close_b2_adapter()
+        client.close.assert_called_once()
+
+    def test_startup_keeps_b2_absent_by_default_and_preserves_supabase(self):
+        with (
+            patch.object(server, "_require_migrated_schema"),
+            patch.object(server, "is_production", False),
+            patch.object(server.audio_store, "enabled", return_value=False),
+            patch.object(server.user_store, "count", return_value=1),
+            patch("b2_s3.build_s3_transport") as build,
+            patch.dict("os.environ", {"VERVFY_B2_ENABLED": "0"}, clear=False),
+        ):
+            server.startup()
+
+        self.assertIsNone(server.app.state.b2_storage_adapter)
+        build.assert_not_called()
+
+    def test_invalid_b2_startup_settings_disable_only_b2(self):
+        with (
+            patch.object(server, "_require_migrated_schema"),
+            patch.object(server, "is_production", False),
+            patch.object(server.audio_store, "enabled", return_value=False),
+            patch.object(server.user_store, "count", return_value=1),
+            patch("b2_s3.build_s3_transport") as build,
+            patch.dict(
+                "os.environ",
+                {
+                    "VERVFY_B2_ENABLED": "1",
+                    "VERVFY_B2_ACCOUNT_ALLOWLIST": "account-one,account-two",
+                },
+                clear=False,
+            ),
+        ):
+            server.startup()
+
+        self.assertIsNone(server.app.state.b2_storage_adapter)
+        build.assert_not_called()
+
+    def test_http_surface_is_closed_without_explicit_adapter_injection(self):
+        app = FastAPI()
+        router = build_router(
+            require_user=lambda: {"id": "a"},
+            require_csrf=lambda: None,
+            library_factory=lambda _owner: None,
+        )
+        route = next(route for route in router.routes if route.path.endswith("/{object_id}/lease"))
+        with self.assertRaises(HTTPException) as result:
+            route.endpoint(
+                request=self.request(app),
+                object_id="11111111-1111-4111-8111-111111111111",
+                purpose="playback",
+                user={"id": "a"},
+            )
+        self.assertEqual(result.exception.status_code, 404)
+
+    def test_supabase_playback_remains_the_default_without_injected_capability(self):
+        app = FastAPI()
+        library = SimpleNamespace(
+            audio_info=lambda _track: SimpleNamespace(storage_path="supabase/path")
+        )
+        with patch.object(server, "get_library", return_value=library), patch.object(
+            server.audio_security, "enabled", return_value=True
+        ), patch.object(
+            server.audio_store,
+            "create_audio_lease",
+            return_value={"url": "/storage/v1/object/sign/test?token=synthetic"},
+        ):
+            response = server.track_playback_lease(
+                "synthetic-track", self.request(app), {"id": "a"}
+            )
+        self.assertEqual(response.status_code, 200)
+        self.assertIn(b"/storage/v1/object/sign/test", response.body)
+
+    def test_b2_account_allowlist_is_default_off_and_exact_match(self):
+        from b2_routes import account_enabled
+
+        self.assertFalse(account_enabled("a", enabled="0", accounts="a"))
+        self.assertFalse(account_enabled("a", enabled="1", accounts="ab"))
+        self.assertTrue(account_enabled("a", enabled="1", accounts="b, a"))
+
+    def test_disallowed_account_keeps_supabase_fallback(self):
+        track_id = "synthetic-track"
+        library = SimpleNamespace(audio_info=lambda _track: SimpleNamespace(storage_path="supabase/path"))
+        app = FastAPI()
+        app.state.b2_storage_adapter = self.adapter
+        with patch.object(server, "get_library", return_value=library), patch.object(
+            server.audio_security, "enabled", return_value=True
+        ), patch.object(server.audio_store, "create_audio_lease", return_value={"url": "/supabase"}), patch.dict(
+            "os.environ", {"VERVFY_B2_ENABLED": "1", "VERVFY_B2_ACCOUNT_ALLOWLIST": "someone-else"}
+        ):
+            response = server.track_playback_lease(track_id, self.request(app, {"sid": "sid"}), {"id": "a"})
+        self.assertIn(b"/supabase", response.body)
+
+    def test_postgres_quota_sqlstate_maps_to_explicit_quota_error(self):
+        error = SimpleNamespace(orig=SimpleNamespace(sqlstate="54000"))
+        with self.assertRaises(B2QuotaError):
+            PostgresLedger._translate_policy_error(error)
+
+    def test_track_copy_upload_uses_existing_bounded_audio_request_limit(self):
+        limits = RequestSizeLimitMiddleware(
+            app=lambda *_args: None,
+            audio_bytes=50 * 1024 * 1024,
+            image_bytes=5 * 1024 * 1024,
+            overhead=64 * 1024,
+        )
+        self.assertEqual(
+            limits.limit_for("/api/b2/objects/tracks/" + "a" * 64 + "/audio"),
+            50 * 1024 * 1024 + 64 * 1024,
+        )
+
+    def test_owned_track_copy_plays_with_range_and_revokes_on_session_end(self):
+        track_id = hashlib.sha256(DATA).hexdigest()
+        library = SimpleNamespace(
+            audio_info=lambda requested: (
+                SimpleNamespace(size_bytes=len(DATA), storage_path="supabase/path")
+                if requested == track_id
+                else None
+            )
+        )
+        session = {"user_id": "a", "sv": 1, "sid": "session-one"}
+
+        def require_user(request: Request):
+            if request.session.get("sid") != "session-one":
+                raise HTTPException(401, "Not authenticated")
+            return {"id": "a"}
+
+        app = FastAPI()
+        app.state.b2_storage_adapter = self.adapter
+        request = self.request(app, session)
+        router = build_router(
+            self.adapter,
+            require_user=require_user,
+            require_csrf=lambda: None,
+            require_writes=lambda: None,
+            library_factory=lambda _owner: library,
+            b2_account_enabled=lambda owner: owner == "a",
+        )
+        app.include_router(
+            router
+        )
+        upload_route = next(route for route in router.routes if route.path.endswith("/tracks/{track_id}/audio"))
+        uploaded = asyncio.run(
+            upload_route.endpoint(
+                track_id=track_id,
+                request=request,
+                file=SyntheticUploadFile(DATA),
+                user={"id": "a"},
+                _csrf=None,
+                _writers=None,
+            )
+        )
+        self.assertEqual(uploaded["track_id"], track_id)
+
+        with patch.object(server, "get_library", return_value=library), patch.object(
+            server.audio_security, "enabled", return_value=True
+        ), patch.dict(
+            "os.environ",
+            {"VERVFY_B2_ENABLED": "1", "VERVFY_B2_ACCOUNT_ALLOWLIST": "a"},
+        ):
+            lease = server.track_playback_lease(track_id, request, {"id": "a"})
+        self.assertEqual(lease.status_code, 200)
+        from json import loads
+
+        lease_data = loads(lease.body)
+        self.assertEqual(lease_data["provider"], "b2")
+        content_route = next(route for route in router.routes if route.path.endswith("/{object_id}/content"))
+        from urllib.parse import parse_qs, urlsplit
+
+        parsed = urlsplit(lease_data["url"])
+        params = {key: values[0] for key, values in parse_qs(parsed.query).items()}
+        request.scope["headers"] = [(b"range", b"bytes=2-5")]
+        self.assertEqual(require_user(request), {"id": "a"})
+        media = content_route.endpoint(
+            object_id=parsed.path.split("/")[-2],
+            expires=int(params["expires"]),
+            purpose=params["purpose"],
+            signature=params["signature"],
+            session=params["session"],
+            request=request,
+            user={"id": "a"},
+        )
+        self.assertEqual((media.status_code, media.body), (206, DATA[2:6]))
+        self.assertEqual(media.headers["content-range"], f"bytes 2-5/{len(DATA)}")
+
+        # The current-session resolver rejects a revoked session; the lease also
+        # binds the issuing session, so changing sid rejects the old capability.
+        session["sid"] = "session-two"
+        with self.assertRaises(HTTPException) as revoked:
+            require_user(request)
+        self.assertEqual(revoked.exception.status_code, 401)
+        with self.assertRaises(HTTPException):
+            content_route.endpoint(
+                object_id=parsed.path.split("/")[-2],
+                expires=int(params["expires"]),
+                purpose=params["purpose"],
+                signature=params["signature"],
+                session=params["session"],
+                request=request,
+                user={"id": "a"},
+            )
+
+    def test_upload_quota_error_is_http_413_and_never_hidden_as_provider_failure(self):
+        track_id = hashlib.sha256(DATA).hexdigest()
+        library = SimpleNamespace(
+            audio_info=lambda requested: SimpleNamespace(size_bytes=len(DATA))
+            if requested == track_id
+            else None
+        )
+        self.adapter.upload_for_track = lambda *_args: (_ for _ in ()).throw(
+            B2QuotaError("shared quota reached")
+        )
+        app = FastAPI()
+        router = build_router(
+            self.adapter,
+            require_user=lambda: {"id": "a"},
+            require_csrf=lambda: None,
+            require_writes=lambda: None,
+            library_factory=lambda _owner: library,
+            b2_account_enabled=lambda owner: owner == "a",
+        )
+        route = next(route for route in router.routes if route.path.endswith("/tracks/{track_id}/audio"))
+        with self.assertRaises(HTTPException) as result:
+            asyncio.run(
+                route.endpoint(
+                    track_id=track_id,
+                    request=self.request(app),
+                    file=SyntheticUploadFile(DATA),
+                    user={"id": "a"},
+                    _csrf=None,
+                    _writers=None,
+                )
+            )
+        self.assertEqual(result.exception.status_code, 413)
+

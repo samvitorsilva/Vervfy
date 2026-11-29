@@ -13,7 +13,9 @@ class RequestSizeLimitMiddleware:
         self.overhead = overhead
 
     def limit_for(self, path: str) -> int:
-        if path == "/api/library/upload":
+        if path == "/api/library/upload" or path.startswith(
+            "/api/b2/objects/tracks/"
+        ):
             return self.audio_bytes + self.overhead
         if path in {"/api/account/photo", "/api/artists/photo"} or (
             path.startswith("/api/tracks/") and path.endswith("/cover")

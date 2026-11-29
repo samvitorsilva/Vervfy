@@ -13,7 +13,12 @@ SUPPORTED_REVISIONS = {
     "0032_auth_sessions",
     "0033_cleanup_claims_disabled",
 }
-ACL_CHECK_REVISIONS = SUPPORTED_REVISIONS | {"0034_storage_byte_reservations"}
+ACL_CHECK_REVISIONS = SUPPORTED_REVISIONS | {
+    "0034_storage_byte_reservations",
+    "0035_storage_providers",
+    "0036_b2_disabled",
+    "0037_b2_track_runtime_api",
+}
 TARGETS = {
     "alembic_version": (),
     "artist_images": ("SELECT", "INSERT", "UPDATE"),
@@ -77,7 +82,7 @@ def snapshot_acl(
     )
     if len(revision) != 1 or revision[0] not in ACL_CHECK_REVISIONS:
         raise InventoryBlocked(
-            "Internal ACL check requires revision 0032, 0033, or 0034"
+            "Internal ACL check requires a reviewed revision from 0032 through 0037"
         )
 
     tables = (
@@ -296,7 +301,10 @@ def _verify_effective_acl(
              privileges(privilege_name) AS (VALUES {privilege_values})
         SELECT roles.role_name, tables.table_name, privileges.privilege_name,
                has_table_privilege(
-                   roles.role_name, 'public.' || tables.table_name,
+                   -- SQLAlchemy binds role parameters as text; PostgreSQL's
+                   -- user argument is name or oid, so cast at the call site.
+                   CAST(roles.role_name AS pg_catalog.name),
+                   'public.' || tables.table_name,
                    privileges.privilege_name
                ) AS granted
         FROM roles CROSS JOIN tables CROSS JOIN privileges

@@ -1,0 +1,567 @@
+"""Dormant B2 S3 adapter. Never constructed or injected by the app by default.
+
+Only explicit injected clients/ledgers are accepted. No credential discovery,
+network connection, bootstrap or provider switch occurs on import.
+"""
+
+from __future__ import annotations
+
+import base64
+import binascii
+import hashlib
+import hmac
+import io
+import os
+import re
+import time
+import uuid
+from contextlib import suppress
+from dataclasses import dataclass, field
+from urllib.parse import urlencode
+
+import sqlalchemy as sa
+from sqlalchemy.exc import DBAPIError
+
+BUCKET = "vervfy-aiudio"
+REGION = "us-east-005"
+ENDPOINT = "https://s3.us-east-005.backblazeb2.com"
+PREFIX = "media/"
+STORAGE_CEILING = 9_000_000_000  # decimal GB, including all retained attempts
+MAX_OBJECT = 64 * 1024 * 1024
+AUDIO_TYPES = {
+    "audio/mpeg",
+    "audio/mp4",
+    "audio/flac",
+    "audio/ogg",
+    "audio/wav",
+    "audio/x-wav",
+    "audio/aac",
+}
+CACHE_CONTROL = "private, no-store, max-age=0, must-revalidate"
+
+
+class B2Error(RuntimeError):
+    pass
+
+
+class B2QuotaError(B2Error):
+    """A committed shared storage or bandwidth limit rejected the operation."""
+
+
+class B2RangeError(B2Error):
+    def __init__(self, size):
+        super().__init__("Invalid or unsatisfiable byte range")
+        self.size = size
+
+
+@dataclass(frozen=True)
+class Object:
+    id: uuid.UUID
+    owner: str
+    size: int
+    digest: str
+    state: str
+    version: str | None
+    content_type: str = "audio/mpeg"
+
+    @property
+    def key(self):
+        return f"{PREFIX}{self.id}"
+
+
+class PostgresLedger:
+    """Private PostgreSQL ledger; every admission commits before network I/O.
+
+    The singleton row serializes storage and bandwidth admission across processes.
+    Failed operations are never refunded. No schema creation or runtime grants.
+    """
+
+    def __init__(self, engine):
+        if engine.dialect.name != "postgresql":
+            raise B2Error("B2 requires the private PostgreSQL ledger")
+        self.engine = engine
+
+    @staticmethod
+    def _translate_policy_error(exc):
+        state = getattr(exc.orig, "sqlstate", None)
+        if state == "54000":
+            raise B2QuotaError("B2 storage or bandwidth quota reached") from None
+        if state in {
+            "22023",  # invalid reservation / range / version
+            "23505",  # retained track mapping already exists
+            "42501",  # account or disabled-provider rejection
+            "55000",  # invariant or isolation-level rejection
+        }:
+            raise B2Error("B2 operation rejected by storage policy") from None
+        raise exc
+
+    def reserve(self, owner, data, content_type="audio/mpeg"):
+        if not isinstance(owner, str) or not re.fullmatch(
+            r"[A-Za-z0-9_-]{1,32}", owner
+        ):
+            raise B2Error("Account context required")
+        if not isinstance(data, bytes) or not 0 < len(data) <= MAX_OBJECT:
+            raise B2Error("B2 object size is invalid")
+        if content_type not in AUDIO_TYPES:
+            raise B2Error("Unsupported audio content type")
+        obj = Object(
+            uuid.uuid4(),
+            owner,
+            len(data),
+            hashlib.sha256(data).hexdigest(),
+            "held",
+            None,
+            content_type,
+        )
+        try:
+            with self.engine.begin() as c:
+                self._set_actor(c, owner)
+                c.execute(
+                    sa.text("SELECT vervfy_b2.reserve_object(:id,:size,:digest,:type)"),
+                    {
+                        "id": obj.id,
+                        "size": obj.size,
+                        "digest": obj.digest,
+                        "type": content_type,
+                    },
+                )
+        except DBAPIError as exc:
+            self._translate_policy_error(exc)
+        return obj
+
+    def reserve_track(self, owner, track_id, data, content_type="audio/mpeg"):
+        if not isinstance(owner, str) or not re.fullmatch(
+            r"[A-Za-z0-9_-]{1,32}", owner
+        ):
+            raise B2Error("Account context required")
+        if not isinstance(track_id, str) or not 0 < len(track_id) <= 64:
+            raise B2Error("Track context required")
+        if not isinstance(data, bytes) or not 0 < len(data) <= MAX_OBJECT:
+            raise B2Error("B2 object size is invalid")
+        if content_type not in AUDIO_TYPES:
+            raise B2Error("Unsupported audio content type")
+        obj = Object(
+            uuid.uuid4(),
+            owner,
+            len(data),
+            hashlib.sha256(data).hexdigest(),
+            "held",
+            None,
+            content_type,
+        )
+        try:
+            with self.engine.begin() as c:
+                self._set_actor(c, owner)
+                c.execute(
+                    sa.text(
+                        "SELECT vervfy_b2.reserve_track_object(:id,:track,:size,:digest,:type)"
+                    ),
+                    {
+                        "id": obj.id,
+                        "track": track_id,
+                        "size": obj.size,
+                        "digest": obj.digest,
+                        "type": content_type,
+                    },
+                )
+        except DBAPIError as exc:
+            self._translate_policy_error(exc)
+        return obj
+
+    @staticmethod
+    def _set_actor(connection, owner):
+        connection.execute(
+            sa.text("SELECT set_config('app.current_user_id',:owner,true)"),
+            {"owner": owner},
+        )
+
+    def ready(self, obj, version):
+        try:
+            with self.engine.begin() as c:
+                self._set_actor(c, obj.owner)
+                c.execute(
+                    sa.text("SELECT vervfy_b2.mark_object_ready(:id,:version)"),
+                    {"id": obj.id, "version": version},
+                )
+        except DBAPIError as exc:
+            self._translate_policy_error(exc)
+
+    def owned(self, owner, object_id):
+        try:
+            object_id = uuid.UUID(str(object_id))
+        except (ValueError, TypeError, AttributeError):
+            raise B2Error("Object unavailable") from None
+        try:
+            with self.engine.begin() as c:
+                self._set_actor(c, owner)
+                row = (
+                    c.execute(
+                        sa.text("SELECT * FROM vervfy_b2.get_object(:id)"),
+                        {"id": object_id},
+                    )
+                    .mappings()
+                    .one_or_none()
+                )
+        except DBAPIError as exc:
+            self._translate_policy_error(exc)
+        if row is None:
+            raise B2Error("Object unavailable")
+        return Object(**row)
+
+    def inventory_match(self, owner, object_id, size, version):
+        try:
+            with self.engine.begin() as c:
+                self._set_actor(c, owner)
+                return c.execute(
+                    sa.text("SELECT vervfy_b2.inventory_match(:id,:size,:version)"),
+                    {"id": object_id, "size": size, "version": version},
+                ).scalar_one()
+        except DBAPIError as exc:
+            self._translate_policy_error(exc)
+
+    def track_object(self, owner, track_id):
+        try:
+            with self.engine.begin() as c:
+                self._set_actor(c, owner)
+                row = (
+                    c.execute(
+                        sa.text("SELECT * FROM vervfy_b2.get_track_object(:track)"),
+                        {"track": track_id},
+                    )
+                    .mappings()
+                    .one_or_none()
+                )
+        except DBAPIError as exc:
+            self._translate_policy_error(exc)
+        if row is None:
+            raise B2Error("Track audio unavailable")
+        return Object(**row)
+
+    def charge(self, owner, count):
+        if type(count) is not int or not 0 < count <= MAX_OBJECT:
+            raise B2Error("Invalid bandwidth reservation")
+        try:
+            with self.engine.begin() as c:
+                # DB clock, UTC boundaries, fresh snapshot after the policy lock.
+                self._set_actor(c, owner)
+                c.execute(
+                    sa.text("SELECT vervfy_b2.charge_egress(:bytes)"),
+                    {"bytes": count},
+                )
+        except DBAPIError as exc:
+            self._translate_policy_error(exc)
+
+
+@dataclass(frozen=True)
+class PlaybackSigner:
+    secret: bytes = field(repr=False)
+
+    def __post_init__(self):
+        if not isinstance(self.secret, bytes) or len(self.secret) < 32:
+            raise B2Error("Dedicated playback signing key required")
+
+    def _mac(self, owner, obj, expires, purpose):
+        message = f"b2-v1\n{owner}\n{obj.id}\n{obj.version}\n{expires}\n{purpose}"
+        return hmac.new(self.secret, message.encode(), hashlib.sha256).hexdigest()
+
+    def issue(self, owner, obj, purpose="playback", ttl=60):
+        if (
+            purpose not in ("playback", "offline")
+            or type(ttl) is not int
+            or not 1 <= ttl <= 60
+        ):
+            raise B2Error("Invalid playback lease")
+        expires = int(time.time()) + ttl
+        query = urlencode(
+            {
+                "expires": expires,
+                "purpose": purpose,
+                "signature": self._mac(owner, obj, expires, purpose),
+            }
+        )
+        return f"/api/b2/objects/{obj.id}/content?{query}"
+
+    def verify(self, owner, obj, expires, purpose, signature):
+        now = int(time.time())
+        if (
+            type(expires) is not int
+            or not now < expires <= now + 60
+            or purpose not in ("playback", "offline")
+        ):
+            raise B2Error("Playback lease expired or invalid")
+        if (
+            not isinstance(signature, str)
+            or not re.fullmatch(r"[0-9a-f]{64}", signature)
+            or not hmac.compare_digest(
+                signature, self._mac(owner, obj, expires, purpose)
+            )
+        ):
+            raise B2Error("Playback lease invalid")
+
+
+def parse_range(value, size):
+    if value is None:
+        return None
+    if not isinstance(value, str) or len(value) > 80:
+        raise B2RangeError(size)
+    match = re.fullmatch(r"bytes=(\d*)-(\d*)", value)
+    if not match or not any(match.groups()):
+        raise B2RangeError(size)
+    first, last = match.groups()
+    if first:
+        start, end = int(first), min(int(last), size - 1) if last else size - 1
+    else:
+        suffix = int(last)
+        if suffix <= 0:
+            raise B2RangeError(size)
+        start, end = max(0, size - suffix), size - 1
+    if not 0 <= start <= end < size:
+        raise B2RangeError(size)
+    return start, end
+
+
+class B2StorageAdapter:
+    """Version-pinned single-attempt S3 I/O. No physical deletion API.
+
+    Callers supply an authenticated account ID, never one from request payloads.
+    Public playback uses the application signer, so every replay is charged.
+    """
+
+    def __init__(self, ledger, client, signer):
+        self.ledger, self.client, self.signer = ledger, client, signer
+
+    def _private(self):
+        response = self.client.get_bucket_acl(Bucket=BUCKET)
+        owner = response.get("Owner", {}).get("ID")
+        grants = response.get("Grants", [])
+        if (
+            response.get("ResponseMetadata", {}).get("HTTPStatusCode") != 200
+            or not owner
+            or not grants
+            or any(
+                g.get("Grantee", {}).get("Type") != "CanonicalUser"
+                or g.get("Grantee", {}).get("ID") != owner
+                for g in grants
+            )
+        ):
+            raise B2Error("B2 bucket must be private")
+
+    def _inventory(self, owner):
+        response = self.client.list_object_versions(
+            Bucket=BUCKET, Prefix=PREFIX, MaxKeys=1000
+        )
+        if (
+            response.get("ResponseMetadata", {}).get("HTTPStatusCode") != 200
+            or response.get("IsTruncated") is not False
+            or response.get("DeleteMarkers")
+        ):
+            raise B2Error("B2 inventory needs reconciliation")
+        seen = set()
+        for row in response.get("Versions", []):
+            key = row.get("Key")
+            version = row.get("VersionId")
+            try:
+                object_id = uuid.UUID(key.removeprefix(PREFIX))
+            except (ValueError, TypeError, AttributeError):
+                raise B2Error("Unaccounted B2 inventory") from None
+            if (
+                key != f"{PREFIX}{object_id}"
+                or object_id in seen
+                or not isinstance(version, str)
+                or not 0 < len(version) <= 1024
+                or version == "null"
+                or not self.ledger.inventory_match(
+                    owner, object_id, row.get("Size"), version
+                )
+            ):
+                raise B2Error("Unaccounted B2 inventory")
+            seen.add(object_id)
+
+    def _read(self, obj, byte_range=None):
+        expected = obj.size if byte_range is None else byte_range[1] - byte_range[0] + 1
+        # Charge verification, playback, seeks and offline downloads BEFORE GET.
+        self.ledger.charge(obj.owner, expected)
+        params = {"Bucket": BUCKET, "Key": obj.key, "VersionId": obj.version}
+        if byte_range is not None:
+            start, end = byte_range
+            params["Range"] = f"bytes={start}-{end}"
+        response = self.client.get_object(**params)
+        body = response["Body"]
+        try:
+            if (
+                response.get("VersionId") != obj.version
+                or response.get("ContentLength") != expected
+                or response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+                != (200 if byte_range is None else 206)
+            ):
+                raise B2Error("B2 response version, status or size differs")
+            if (
+                byte_range is not None
+                and response.get("ContentRange") != f"bytes {start}-{end}/{obj.size}"
+            ):
+                raise B2Error("B2 ignored byte range")
+            output = io.BytesIO()
+            deadline = time.monotonic() + 30
+            while True:
+                if time.monotonic() > deadline:
+                    raise B2Error("B2 read deadline exceeded")
+                chunk = body.read(min(65536, expected + 1 - output.tell()))
+                if not chunk:
+                    break
+                output.write(chunk)
+                if output.tell() > expected:
+                    raise B2Error("B2 response exceeds reservation")
+            data = output.getvalue()
+            if len(data) != expected or (
+                byte_range is None and hashlib.sha256(data).hexdigest() != obj.digest
+            ):
+                raise B2Error("B2 checksum or length differs")
+            return data
+        finally:
+            body.close()
+
+    def upload(self, owner, data, content_type="audio/mpeg"):
+        return self._upload(owner, data, content_type, track_id=None)
+
+    def upload_for_track(self, owner, track_id, data, content_type="audio/mpeg"):
+        return self._upload(owner, data, content_type, track_id=track_id)
+
+    def _upload(self, owner, data, content_type, track_id):
+        if track_id is None:
+            obj = self.ledger.reserve(owner, data, content_type)
+        else:
+            obj = self.ledger.reserve_track(owner, track_id, data, content_type)
+        # No retries: a timeout may have stored a version. A new attempt gets a
+        # new key and a new retained charge. Never overwrite a previous key.
+        try:
+            self._private()
+            self._inventory(owner)
+            response = self.client.put_object(
+                Bucket=BUCKET,
+                Key=obj.key,
+                Body=data,
+                ContentLength=obj.size,
+                ContentType=obj.content_type,
+                CacheControl=CACHE_CONTROL,
+                Metadata={"sha256": obj.digest},
+            )
+            version = response.get("VersionId")
+            if (
+                not isinstance(version, str)
+                or not 0 < len(version) <= 1024
+                or version == "null"
+                or response.get("ResponseMetadata", {}).get("HTTPStatusCode") != 200
+            ):
+                raise B2Error("B2 upload completion unknown")
+            verified = Object(
+                obj.id,
+                obj.owner,
+                obj.size,
+                obj.digest,
+                "held",
+                version,
+                obj.content_type,
+            )
+            self._read(verified)
+            self.ledger.ready(obj, version)
+            return obj.id
+        except B2QuotaError:
+            raise
+        except Exception:  # noqa: BLE001 - SDK errors can contain credentials and bearer URLs.
+            raise B2Error("B2 upload unconfirmed; allocation retained") from None
+
+    def playback_url(self, owner, object_id, purpose="playback", ttl=60):
+        obj = self.ledger.owned(owner, object_id)
+        return self.signer.issue(owner, obj, purpose, ttl)
+
+    def playback_url_for_track(self, owner, track_id, purpose="playback", ttl=60):
+        obj = self.ledger.track_object(owner, track_id)
+        return self.signer.issue(owner, obj, purpose, ttl)
+
+    def content(self, owner, object_id, expires, purpose, signature, range_header=None):
+        obj = self.ledger.owned(owner, object_id)
+        self.signer.verify(owner, obj, expires, purpose, signature)
+        byte_range = parse_range(range_header, obj.size)
+        if purpose == "offline" and byte_range is not None:
+            raise B2Error("Offline download requires complete verified content")
+        try:
+            self._private()
+            data = self._read(obj, byte_range)
+        except B2QuotaError:
+            raise
+        except Exception:  # noqa: BLE001 - SDK errors can contain credentials and bearer URLs.
+            raise B2Error("B2 read unavailable") from None
+        headers = {
+            "Cache-Control": CACHE_CONTROL,
+            "Accept-Ranges": "bytes",
+            "Content-Length": str(len(data)),
+            "Content-Type": obj.content_type,
+        }
+        if byte_range is not None:
+            headers["Content-Range"] = (
+                f"bytes {byte_range[0]}-{byte_range[1]}/{obj.size}"
+            )
+        return data, 206 if byte_range is not None else 200, headers
+
+
+def configured_adapter():
+    """Build the optional adapter from explicit secrets only when enabled.
+
+    The default path does not import the SDK, inspect credentials, connect to
+    PostgreSQL, or contact B2. A single-account allowlist is required whenever
+    the capability is enabled.
+    """
+    enabled = os.environ.get("VERVFY_B2_ENABLED", "0")
+    if enabled == "0":
+        return None
+    if enabled != "1":
+        raise B2Error("VERVFY_B2_ENABLED must be 0 or 1")
+
+    accounts = [
+        value.strip()
+        for value in os.environ.get("VERVFY_B2_ACCOUNT_ALLOWLIST", "").split(",")
+        if value.strip()
+    ]
+    if len(accounts) != 1 or re.fullmatch(r"[A-Za-z0-9_-]{1,32}", accounts[0]) is None:
+        raise B2Error("B2 requires exactly one valid account in the allowlist")
+
+    key_id = os.environ.get("VERVFY_B2_KEY_ID", "")
+    application_key = os.environ.get("VERVFY_B2_APPLICATION_KEY", "")
+    signing_key = os.environ.get("VERVFY_B2_PLAYBACK_SIGNING_KEY_B64", "")
+    if (
+        not re.fullmatch(r"[A-Za-z0-9]{1,64}", key_id)
+        or not application_key
+        or len(application_key) > 128
+        or any(ord(char) < 33 or ord(char) > 126 for char in application_key)
+        or re.fullmatch(r"[A-Za-z0-9_-]{43}", signing_key) is None
+    ):
+        raise B2Error("B2 explicit credentials are missing or invalid")
+    try:
+        signing_secret = base64.urlsafe_b64decode(signing_key + "=")
+    except (ValueError, binascii.Error):
+        raise B2Error("B2 playback signing key is invalid") from None
+    if (
+        len(signing_secret) != 32
+        or base64.urlsafe_b64encode(signing_secret).decode().rstrip("=") != signing_key
+    ):
+        raise B2Error("B2 playback signing key must encode exactly 32 bytes")
+
+    client = None
+    try:
+        from b2_s3 import build_s3_transport
+        from database import engine
+
+        client = build_s3_transport(key_id, application_key)
+        ledger = PostgresLedger(engine)
+        return B2StorageAdapter(ledger, client, PlaybackSigner(signing_secret))
+    except B2Error:
+        if client is not None:
+            with suppress(Exception):
+                client.close()
+        raise
+    except Exception:  # noqa: BLE001 - startup errors must not expose provider details
+        if client is not None:
+            with suppress(Exception):
+                client.close()
+        # Never expose SDK, connection, or credential details in startup logs.
+        raise B2Error("B2 adapter configuration failed") from None
