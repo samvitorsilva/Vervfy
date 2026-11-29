@@ -185,15 +185,7 @@ def upgrade():
     op.execute("""CREATE FUNCTION vervfy_b2.guard_track_link() RETURNS trigger
         LANGUAGE plpgsql SET search_path=pg_catalog,pg_temp AS $$
         BEGIN RAISE EXCEPTION 'B2 track references are retained and immutable' USING ERRCODE='55000'; END $$""")
-    op.execute("RESET ROLE")
-    op.execute(f"REVOKE CREATE ON SCHEMA vervfy_b2 FROM {OWNER}")
-    # The migration principal owns track_objects and attaches the guard triggers.
-    op.execute(
-        "CREATE TRIGGER b2_track_link_immutable BEFORE UPDATE OR DELETE ON vervfy_b2.track_objects FOR EACH ROW EXECUTE FUNCTION vervfy_b2.guard_track_link()"
-    )
-    op.execute(
-        "CREATE TRIGGER b2_track_link_no_truncate BEFORE TRUNCATE ON vervfy_b2.track_objects FOR EACH STATEMENT EXECUTE FUNCTION vervfy_b2.guard_track_link()"
-    )
+
     signatures = (
         "require_enabled_actor()",
         "reserve_object(uuid,bigint,text,text)",
@@ -206,11 +198,22 @@ def upgrade():
     )
     for signature in signatures:
         name = "vervfy_b2." + signature
-        op.execute(f"REVOKE ALL ON FUNCTION {name} FROM PUBLIC")
-        op.execute(f"GRANT EXECUTE ON FUNCTION {name} TO app_runtime")
-    op.execute("REVOKE ALL ON FUNCTION vervfy_b2.guard_track_link() FROM PUBLIC")
+        op.execute(f"REVOKE ALL ON FUNCTION {name} FROM PUBLIC, app_runtime")
+        if signature != "require_enabled_actor()":
+            op.execute(f"GRANT EXECUTE ON FUNCTION {name} TO app_runtime")
+    op.execute(
+        "REVOKE ALL ON FUNCTION vervfy_b2.guard_track_link() FROM PUBLIC, app_runtime"
+    )
 
-
+    op.execute("RESET ROLE")
+    op.execute(f"REVOKE CREATE ON SCHEMA vervfy_b2 FROM {OWNER}")
+    # The migration principal owns track_objects and attaches the guard triggers.
+    op.execute(
+        "CREATE TRIGGER b2_track_link_immutable BEFORE UPDATE OR DELETE ON vervfy_b2.track_objects FOR EACH ROW EXECUTE FUNCTION vervfy_b2.guard_track_link()"
+    )
+    op.execute(
+        "CREATE TRIGGER b2_track_link_no_truncate BEFORE TRUNCATE ON vervfy_b2.track_objects FOR EACH STATEMENT EXECUTE FUNCTION vervfy_b2.guard_track_link()"
+    )
 def downgrade():
     raise RuntimeError(
         "0037 is forward-only: retained storage references cannot be rolled back"

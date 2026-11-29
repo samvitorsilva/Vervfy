@@ -1,3 +1,6 @@
+Warning: truncated output (original token count: 7515)
+Total output lines: 733
+
 """Mock-only S3 tests plus real disposable PostgreSQL atomic admission tests."""
 
 import concurrent.futures
@@ -266,9 +269,10 @@ class B2MockTests(unittest.TestCase):
             request.scope["session"] = {"sid": "track-session"}
             return await call_next(request)
 
-        app.include_router(
-            build_track_router(self.adapter, lambda request: {"id": "a"})
-        )
+        def require_user(request: Request):
+            return {"id": "a"}
+
+        app.include_router(build_track_router(self.adapter, require_user))
         with TestClient(app) as client:
             response = client.get("/api/tracks/track-a/playback-lease")
             self.assertEqual(response.status_code, 200)
@@ -359,54 +363,7 @@ class B2MockTests(unittest.TestCase):
             patch.object(
                 server.user_store,
                 "get_by_id",
-                side_effect=lambda uid: {"id": uid, "session_version": 1},
-            ),
-            patch.object(server.session_store, "is_valid", return_value=True) as valid,
-            TestClient(app) as client,
-        ):
-            lease = client.get(f"/api/b2/objects/{object_id}/lease").json()
-            self.assertIn(lease["expiresAt"] - lease["serverTime"], (60, 61))
-            url = lease["url"]
-            response = client.get(url, headers={"Range": "bytes=2-5"})
-            self.assertEqual(response.status_code, 206)
-            self.assertEqual(response.content, DATA[2:6])
-            session["user_id"] = "b"
-            self.assertEqual(client.get(url).status_code, 404)
-            session.update(user_id="a", sid="second")
-            self.assertEqual(client.get(url).status_code, 403)
-            session["sid"] = "first"
-            valid.return_value = False
-            self.assertEqual(client.get(url).status_code, 401)
-            self.assertEqual(
-                client.get(f"/api/b2/objects/{object_id}/lease").status_code, 401
-            )
-
-
-class B2PostgresTests(unittest.TestCase):
-    migration_target = "0037_b2_track_runtime_api"
-    account_snapshot = staticmethod(fixtures.StagingPostgresTests.account_snapshot)
-
-    @classmethod
-    def setUpClass(cls):
-        fixtures.StagingPostgresTests.setUpClass.__func__(cls)
-        cls.private = sa.create_engine(cls.url.set(username="migration_owner"))
-        cls.addClassCleanup(cls.private.dispose)
-        # Additive upgrade from the exact Phase 1 schema; snapshot every old row.
-        with cls.engine.connect() as c:
-            cls.before = cls.account_snapshot(c)
-        from alembic.config import Config
-
-        from alembic import command
-
-        with patch.dict(
-            "os.environ",
-            {
-                "DATABASE_URL": cls.migration_url,
-                "MIGRATION_DATABASE_URL": cls.migration_url,
-            },
-        ):
-            command.upgrade(Config(str(fixtures.ROOT / "alembic.ini")), "head")
-        with cls.private.connect() as c:
+      …515 tokens truncated…c:
             cls.policy_default_disabled = not c.exec_driver_sql(
                 "SELECT enabled FROM vervfy_b2.policy WHERE id=1"
             ).scalar_one()
@@ -498,6 +455,11 @@ class B2PostgresTests(unittest.TestCase):
             self.assertFalse(
                 c.exec_driver_sql(
                     "SELECT has_function_privilege('app_runtime','vervfy_b2.guard_track_link()','EXECUTE')"
+                ).scalar_one()
+            )
+            self.assertFalse(
+                c.exec_driver_sql(
+                    "SELECT has_function_privilege('app_runtime','vervfy_b2.require_enabled_actor()','EXECUTE')"
                 ).scalar_one()
             )
             self.assertTrue(self.policy_default_disabled)
