@@ -213,8 +213,9 @@ def upgrade():
     op.execute(
         "REVOKE ALL ON FUNCTION vervfy_b2.guard_track_link() FROM PUBLIC, app_runtime"
     )
-    op.execute(f"REVOKE CREATE ON SCHEMA vervfy_b2 FROM {OWNER}")
     op.execute("RESET ROLE")
+    # Revoke the temporary grant as its grantor/schema owner.
+    op.execute(f"REVOKE CREATE ON SCHEMA vervfy_b2 FROM {OWNER}")
 def downgrade():
     raise RuntimeError(
         "0037 is forward-only: retained storage references cannot be rolled back"

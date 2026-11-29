@@ -392,6 +392,8 @@ class B2PostgresTests(unittest.TestCase):
         fixtures.StagingPostgresTests.setUpClass.__func__(cls)
         cls.private = sa.create_engine(cls.url.set(username="migration_owner"))
         cls.addClassCleanup(cls.private.dispose)
+        cls.runtime = sa.create_engine(cls.url.set(username="app_runtime"))
+        cls.addClassCleanup(cls.runtime.dispose)
         # Additive upgrade from the exact Phase 1 schema; snapshot every old row.
         with cls.engine.connect() as c:
             cls.before = cls.account_snapshot(c)
@@ -414,7 +416,8 @@ class B2PostgresTests(unittest.TestCase):
 
     def setUp(self):
         # Tests retain their synthetic reservations; no refund/reset path is used.
-        self.ledger = PostgresLedger(self.private)
+        # Runtime operations exercise only the scoped app_runtime capabilities.
+        self.ledger = PostgresLedger(self.runtime)
         with self.private.begin() as c:
             c.exec_driver_sql("UPDATE vervfy_b2.policy SET enabled=true")
 
