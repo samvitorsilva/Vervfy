@@ -184,6 +184,9 @@ def upgrade():
     op.execute(
         f"REVOKE EXECUTE ON FUNCTION vervfy_b2.check_combined_quota() FROM {migration_role}"
     )
+    op.execute(
+        f"REVOKE EXECUTE ON FUNCTION vervfy_b2.check_combined_quota() FROM {owner}"
+    )
     op.execute("RESET ROLE")
     # No runtime grants, deletion function, provider registration or enable flag.
 
