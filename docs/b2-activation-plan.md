@@ -2,7 +2,8 @@
 
 Current revisions are additive and keep the provider dormant. Production storage
 stays Supabase. Migration 0037 defaults `vervfy_b2.policy.enabled` to false,
-`configured_adapter()` remains closed, and the B2 routers remain unmounted.
+`configured_adapter()` remains closed, and the app mounts only fail-closed B2
+routes. No startup or environment path injects a B2 adapter capability.
 
 ## Schema changes
 
@@ -31,10 +32,12 @@ and deployment preflight. It is not applied on startup.
 3. Deploy to an isolated staging database first. Verify the migration head, default
    disabled policy, no direct B2 table privileges for `app_runtime`, exact function
    grants, combined quota concurrency and retained-row triggers.
-4. Keep the B2 application router unmounted and policy disabled until a separate
-   activation change has passed review. That change must route normal track uploads
-   through reserve, one PUT, exact-version checksum verification, ready, and
-   track-link steps. It must keep Supabase track rows and references unchanged.
+4. Keep policy disabled and the adapter capability absent until a separate
+   activation change has passed review. The isolated upload endpoint accepts only
+   byte-identical copies for an existing account-owned track, while leaving its
+   Supabase reference intact. The database reserves combined quota and the B2
+   ledger appends the immutable track mapping. Normal uploads and playback remain
+   Supabase unless that separate activation explicitly injects the capability.
 5. Define a controlled migration from disposable `validation/` objects to no
    production objects. Do not reuse or relabel validation data as user media.
 6. Before any rollout, complete isolated live provider checks with a restricted,

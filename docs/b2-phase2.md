@@ -3,12 +3,14 @@
 Based on PR #33 head `27d48073269d09d346eee7e5e5a67856bb224594`.
 Supabase remains the default and the only registered application provider.
 `get_provider("b2")` and `configured_adapter()` fail closed, even if B2 environment
-variables are set. `server.py` does not import or mount the new router. Revision
-0037 prepares a production namespace, immutable track/object mapping and scoped
-database procedures. `app_runtime` receives procedure grants only, with no direct
-B2 table access. The policy starts disabled and the adapter remains
-unconfigurable. This is dormant
-implementation, not a deployed or live-validated B2 rollout.
+variables are set. `server.py` mounts only fail-closed routes and leaves the B2
+adapter capability absent. An isolated copy endpoint accepts only byte-identical
+audio for an already-owned track; it never changes the existing Supabase track
+reference. Revision 0037 prepares a production namespace, immutable track/object
+mapping and scoped database procedures. `app_runtime` receives procedure grants
+only, with no direct B2 table access. The policy starts disabled and no runtime
+configuration can construct the adapter. This is dormant implementation, not a
+deployed or live-validated B2 rollout.
 
 ## Destination and limits
 

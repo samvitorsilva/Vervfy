@@ -1,4 +1,4 @@
-"""Dormant B2 S3 adapter. Not registered or mounted by the application.
+"""Dormant B2 S3 adapter. Never constructed or injected by the app by default.
 
 Only explicit injected clients/ledgers are accepted. No credential discovery,
 network connection, bootstrap or provider switch occurs on import.
@@ -40,6 +40,10 @@ class B2Error(RuntimeError):
     pass
 
 
+class B2QuotaError(B2Error):
+    """A committed shared storage or bandwidth limit rejected the operation."""
+
+
 class B2RangeError(B2Error):
     def __init__(self, size):
         super().__init__("Invalid or unsatisfiable byte range")
@@ -75,11 +79,13 @@ class PostgresLedger:
 
     @staticmethod
     def _translate_policy_error(exc):
-        if getattr(exc.orig, "sqlstate", None) in {
+        state = getattr(exc.orig, "sqlstate", None)
+        if state == "54000":
+            raise B2QuotaError("B2 storage or bandwidth quota reached") from None
+        if state in {
             "22023",  # invalid reservation / range / version
             "23505",  # retained track mapping already exists
             "42501",  # account or disabled-provider rejection
-            "54000",  # retained storage or egress quota
             "55000",  # invariant or isolation-level rejection
         }:
             raise B2Error("B2 operation rejected by storage policy") from None
@@ -455,6 +461,8 @@ class B2StorageAdapter:
             self._read(verified)
             self.ledger.ready(obj, version)
             return obj.id
+        except B2QuotaError:
+            raise
         except Exception:  # noqa: BLE001 - SDK errors can contain credentials and bearer URLs.
             raise B2Error("B2 upload unconfirmed; allocation retained") from None
 
@@ -475,6 +483,8 @@ class B2StorageAdapter:
         try:
             self._private()
             data = self._read(obj, byte_range)
+        except B2QuotaError:
+            raise
         except Exception:  # noqa: BLE001 - SDK errors can contain credentials and bearer URLs.
             raise B2Error("B2 read unavailable") from None
         headers = {

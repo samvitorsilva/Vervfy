@@ -46,8 +46,8 @@ from sqlalchemy.orm import selectinload
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware.sessions import SessionMiddleware
 
-import audio_store
 import audio_security
+import audio_store
 import auth
 import email_smtp
 import google_oauth
@@ -55,6 +55,8 @@ import password_reset
 import staging_guard
 import storage_lifecycle
 import upload_queue
+from b2_routes import build_router as build_b2_router
+from b2_routes import issue_track_lease as issue_b2_track_lease
 from runtime_environment import runtime_environment
 
 # Password/Google authentication must not require the optional WebAuthn stack.
@@ -296,6 +298,9 @@ async def add_security_headers(request: Request, call_next):
     elif request.method in {"POST", "PUT", "DELETE", "PATCH"}:
         if path.startswith("/api/"):
             is_upload = path in {"/api/library/upload", "/api/account/photo"} or (
+                request.method == "PUT"
+                and path.startswith("/api/b2/objects/tracks/")
+            ) or (
                 request.method == "PUT"
                 and (path.endswith("/cover") or path == "/api/artists/photo")
             )
@@ -4820,13 +4825,22 @@ def update_track_metadata(
 
 
 @app.get("/api/tracks/{track_id}/playback-lease")
-def track_playback_lease(track_id: str, user=Depends(require_api_user)) -> Response:
+def track_playback_lease(
+    track_id: str, request: Request, user=Depends(require_api_user)
+) -> Response:
     if not audio_security.enabled(user["id"]):
         raise HTTPException(status_code=404, detail="Not found")
     library = get_library(user["id"])
     info = library.audio_info(track_id)
     if info is None:
         raise HTTPException(status_code=404, detail="Track not found")
+    # B2 is dormant unless a separately reviewed activation injects this
+    # capability. Existing Supabase tracks and lease behavior remain the default.
+    b2_adapter = getattr(request.app.state, "b2_storage_adapter", None)
+    if b2_adapter is not None:
+        b2_lease = issue_b2_track_lease(b2_adapter, track_id, request, user)
+        if b2_lease is not None:
+            return b2_lease
     # Renewal must never create objects, change references, or bypass a writer pause.
     if not info.storage_path:
         raise HTTPException(status_code=409, detail="Audio requires a reviewed storage migration")
@@ -4930,3 +4944,15 @@ def _legacy_audio_response(
         media_type=audio_store.guess_content_type(filename),
         headers=headers,
     )
+
+
+# The endpoints fail closed while app.state has no injected adapter. No startup
+# code reads B2 credentials, toggles policy, or registers a provider.
+app.include_router(
+    build_b2_router(
+        require_user=require_api_user,
+        require_csrf=auth.verify_api_csrf,
+        require_writes=require_storage_writes_enabled,
+        library_factory=get_library,
+    )
+)
