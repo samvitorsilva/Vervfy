@@ -585,7 +585,9 @@ class B2PostgresTests(unittest.TestCase):
         self.ledger.charge("b", 4)
         with self.assertRaises(B2Error):
             self.ledger.charge("b", 1)
-        with self.private.begin() as c:
+        # Use the disposable cluster administrator so FORCE RLS does not hide
+        # an empty track table from this trigger-only deletion check.
+        with self.engine.begin() as c:
             c.exec_driver_sql(
                 "INSERT INTO vervfy_b2.track_objects(owner,track_id,object_id) "
                 "SELECT owner,'retained-test',id FROM vervfy_b2.objects "
