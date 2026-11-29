@@ -755,6 +755,12 @@ def _check_storage_acl_inventory(
                 (owner, "TABLE", "vervfy_storage.quota_policy", privilege, False)
             )
 
+    combined_quota = installed_revision == ["0036_b2_disabled"]
+    if combined_quota:
+        allowed.add((owner, "SCHEMA", "vervfy_b2", "USAGE", False))
+        for column in ("owner", "size"):
+            allowed.add((owner, "COLUMN", f"vervfy_b2.objects.{column}", "SELECT", False))
+
     if provider_aware:
         for privilege in ("SELECT", "UPDATE"):
             allowed.add((owner, "TABLE", "vervfy_storage.provider_quota_policy", privilege, False))
@@ -1038,6 +1044,8 @@ def _check_storage_acl_inventory(
     expected_owned_functions = {
         "vervfy_storage." + signature for signature in lifecycle_functions
     }
+    if combined_quota:
+        expected_owned_functions.add("vervfy_b2.check_combined_quota()")
     unexpected_ownership = [
         (row.role_name, row.object_type, row.object_name)
         for row in ownership
