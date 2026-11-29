@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from urllib.parse import urlencode
 
 import sqlalchemy as sa
+from sqlalchemy.exc import DBAPIError
 
 BUCKET = "vervfy-aiudio"
 REGION = "us-east-005"
@@ -72,6 +73,18 @@ class PostgresLedger:
             raise B2Error("B2 requires the private PostgreSQL ledger")
         self.engine = engine
 
+    @staticmethod
+    def _translate_policy_error(exc):
+        if getattr(exc.orig, "sqlstate", None) in {
+            "22023",  # invalid reservation / range / version
+            "23505",  # retained track mapping already exists
+            "42501",  # account or disabled-provider rejection
+            "54000",  # retained storage or egress quota
+            "55000",  # invariant or isolation-level rejection
+        }:
+            raise B2Error("B2 operation rejected by storage policy") from None
+        raise exc
+
     def reserve(self, owner, data, content_type="audio/mpeg"):
         if not isinstance(owner, str) or not re.fullmatch(
             r"[A-Za-z0-9_-]{1,32}", owner
@@ -90,17 +103,20 @@ class PostgresLedger:
             None,
             content_type,
         )
-        with self.engine.begin() as c:
-            self._set_actor(c, owner)
-            c.execute(
-                sa.text("SELECT vervfy_b2.reserve_object(:id,:size,:digest,:type)"),
-                {
-                    "id": obj.id,
-                    "size": obj.size,
-                    "digest": obj.digest,
-                    "type": content_type,
-                },
-            )
+        try:
+            with self.engine.begin() as c:
+                self._set_actor(c, owner)
+                c.execute(
+                    sa.text("SELECT vervfy_b2.reserve_object(:id,:size,:digest,:type)"),
+                    {
+                        "id": obj.id,
+                        "size": obj.size,
+                        "digest": obj.digest,
+                        "type": content_type,
+                    },
+                )
+        except DBAPIError as exc:
+            self._translate_policy_error(exc)
         return obj
 
     def reserve_track(self, owner, track_id, data, content_type="audio/mpeg"):
@@ -123,20 +139,23 @@ class PostgresLedger:
             None,
             content_type,
         )
-        with self.engine.begin() as c:
-            self._set_actor(c, owner)
-            c.execute(
-                sa.text(
-                    "SELECT vervfy_b2.reserve_track_object(:id,:track,:size,:digest,:type)"
-                ),
-                {
-                    "id": obj.id,
-                    "track": track_id,
-                    "size": obj.size,
-                    "digest": obj.digest,
-                    "type": content_type,
-                },
-            )
+        try:
+            with self.engine.begin() as c:
+                self._set_actor(c, owner)
+                c.execute(
+                    sa.text(
+                        "SELECT vervfy_b2.reserve_track_object(:id,:track,:size,:digest,:type)"
+                    ),
+                    {
+                        "id": obj.id,
+                        "track": track_id,
+                        "size": obj.size,
+                        "digest": obj.digest,
+                        "type": content_type,
+                    },
+                )
+        except DBAPIError as exc:
+            self._translate_policy_error(exc)
         return obj
 
     @staticmethod
@@ -147,51 +166,63 @@ class PostgresLedger:
         )
 
     def ready(self, obj, version):
-        with self.engine.begin() as c:
-            self._set_actor(c, obj.owner)
-            c.execute(
-                sa.text("SELECT vervfy_b2.mark_object_ready(:id,:version)"),
-                {"id": obj.id, "version": version},
-            )
+        try:
+            with self.engine.begin() as c:
+                self._set_actor(c, obj.owner)
+                c.execute(
+                    sa.text("SELECT vervfy_b2.mark_object_ready(:id,:version)"),
+                    {"id": obj.id, "version": version},
+                )
+        except DBAPIError as exc:
+            self._translate_policy_error(exc)
 
     def owned(self, owner, object_id):
         try:
             object_id = uuid.UUID(str(object_id))
         except (ValueError, TypeError, AttributeError):
             raise B2Error("Object unavailable") from None
-        with self.engine.begin() as c:
-            self._set_actor(c, owner)
-            row = (
-                c.execute(
-                    sa.text("SELECT * FROM vervfy_b2.get_object(:id)"),
-                    {"id": object_id},
+        try:
+            with self.engine.begin() as c:
+                self._set_actor(c, owner)
+                row = (
+                    c.execute(
+                        sa.text("SELECT * FROM vervfy_b2.get_object(:id)"),
+                        {"id": object_id},
+                    )
+                    .mappings()
+                    .one_or_none()
                 )
-                .mappings()
-                .one_or_none()
-            )
+        except DBAPIError as exc:
+            self._translate_policy_error(exc)
         if row is None:
             raise B2Error("Object unavailable")
         return Object(**row)
 
     def inventory_match(self, owner, object_id, size, version):
-        with self.engine.begin() as c:
-            self._set_actor(c, owner)
-            return c.execute(
-                sa.text("SELECT vervfy_b2.inventory_match(:id,:size,:version)"),
-                {"id": object_id, "size": size, "version": version},
-            ).scalar_one()
+        try:
+            with self.engine.begin() as c:
+                self._set_actor(c, owner)
+                return c.execute(
+                    sa.text("SELECT vervfy_b2.inventory_match(:id,:size,:version)"),
+                    {"id": object_id, "size": size, "version": version},
+                ).scalar_one()
+        except DBAPIError as exc:
+            self._translate_policy_error(exc)
 
     def track_object(self, owner, track_id):
-        with self.engine.begin() as c:
-            self._set_actor(c, owner)
-            row = (
-                c.execute(
-                    sa.text("SELECT * FROM vervfy_b2.get_track_object(:track)"),
-                    {"track": track_id},
+        try:
+            with self.engine.begin() as c:
+                self._set_actor(c, owner)
+                row = (
+                    c.execute(
+                        sa.text("SELECT * FROM vervfy_b2.get_track_object(:track)"),
+                        {"track": track_id},
+                    )
+                    .mappings()
+                    .one_or_none()
                 )
-                .mappings()
-                .one_or_none()
-            )
+        except DBAPIError as exc:
+            self._translate_policy_error(exc)
         if row is None:
             raise B2Error("Track audio unavailable")
         return Object(**row)
@@ -199,12 +230,16 @@ class PostgresLedger:
     def charge(self, owner, count):
         if type(count) is not int or not 0 < count <= MAX_OBJECT:
             raise B2Error("Invalid bandwidth reservation")
-        with self.engine.begin() as c:
-            # DB clock, UTC boundaries, fresh snapshot after the policy lock.
-            self._set_actor(c, owner)
-            c.execute(
-                sa.text("SELECT vervfy_b2.charge_egress(:bytes)"), {"bytes": count}
-            )
+        try:
+            with self.engine.begin() as c:
+                # DB clock, UTC boundaries, fresh snapshot after the policy lock.
+                self._set_actor(c, owner)
+                c.execute(
+                    sa.text("SELECT vervfy_b2.charge_egress(:bytes)"),
+                    {"bytes": count},
+                )
+        except DBAPIError as exc:
+            self._translate_policy_error(exc)
 
 
 @dataclass(frozen=True)
