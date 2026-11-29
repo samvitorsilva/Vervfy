@@ -1,6 +1,7 @@
 """Synthetic regressions; these do not claim PostgreSQL RLS/concurrency proof."""
 
 import os
+from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import pytest
@@ -208,7 +209,7 @@ def test_upload_accounts_exact_size_before_io_and_holds_ambiguous_failure(
     monkeypatch.setattr(
         storage_lifecycle, "_advance", lambda u, r, state: events.append(state)
     )
-    monkeypatch.setattr(storage_lifecycle, "_binding", lambda *args: object())
+    monkeypatch.setattr(storage_lifecycle, "_binding", lambda *args: SimpleNamespace(provider_id="supabase"))
 
     def transfer(factory):
         assert events == ["charged", "uploading"]

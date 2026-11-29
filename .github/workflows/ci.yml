@@ -16,9 +16,24 @@ jobs:
         with:
           python-version: "3.12"
       - run: python -m pip install --require-hashes -r requirements.lock
-      - run: python -m unittest discover -s tests -v
+      - run: python -m pip install --require-hashes -r requirements-test.lock
+      - run: sudo apt-get update && sudo apt-get install -y redis-server
+      - name: Run backend regressions with default feature settings
+        run: python -m pytest -q tests --ignore=tests/test_proxy_https_readiness.py --ignore=tests/test_slash_redirect_security.py --ignore=tests/test_passkey_api.py
         env:
           DATABASE_URL: "sqlite:///:memory:"
+          VERVFY_SECRET_KEY: "isolated-phase1-test"
+      - name: Run HTTPS and optional passkey regressions with explicit test settings
+        run: python -m pytest -q tests/test_proxy_https_readiness.py tests/test_slash_redirect_security.py tests/test_passkey_api.py
+        env:
+          DATABASE_URL: "sqlite:///:memory:"
+          VERVFY_SECRET_KEY: "isolated-phase1-test"
+          VERVFY_HTTPS_ONLY: "1"
+          VERVFY_WEBAUTHN_ENABLED: "1"
+          REDIS_URL: "redis://127.0.0.1:6379/15"
+          VERVFY_WEBAUTHN_RP_ID: "vervfy.invalid"
+          VERVFY_WEBAUTHN_RP_NAME: "Synthetic test"
+          VERVFY_WEBAUTHN_ORIGINS: '["https://vervfy.invalid"]'
 
   storage-acl:
     runs-on: ubuntu-latest
@@ -30,10 +45,15 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y postgresql
       - run: python -m pip install --require-hashes -r requirements.lock
       - name: Run isolated PostgreSQL storage migration and ACL regressions
+        env:
+          DATABASE_URL: "sqlite:///:memory:"
+          VERVFY_SECRET_KEY: "isolated-phase1-test"
         run: |
           export PATH="$(pg_config --bindir):$PATH"
           python -m unittest discover -s tests -p 'test_staging_migrations.py' -v
           python -m unittest discover -s tests -p 'test_storage_acl_inventory.py' -v
+          python -m unittest discover -s tests -p 'test_storage_providers.py' -v
+          python -m unittest discover -s tests -p 'test_storage_quota_postgres.py' -v
 
   frontend:
     runs-on: ubuntu-latest
@@ -53,5 +73,7 @@ jobs:
       - run: npm run build
         env:
           BACKEND_URL: http://127.0.0.1:8100
+          SITE_URL: http://127.0.0.1:3100
+          VERVFY_ENVIRONMENT: test
       - run: npx playwright install --with-deps chromium
       - run: npm run test:e2e

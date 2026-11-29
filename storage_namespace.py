@@ -16,6 +16,7 @@ from storage_adapters import (
     LocalStorageConfigurationError,
     local_storage_selected,
 )
+from storage_providers import ProviderId, require_provider
 
 
 @dataclass(frozen=True)
@@ -24,6 +25,7 @@ class NamespaceBinding:
     environment: str
     endpoint: str
     bucket: str
+    provider_id: ProviderId = ProviderId.SUPABASE
 
 
 class ManagedStorageBoundary:
@@ -34,6 +36,7 @@ class ManagedStorageBoundary:
         self.binding = binding
 
     def validate(self, path: str) -> None:
+        require_provider(self.binding.provider_id)
         try:
             local_backend = local_storage_selected()
         except LocalStorageConfigurationError as exc:
@@ -72,6 +75,7 @@ def initialize_namespace(connection, binding: NamespaceBinding) -> NamespaceBind
     privileges must call this explicitly. No application startup caller exists.
     Exact retries are harmless; any different binding requires reviewed recovery.
     """
+    require_provider(binding.provider_id)
     if (
         not isinstance(binding.namespace_id, uuid.UUID)
         or binding.namespace_id.int == 0
@@ -110,10 +114,11 @@ def initialize_namespace(connection, binding: NamespaceBinding) -> NamespaceBind
             ("0027_storage_lifecycle",),
             ("0031_cleanup_retry_limits",),
             ("0034_storage_byte_reservations",),
+            ("0035_storage_providers",),
         }
         if tuple(revision) not in supported_revisions:
             raise RuntimeError(
-                "Namespace initialization requires a supported lifecycle revision (0027, 0031, or 0034)"
+                "Namespace initialization requires a supported lifecycle revision (0027, 0031, 0034, or 0035)"
             )
         # Serialize empty-table initializers as well as retries. No UPDATE is
         # attempted: the immutable trigger also rejects no-op UPDATE statements.

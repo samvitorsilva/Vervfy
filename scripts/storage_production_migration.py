@@ -201,8 +201,14 @@ def validate_migration_chain() -> None:
 
     script = ScriptDirectory.from_config(Config(str(ROOT / "alembic.ini")))
     chain = list(script.walk_revisions())
+    heads = script.get_heads()
+    # Recognize only the reviewed additive source revision. This runner still
+    # upgrades explicitly to 0034; database pre/postflight rejects 0035.
+    if heads == ["0035_storage_providers"] and chain and chain[0].down_revision == TARGET_REVISION:
+        chain = chain[1:]
+        heads = [TARGET_REVISION]
     if (
-        script.get_heads() != [TARGET_REVISION]
+        heads != [TARGET_REVISION]
         or len(chain) != EXPECTED_MIGRATION_COUNT
         or not chain
         or chain[0].revision != TARGET_REVISION
@@ -710,9 +716,11 @@ def _check_storage_acl_inventory(
 
     # Recognize only the exact reviewed quota migration, not arbitrary future
     # schemas. This inventory is read-only and never creates or restores grants.
-    quota_aware = connection.execute(
+    installed_revision = connection.execute(
         text("SELECT version_num FROM public.alembic_version")
-    ).scalars().all() == ["0034_storage_byte_reservations"]
+    ).scalars().all()
+    provider_aware = installed_revision == ["0035_storage_providers"]
+    quota_aware = provider_aware or installed_revision == ["0034_storage_byte_reservations"]
 
     actual = {
         (
@@ -744,6 +752,10 @@ def _check_storage_acl_inventory(
                 (owner, "TABLE", "vervfy_storage.quota_policy", privilege, False)
             )
 
+    if provider_aware:
+        for privilege in ("SELECT", "UPDATE"):
+            allowed.add((owner, "TABLE", "vervfy_storage.provider_quota_policy", privilege, False))
+
     for table, column in (
         ("public.users", "id"),
         ("public.tracks", "storage_path"),
@@ -772,6 +784,11 @@ def _check_storage_acl_inventory(
         lifecycle_functions += (
             "reserve_sized_object(p_kind text, p_extension text, p_bytes bigint, p_limit bigint)",
             "retained_bytes()",
+        )
+    if provider_aware:
+        lifecycle_functions += (
+            "_reserve_sized_global(p_kind text, p_extension text, p_bytes bigint, p_limit bigint)",
+            "reserve_provider_object(p_provider text, p_kind text, p_extension text, p_bytes bigint, p_limit bigint)",
         )
     for signature in lifecycle_functions:
         allowed.add(
@@ -839,6 +856,10 @@ def _check_storage_acl_inventory(
     if quota_aware:
         for privilege in ("SELECT", "UPDATE"):
             effective_allowed.add((owner, "vervfy_storage.quota_policy", privilege))
+
+    if provider_aware:
+        for privilege in ("SELECT", "UPDATE"):
+            effective_allowed.add((owner, "vervfy_storage.provider_quota_policy", privilege))
 
     unexpected_effective = {
         (row.role_name, row.object_name, row.privilege_type)
