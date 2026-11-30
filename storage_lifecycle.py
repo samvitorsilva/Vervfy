@@ -143,7 +143,7 @@ def _binding(user_id, path, *, legacy_read=False):
         return _validate(session, path, legacy_read=legacy_read)
 
 
-def _client(binding):
+def _client(binding, *, verification_only=False):
     require_provider(binding.provider_id)
     try:
         if local_storage_selected():
@@ -152,6 +152,8 @@ def _client(binding):
             )
     except LocalStorageConfigurationError as exc:
         raise audio_store.StorageError(str(exc)) from None
+    if not verification_only:
+        audio_store.require_supabase_storage_available()
     endpoint, key, bucket = audio_store._settings()
     if (endpoint, bucket) != (binding.endpoint, binding.bucket) or not key:
         raise audio_store.StorageError(
@@ -170,8 +172,8 @@ def _client(binding):
 
 
 @asynccontextmanager
-async def _network(binding):
-    client = _client(binding)
+async def _network(binding, *, verification_only=False):
+    client = _client(binding, verification_only=verification_only)
     try:
         # Covers DNS/connect, upload, response headers/body and byte verification;
         # unlike an inactivity timeout this also cancels a slow trickle response.
@@ -340,6 +342,10 @@ def upload_file(user_id, kind, file_path, content_type, extension):
         local_backend = local_storage_selected()
     except LocalStorageConfigurationError as exc:
         raise audio_store.StorageError(str(exc)) from None
+    if not local_backend:
+        # Fail before creating a retained-byte reservation when Supabase is
+        # known to be unavailable. B2 has its own independent admission path.
+        audio_store.require_supabase_storage_available()
     if not re.fullmatch(r"[a-z0-9]{1,5}", extension):
         raise audio_store.StorageError("Invalid storage extension")
     if local_backend:
@@ -431,7 +437,7 @@ def download_staged(session, path, destination, max_bytes):
 async def _bucket_private(binding):
     data = bytearray()
     async with (
-        _network(binding) as client,
+        _network(binding, verification_only=True) as client,
         client.stream("GET", "/bucket/" + quote(binding.bucket, safe="")) as response,
     ):
         if (

@@ -210,8 +210,13 @@ class SchemaTests(unittest.TestCase):
 
 class StartupSchemaTests(unittest.TestCase):
     def setUp(self):
+        server.audio_store.set_supabase_storage_available(True)
         self.engine = sa.create_engine('sqlite://')
         self.addCleanup(self.engine.dispose)
+
+    def tearDown(self):
+        server.audio_store.set_supabase_storage_available(True)
+        server.app.state.supabase_storage_status = "unverified"
 
     def start(self):
         with (

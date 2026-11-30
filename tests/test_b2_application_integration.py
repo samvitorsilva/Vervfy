@@ -77,7 +77,11 @@ class SyntheticUploadFile:
 
 class B2ApplicationIntegrationTests(unittest.TestCase):
     def setUp(self):
+        server.audio_store.set_supabase_storage_available(True)
         self.adapter = SyntheticAdapter()
+
+    def tearDown(self):
+        server.audio_store.set_supabase_storage_available(True)
 
     @staticmethod
     def request(app, session=None):
@@ -129,6 +133,83 @@ class B2ApplicationIntegrationTests(unittest.TestCase):
         )
         server.close_b2_adapter()
         client.close.assert_called_once()
+
+    def test_supabase_402_degrades_without_blocking_independent_b2_setup(self):
+        import base64
+
+        adapter = object()
+        signing_key = base64.urlsafe_b64encode(b"s" * 32).decode().rstrip("=")
+        settings = {
+            "VERVFY_B2_ENABLED": "1",
+            "VERVFY_B2_ACCOUNT_ALLOWLIST": "account-one",
+            "VERVFY_B2_KEY_ID": "synthetickeyid1234567890",
+            "VERVFY_B2_APPLICATION_KEY": "synthetic-application-key-value",
+            "VERVFY_B2_PLAYBACK_SIGNING_KEY_B64": signing_key,
+        }
+        prior_adapter = server.app.state.b2_storage_adapter
+        server.app.state.b2_storage_adapter = None
+        try:
+            with (
+                patch.object(server, "_require_migrated_schema"),
+                patch.object(server, "is_production", True),
+                patch.object(server.audio_store, "enabled", return_value=True),
+                patch.object(
+                    server.audio_store,
+                    "bucket_is_private",
+                    side_effect=server.audio_store.SupabaseStoragePaymentRequired(
+                        "Supabase Storage bucket verification returned HTTP 402"
+                    ),
+                ),
+                patch.object(server.user_store, "count", return_value=1),
+                patch.object(server, "configured_b2_adapter", return_value=adapter) as configure,
+                patch.dict("os.environ", settings, clear=False),
+            ):
+                server.startup()
+
+            self.assertEqual(server.app.state.supabase_storage_status, "degraded")
+            with self.assertRaises(server.audio_store.SupabaseStorageUnavailable):
+                server.audio_store.require_supabase_storage_available()
+            self.assertIs(server.app.state.b2_storage_adapter, adapter)
+            configure.assert_called_once_with()
+        finally:
+            server.app.state.b2_storage_adapter = prior_adapter
+
+    def test_non_402_supabase_verification_errors_still_fail_startup(self):
+        with (
+            patch.object(server, "_require_migrated_schema"),
+            patch.object(server, "is_production", False),
+            patch.object(server.audio_store, "enabled", return_value=True),
+            patch.object(
+                server.audio_store,
+                "bucket_is_private",
+                side_effect=server.audio_store.StorageError(
+                    "Supabase Storage verification failed"
+                ),
+            ),
+            patch.object(server.user_store, "count") as count,
+        ):
+            with self.assertRaisesRegex(
+                server.audio_store.StorageError,
+                "Supabase Storage verification failed",
+            ):
+                server.startup()
+        self.assertEqual(server.app.state.supabase_storage_status, "unverified")
+        count.assert_not_called()
+
+    def test_private_supabase_probe_restores_normal_storage_mode(self):
+        server.audio_store.set_supabase_storage_available(False)
+        with (
+            patch.object(server, "_require_migrated_schema"),
+            patch.object(server, "is_production", False),
+            patch.object(server.audio_store, "enabled", return_value=True),
+            patch.object(server.audio_store, "bucket_is_private", return_value=True),
+            patch.object(server.user_store, "count", return_value=1),
+            patch.dict("os.environ", {"VERVFY_B2_ENABLED": "0"}, clear=False),
+        ):
+            server.startup()
+
+        self.assertEqual(server.app.state.supabase_storage_status, "verified")
+        server.audio_store.require_supabase_storage_available()
 
     def test_startup_keeps_b2_absent_by_default_and_preserves_supabase(self):
         with (
@@ -220,6 +301,30 @@ class B2ApplicationIntegrationTests(unittest.TestCase):
             response = server.track_playback_lease(track_id, self.request(app, {"sid": "sid"}), {"id": "a"})
         self.assertIn(b"/supabase", response.body)
 
+    def test_degraded_supabase_track_does_not_fall_through_to_b2_or_inline_audio(self):
+        server.audio_store.set_supabase_storage_available(False)
+        library = SimpleNamespace(
+            audio_info=lambda _track: SimpleNamespace(storage_path="supabase/path")
+        )
+        app = FastAPI()
+        app.state.b2_storage_adapter = self.adapter
+        with patch.object(server, "get_library", return_value=library), patch.object(
+            server.audio_security, "enabled", return_value=True
+        ), patch.dict(
+            "os.environ",
+            {
+                "VERVFY_B2_ENABLED": "1",
+                "VERVFY_B2_ACCOUNT_ALLOWLIST": "someone-else",
+            },
+        ):
+            with self.assertRaises(HTTPException) as unavailable:
+                server.track_playback_lease(
+                    "existing-track", self.request(app, {"sid": "sid"}), {"id": "a"}
+                )
+
+        self.assertEqual(unavailable.exception.status_code, 502)
+        self.assertEqual(self.adapter.tracks, {})
+
     def test_postgres_quota_sqlstate_maps_to_explicit_quota_error(self):
         error = SimpleNamespace(orig=SimpleNamespace(sqlstate="54000"))
         with self.assertRaises(B2QuotaError):
@@ -239,6 +344,7 @@ class B2ApplicationIntegrationTests(unittest.TestCase):
 
     def test_owned_track_copy_plays_with_range_and_revokes_on_session_end(self):
         track_id = hashlib.sha256(DATA).hexdigest()
+        server.audio_store.set_supabase_storage_available(False)
         library = SimpleNamespace(
             audio_info=lambda requested: (
                 SimpleNamespace(size_bytes=len(DATA), storage_path="supabase/path")
