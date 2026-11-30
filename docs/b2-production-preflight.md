@@ -8,14 +8,12 @@ queried or changed while preparing it.
 
 - The guarded `scripts/storage_production_migration.py` runner has an explicit
   target of `0034_storage_byte_reservations`. It must not be used to apply
-  `0035`–`0037`; its preflight/postflight is for the earlier boundary.
-- Revisions `0035`, `0036`, and `0037` are forward-only. The dedicated
-  `scripts/storage_production_b2_migration.py` path now supports exactly the
-  `0034` to `0037` chain, with read-only preflight, bounded authorization,
-  writer-pause confirmation, preservation checks, transactional postflight, and
-  rollback on any failed assertion. It has not been run against production. Do
-  not improvise by running `alembic upgrade head` or by changing the established
-  runner's target.
+  `0035`–`0038`; its preflight/postflight is for the earlier boundary.
+- The dedicated B2 runner accepts only source revision
+  `0037_b2_track_runtime_api`, targets `0038_b2_direct_upload`, and pins
+  authorization to that exact edge. It checks the disabled 0037 policy,
+  migration-role state, B2 RLS and grants before applying. Keep B2 disabled and
+  the account allowlist empty throughout migration and postflight.
 - The application now has a default-off startup adapter path. It stays closed
   unless the flag is exactly `1`, one valid account is allowlisted, explicit
   B2 credentials and a dedicated signing key are valid, and the database policy
@@ -28,20 +26,20 @@ queried or changed while preparing it.
 ## Migration and review order
 
 1. Confirm the intended production project, current Alembic revision (expected
-   source boundary `0034_storage_byte_reservations`), server/database identity,
+   source boundary `0037_b2_track_runtime_api`), server/database identity,
    verified TLS, migration-role attributes, and existing provider and shared
    quota state using an approved read-only connection. Never include a database
    URL, account IDs, or secret values in reports.
-2. Review the migration source chain in order:
-   `0035_storage_providers` → `0036_b2_disabled` →
-   `0037_b2_track_runtime_api`. Verify existing namespace/object rows and
-   Supabase references remain unchanged; `0035` retains the Supabase provider
-   ceiling, `0036` adds combined quota enforcement, and `0037` adds owner-scoped
-   track mapping. All policy rows must remain disabled for this preparation.
+2. Confirm revisions 0035–0037 and the existing provider/quota protections are
+   already installed. Review only `0038_b2_direct_upload` as the pending
+   migration. Verify it preserves existing namespace/object rows and Supabase
+   references, and adds the direct-upload runtime API with reviewed ownership
+   and execute grants. B2 policy must remain disabled.
 3. Verify the grants and quota safeguards below against production read-only
-   catalog data. Compare against the isolated PostgreSQL CI tests for revisions
-   `0035`–`0037`, RLS, ACL, and concurrent quota admission. CI is not evidence
-   that production already has those revisions or grants.
+   catalog data. Compare against the isolated PostgreSQL tests for the 0037→0038
+   upgrade, RLS, ACL, rollback, account isolation, and concurrent quota
+   admission. CI is not evidence that production already has those revisions
+   or grants.
 4. Before any future migration apply, separately review the B2 runner and
    recovery plan. Pause and drain all storage writers and cleanup workers;
    capture accepted inventory/quota baselines; apply only in a maintenance
@@ -68,7 +66,7 @@ SELECT current_database() AS database_name,
 
 SELECT version_num FROM public.alembic_version;
 
--- Expected only after 0037; enabled must remain false.
+-- Expected only after 0038; enabled must remain false.
 SELECT id, bucket, region, endpoint, enabled,
        storage_limit, tenant_limit, daily_limit, monthly_limit,
        tenant_daily_limit, tenant_monthly_limit
@@ -93,10 +91,13 @@ JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
 WHERE n.nspname='vervfy_b2' AND c.relkind IN ('r','p')
 ORDER BY c.relname;
 
--- Expected: EXECUTE only on the seven operational functions; no direct
--- require_enabled_actor, trigger-guard, or table access.
+-- Compare the complete function list and grants with the reviewed 0038 ACL
+-- inventory. In particular, link_ready_track(text, uuid) must have the
+-- intended owner and runtime EXECUTE grant. No direct guard-function or
+-- table access should be added.
 SELECT p.proname,
        pg_catalog.pg_get_function_identity_arguments(p.oid) AS arguments,
+       pg_catalog.pg_get_userbyid(p.proowner) AS owner,
        has_function_privilege('app_runtime', p.oid, 'EXECUTE') AS can_execute
 FROM pg_catalog.pg_proc p
 JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
@@ -147,22 +148,129 @@ invalidate already-issued short leases. Preserve the ledger and Supabase
 references. Database rollback is not supported; stop and use a separately
 reviewed forward repair if postflight detects drift.
 
-The guarded runner expects `VERVFY_PRODUCTION_START_REVISION` to be exactly
-`0034_storage_byte_reservations`, B2 disabled, and the account allowlist empty.
-These are prepared commands only; neither was executed:
+The runner requires `VERVFY_PRODUCTION_START_REVISION=0037_b2_track_runtime_api`,
+`VERVFY_B2_ENABLED=0`, and an empty `VERVFY_B2_ACCOUNT_ALLOWLIST`. Run the
+read-only check first. A future apply requires a separately approved
+short-lived authorization and explicit confirmation that storage writers are
+paused. These are command templates only; do not run them without the approved
+production connection setup and maintenance authorization:
 
 ```sh
+unset DATABASE_URL MIGRATION_DATABASE_URL PGHOST PGPORT PGDATABASE PGUSER \
+  PGPASSWORD PGOPTIONS PGSERVICE PGSERVICEFILE PGSSLMODE PGSSLROOTCERT
+export VERVFY_ENVIRONMENT=production
+export VERVFY_PRODUCTION_START_REVISION=0037_b2_track_runtime_api
+export VERVFY_B2_ENABLED=0
+export VERVFY_B2_ACCOUNT_ALLOWLIST=
+
 python scripts/storage_production_b2_migration.py check \
-  --confirm-project-ref <approved-production-project-ref>
+  --confirm-project-ref "$VERVFY_PRODUCTION_PROJECT_REF"
 ```
 
-The separate future apply command additionally requires an independently
-approved 15-minute authorization and explicit writer-pause confirmation:
+After the check passes, arrange the approved writer pause, drain writers and
+cleanup claims, and generate the short authorization expiry immediately before
+the separately authorized upgrade:
 
 ```sh
+MIGRATION_AUTH_EXPIRY="$(date -u -d '+10 minutes' '+%Y-%m-%dT%H:%M:%SZ')"
 python scripts/storage_production_b2_migration.py upgrade \
-  --confirm-project-ref <approved-production-project-ref> \
-  --authorize-production-migration 0034_storage_byte_reservations..0037_b2_track_runtime_api \
-  --authorization-expires-at <UTC-expiry-within-15-minutes> \
+  --confirm-project-ref "$VERVFY_PRODUCTION_PROJECT_REF" \
+  --authorize-production-migration 0037_b2_track_runtime_api..0038_b2_direct_upload \
+  --authorization-expires-at "$MIGRATION_AUTH_EXPIRY" \
   --confirm-storage-writers-paused
 ```
+
+## Local verification commands
+
+Run these from the repository root. They use a disposable local PostgreSQL
+cluster where applicable; they do not read production connection variables.
+The PostgreSQL tests need `initdb`, `pg_ctl`, and permission to create a local
+Unix socket. The rollback case forces a postflight failure, checks that the
+transaction returned to its starting revision, then confirms a successful
+upgrade. The concurrent quota and account-scoping tests exercise the B2
+PostgreSQL fixture that upgrades from 0037 to 0038.
+
+```sh
+env -i PATH="$PATH" HOME=/tmp DATABASE_URL=sqlite:// \
+  VERVFY_SECRET_KEY=isolated-test REDIS_URL= \
+  timeout 90 /home/sam/vervfy-latest/.venv/bin/python -m pytest -q \
+  tests/test_b2_production_migration_runner.py::B2ProductionMigrationPostgresTests::test_guarded_upgrade_preserves_state_and_keeps_b2_disabled
+
+env -i PATH="$PATH" HOME=/tmp DATABASE_URL=sqlite:// \
+  VERVFY_SECRET_KEY=isolated-test REDIS_URL= \
+  timeout 90 /home/sam/vervfy-latest/.venv/bin/python -m pytest -q \
+  tests/test_b2_storage.py::B2PostgresTests::test_03_concurrent_accounts_cannot_oversubscribe
+
+env -i PATH="$PATH" HOME=/tmp DATABASE_URL=sqlite:// \
+  VERVFY_SECRET_KEY=isolated-test REDIS_URL= \
+  timeout 90 /home/sam/vervfy-latest/.venv/bin/python -m pytest -q \
+  tests/test_b2_storage.py::B2PostgresTests::test_04a_inventory_reconciliation_is_account_scoped \
+  tests/test_b2_storage.py::B2PostgresTests::test_04b_track_object_mapping_is_owner_scoped_and_append_only \
+  tests/test_sql_idor_isolation.py
+```
+
+The forced rollback test exercises the guarded 0037→0038 runner path. Do not
+treat local tests as production authorization.
+
+## Manual commit, deployment, and database-upgrade handoff
+
+These steps are for the repository owner to perform. They do not authorize
+production activation. Before staging, inspect the complete diff and run the
+local checks above. Stage the B2 work explicitly, including the new migration;
+review the staged patch before creating a local commit:
+
+```sh
+git add alembic/versions/0038_b2_direct_upload.py \
+  b2_storage.py docs/b2-production-preflight.md library.py \
+  scripts/storage_production_b2_migration.py \
+  scripts/storage_production_migration.py server.py \
+  storage_internal_acl.py storage_namespace.py \
+  tests/test_b2_application_integration.py \
+  tests/test_b2_production_migration_runner.py \
+  tests/test_staging_migrations.py tests/test_storage_acl_inventory.py
+git diff --cached --check
+git diff --cached --stat
+git diff --cached
+git commit -m "Add guarded B2 direct uploads"
+```
+
+Before pushing, turn off Render auto-deploy for the API service. Then push the
+reviewed branch so its commit is available to Render:
+
+```sh
+git push origin "$(git branch --show-current)"
+```
+
+For a manual CLI deploy, authenticate as the owner, list services to identify
+the `vervfy-api` service ID, then deploy the just-pushed commit and wait for the
+result:
+
+```sh
+render services
+read -r -p "Render service ID for vervfy-api: " RENDER_SERVICE_ID
+render deploys create "$RENDER_SERVICE_ID" --commit "$(git rev-parse HEAD)" --wait
+```
+
+The Render Dashboard's Deploys page can also deploy the specific commit
+manually. Confirm the build installs both hashed requirements lockfiles, keep
+`VERVFY_B2_ENABLED=0`, and leave
+`VERVFY_B2_ACCOUNT_ALLOWLIST` empty/unset. Do not add B2 credentials or the
+playback signing key. After deploy, confirm `/healthz` and review sanitized
+startup logs for B2 disabled and the expected Supabase verified/degraded state.
+Do not enable offline playback.
+
+For the database upgrade, use the reviewed checkout and the approved restricted
+migration connection setup. Supply `VERVFY_PRODUCTION_START_REVISION` as
+`0037_b2_track_runtime_api`, the approved project/database/user/connection
+settings (including `VERVFY_ENVIRONMENT=production`, the expected database
+`postgres`, the restricted migration login, and approved direct or Session
+Pooler mode), `VERVFY_PRODUCTION_DATABASE_URL`, and the verified CA file
+through the operator's protected environment. Do not set `DATABASE_URL`,
+`MIGRATION_DATABASE_URL`, or libpq `PG*` overrides for the runner. Keep B2 off
+and the allowlist empty. Run the read-only `check` command above; stop on any
+warning, mismatch, or failed assertion. For the separately authorized apply,
+pause and drain writers and cleanup claims, set an expiry within 15 minutes,
+and run the guarded `upgrade` command. Confirm revision 0038, unchanged storage
+and Supabase references, and the disabled B2 policy before resuming writers.
+On any failure, rely on the runner's transaction rollback to 0037; do not use
+Alembic downgrade or delete retained objects.

@@ -1,4 +1,4 @@
-"""Guarded, forward-only production upgrade from storage revision 0034 to 0037."""
+"""Guarded, forward-only production upgrade from storage revision 0037 to 0038."""
 
 from __future__ import annotations
 
@@ -19,10 +19,11 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 core = importlib.import_module("scripts.storage_production_migration")
 
-B2_START_REVISION = "0034_storage_byte_reservations"
-B2_TARGET_REVISION = "0037_b2_track_runtime_api"
+B2_BASE_REVISION = "0034_storage_byte_reservations"
+B2_START_REVISION = "0037_b2_track_runtime_api"
+B2_TARGET_REVISION = "0038_b2_direct_upload"
 B2_AUTHORIZATION = f"{B2_START_REVISION}..{B2_TARGET_REVISION}"
-B2_MIGRATION_COUNT = 37
+B2_MIGRATION_COUNT = 38
 LIFECYCLE_OWNER = "vervfy_storage_lifecycle_owner"
 
 
@@ -37,17 +38,16 @@ def validate_b2_migration_chain() -> None:
     script = ScriptDirectory.from_config(AlembicConfig(str(core.ROOT / "alembic.ini")))
     chain = list(script.walk_revisions())
     expected = (
-        (B2_TARGET_REVISION, "0036_b2_disabled"),
+        (B2_TARGET_REVISION, "0037_b2_track_runtime_api"),
+        ("0037_b2_track_runtime_api", "0036_b2_disabled"),
         ("0036_b2_disabled", "0035_storage_providers"),
-        ("0035_storage_providers", B2_START_REVISION),
+        ("0035_storage_providers", B2_BASE_REVISION),
     )
     if script.get_heads() != [B2_TARGET_REVISION] or len(chain) != B2_MIGRATION_COUNT:
-        raise B2MigrationBlocked("Local history must end at the reviewed 0037 revision")
+        raise B2MigrationBlocked("Local history must end at the reviewed 0038 revision")
     by_revision = {item.revision: item.down_revision for item in chain}
     if any(by_revision.get(revision) != parent for revision, parent in expected):
         raise B2MigrationBlocked("B2 migration revisions are not the approved linear chain")
-    if by_revision.get(B2_START_REVISION) is None:
-        raise B2MigrationBlocked("B2 migration source revision is missing")
     core.validate_migration_chain()
 
 
@@ -55,7 +55,7 @@ def load_b2_target(env=None):
     values = os.environ if env is None else env
     if values.get("VERVFY_PRODUCTION_START_REVISION") != B2_START_REVISION:
         raise B2MigrationBlocked(
-            "VERVFY_PRODUCTION_START_REVISION must be exactly 0034_storage_byte_reservations"
+            "VERVFY_PRODUCTION_START_REVISION must be exactly 0037_b2_track_runtime_api"
         )
     if values.get("VERVFY_B2_ENABLED", "0") != "0":
         raise B2MigrationBlocked("B2 must remain disabled during the migration")
@@ -71,11 +71,99 @@ def load_b2_target(env=None):
 
 def _target_preflight(connection, target) -> None:
     if target.start_revision != B2_START_REVISION:
-        raise B2MigrationBlocked("B2 migration accepts only the exact 0034 source revision")
+        raise B2MigrationBlocked("B2 migration accepts only the exact 0037 source revision")
     try:
-        core.preflight(connection, target, allow_b2_start=True)
+        core.preflight(
+            connection,
+            target,
+            additional_start_revisions=(B2_START_REVISION,),
+        )
     except core.MigrationBlocked as exc:
         raise B2MigrationBlocked(str(exc)) from None
+    _verify_b2_start_state(connection)
+
+
+def _verify_b2_start_state(connection) -> None:
+    """Fail closed unless 0037 has the reviewed disabled B2 schema and grants."""
+    with connection.begin():
+        connection.exec_driver_sql("SET TRANSACTION READ ONLY")
+        connection.exec_driver_sql(f"SET LOCAL ROLE {LIFECYCLE_OWNER}")
+        policy = connection.execute(text("""
+            SELECT enabled,bucket,region,endpoint,storage_limit,tenant_limit,
+                   daily_limit,monthly_limit,tenant_daily_limit,tenant_monthly_limit
+            FROM vervfy_b2.policy WHERE id=1
+        """)).one_or_none()
+        expected_policy = (
+            False, "vervfy-aiudio", "us-east-005",
+            "https://s3.us-east-005.backblazeb2.com", 9_000_000_000,
+            157_286_400, 250_000_000, 1_000_000_000, 100_000_000, 500_000_000,
+        )
+        if policy is None or tuple(policy) != expected_policy:
+            raise B2MigrationBlocked("0037 B2 policy must match disabled safe defaults")
+        connection.exec_driver_sql("RESET ROLE")
+
+        tables = connection.execute(text("""
+            SELECT c.relname,c.relrowsecurity,c.relforcerowsecurity
+            FROM pg_catalog.pg_class c
+            JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+            WHERE n.nspname='vervfy_b2' AND c.relkind='r'
+            ORDER BY c.relname
+        """)).all()
+        if {row.relname for row in tables} != {"policy", "objects", "egress", "track_objects"} or any(
+            not row.relrowsecurity or not row.relforcerowsecurity for row in tables
+        ):
+            raise B2MigrationBlocked("0037 B2 tables must all have enabled and forced RLS")
+
+        direct_table_access = connection.execute(text("""
+            SELECT c.relname
+            FROM pg_catalog.pg_class c
+            JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+            WHERE n.nspname='vervfy_b2' AND c.relkind IN ('r','p')
+              AND (has_table_privilege('app_runtime',c.oid,'SELECT')
+                OR has_table_privilege('app_runtime',c.oid,'INSERT')
+                OR has_table_privilege('app_runtime',c.oid,'UPDATE')
+                OR has_table_privilege('app_runtime',c.oid,'DELETE')
+                OR has_table_privilege('app_runtime',c.oid,'TRUNCATE'))
+        """)).all()
+        if direct_table_access:
+            raise B2MigrationBlocked("app_runtime must not have direct B2 table privileges")
+
+        link_function = connection.execute(text(
+            "SELECT pg_catalog.to_regprocedure('vervfy_b2.link_ready_track(text,uuid)')"
+        )).scalar_one()
+        if link_function is not None:
+            raise B2MigrationBlocked("0037 must not already contain link_ready_track")
+        _verify_b2_quota_triggers(connection)
+
+
+def _verify_b2_quota_triggers(connection) -> None:
+    required_triggers = {
+        ("vervfy_b2", "objects", "b2_retained_table"),
+        ("vervfy_b2", "egress", "b2_retained_table"),
+        ("vervfy_b2", "objects", "b2_retained_rows"),
+        ("vervfy_b2", "egress", "b2_retained_rows"),
+        ("vervfy_b2", "track_objects", "b2_track_link_immutable"),
+        ("vervfy_b2", "track_objects", "b2_track_link_no_truncate"),
+        ("vervfy_b2", "objects", "combined_b2_quota"),
+        ("vervfy_storage", "objects", "combined_storage_quota"),
+    }
+    triggers = connection.execute(text("""
+        SELECT n.nspname,c.relname,t.tgname,t.tgenabled::text AS tgenabled
+        FROM pg_catalog.pg_trigger t
+        JOIN pg_catalog.pg_class c ON c.oid=t.tgrelid
+        JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+        WHERE NOT t.tgisinternal
+          AND (t.tgname IN ('b2_retained_rows','b2_retained_table','b2_track_link_immutable',
+                            'b2_track_link_no_truncate','combined_b2_quota',
+                            'combined_storage_quota'))
+    """)).all()
+    enabled = {
+        (row.nspname, row.relname, row.tgname)
+        for row in triggers
+        if row.tgenabled == "O"
+    }
+    if not required_triggers <= enabled:
+        raise B2MigrationBlocked("Required quota or retention triggers are missing or disabled")
 
 
 def _snapshot_existing_storage(connection):
@@ -169,6 +257,7 @@ def _verify_b2_postflight(connection, before) -> None:
     ]:
         raise B2MigrationBlocked("Existing Supabase provider quota was not preserved")
 
+    connection.exec_driver_sql(f"SET LOCAL ROLE {LIFECYCLE_OWNER}")
     policy = connection.execute(text("""
         SELECT enabled,bucket,region,endpoint,storage_limit,tenant_limit,
                daily_limit,monthly_limit,tenant_daily_limit,tenant_monthly_limit
@@ -181,6 +270,7 @@ def _verify_b2_postflight(connection, before) -> None:
     )
     if policy is None or tuple(policy) != expected_policy:
         raise B2MigrationBlocked("B2 policy is missing, enabled, or differs from safe defaults")
+    connection.exec_driver_sql("RESET ROLE")
 
     tables = connection.execute(text("""
         SELECT c.relname,c.relrowsecurity,c.relforcerowsecurity
@@ -223,6 +313,7 @@ def _verify_b2_postflight(connection, before) -> None:
         ("charge_egress", "p_bytes bigint"),
         ("reserve_track_object", "p_id uuid, p_track text, p_size bigint, p_digest text, p_content_type text"),
         ("get_track_object", "p_track text"),
+        ("link_ready_track", "track text, obj uuid"),
     }
     granted = {(row.proname, row.args) for row in procedures if row.allowed}
     if granted != allowed:
@@ -238,29 +329,7 @@ def _verify_b2_postflight(connection, before) -> None:
     if tuple(provider_counts) != (0, 0):
         raise B2MigrationBlocked("Existing storage bindings must remain Supabase")
 
-    required_triggers = {
-        ("vervfy_b2", "objects", "b2_retained_table"),
-        ("vervfy_b2", "egress", "b2_retained_table"),
-        ("vervfy_b2", "objects", "b2_retained_rows"),
-        ("vervfy_b2", "egress", "b2_retained_rows"),
-        ("vervfy_b2", "track_objects", "b2_track_link_immutable"),
-        ("vervfy_b2", "track_objects", "b2_track_link_no_truncate"),
-        ("vervfy_b2", "objects", "combined_b2_quota"),
-        ("vervfy_storage", "objects", "combined_storage_quota"),
-    }
-    triggers = connection.execute(text("""
-        SELECT n.nspname,c.relname,t.tgname,t.tgenabled::text AS tgenabled
-        FROM pg_catalog.pg_trigger t
-        JOIN pg_catalog.pg_class c ON c.oid=t.tgrelid
-        JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
-        WHERE NOT t.tgisinternal
-          AND (t.tgname IN ('b2_retained_rows','b2_retained_table','b2_track_link_immutable',
-                            'b2_track_link_no_truncate','combined_b2_quota',
-                            'combined_storage_quota'))
-    """)).all()
-    enabled = {(row.nspname,row.relname,row.tgname) for row in triggers if row.tgenabled == "O"}
-    if not required_triggers <= enabled:
-        raise B2MigrationBlocked("Required quota or retention triggers are missing or disabled")
+    _verify_b2_quota_triggers(connection)
 
 
 def run_check(target) -> None:
@@ -336,7 +405,7 @@ def main(argv=None) -> int:
         validate_b2_migration_chain()
         if args.operation == "check":
             run_check(target)
-            print("Read-only production B2 preflight passed at revision 0034")
+            print("Read-only production B2 preflight passed at revision 0037")
         else:
             if args.authorize_production_migration != B2_AUTHORIZATION:
                 raise B2MigrationBlocked("Migration authorization boundary mismatch")
@@ -345,7 +414,7 @@ def main(argv=None) -> int:
                 args.authorization_expires_at,
                 writers_paused=args.confirm_storage_writers_paused,
             )
-            print("Production B2 migration completed at revision 0037; policy remains disabled")
+            print("Production B2 migration completed at revision 0038; policy remains disabled")
         return 0
     except core.MigrationBlocked as exc:
         print(f"BLOCKED: {exc}", file=sys.stderr)

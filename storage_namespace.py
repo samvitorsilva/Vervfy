@@ -117,6 +117,7 @@ def initialize_namespace(connection, binding: NamespaceBinding) -> NamespaceBind
             ("0035_storage_providers",),
             ("0036_b2_disabled",),
             ("0037_b2_track_runtime_api",),
+            ("0038_b2_direct_upload",),
         }
         if tuple(revision) not in supported_revisions:
             raise RuntimeError(

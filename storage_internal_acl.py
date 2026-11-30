@@ -18,6 +18,7 @@ ACL_CHECK_REVISIONS = SUPPORTED_REVISIONS | {
     "0035_storage_providers",
     "0036_b2_disabled",
     "0037_b2_track_runtime_api",
+    "0038_b2_direct_upload",
 }
 TARGETS = {
     "alembic_version": (),
@@ -82,7 +83,7 @@ def snapshot_acl(
     )
     if len(revision) != 1 or revision[0] not in ACL_CHECK_REVISIONS:
         raise InventoryBlocked(
-            "Internal ACL check requires a reviewed revision from 0032 through 0037"
+            "Internal ACL check requires a reviewed revision from 0032 through 0038"
         )
 
     tables = (

@@ -17,9 +17,6 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
 import test_staging_migrations as fixtures
-from alembic.config import Config
-
-from alembic import command
 from scripts import storage_production_b2_migration as runner
 from scripts import storage_production_migration as core
 from storage_internal_acl import PRESERVED_GRANT_ROLES, TARGETS, _full_table_privileges
@@ -29,12 +26,17 @@ from storage_namespace import NamespaceBinding, initialize_namespace
 class B2MigrationGuards(unittest.TestCase):
     def test_migration_chain_is_exact_and_forward_only(self):
         runner.validate_b2_migration_chain()
-        self.assertEqual(runner.B2_START_REVISION, "0034_storage_byte_reservations")
-        self.assertEqual(runner.B2_TARGET_REVISION, "0037_b2_track_runtime_api")
+        self.assertEqual(runner.B2_START_REVISION, "0037_b2_track_runtime_api")
+        self.assertEqual(runner.B2_TARGET_REVISION, "0038_b2_direct_upload")
+        self.assertEqual(
+            runner.B2_AUTHORIZATION,
+            "0037_b2_track_runtime_api..0038_b2_direct_upload",
+        )
 
     def test_target_requires_exact_start_boundary_and_disabled_b2(self):
         for env in (
-            {"VERVFY_PRODUCTION_START_REVISION": "0033_cleanup_claims_disabled"},
+            {"VERVFY_PRODUCTION_START_REVISION": "0034_storage_byte_reservations"},
+            {"VERVFY_PRODUCTION_START_REVISION": "0036_b2_disabled"},
             {
                 "VERVFY_PRODUCTION_START_REVISION": runner.B2_START_REVISION,
                 "VERVFY_B2_ENABLED": "1",
@@ -54,9 +56,9 @@ class B2MigrationGuards(unittest.TestCase):
 
 
 class B2ProductionMigrationPostgresTests(unittest.TestCase):
-    """Upgrade one synthetic database through the guarded 0034→0037 path."""
+    """Upgrade one synthetic database through the guarded 0037→0038 path."""
 
-    migration_target = "0033_cleanup_claims_disabled"
+    migration_target = "0037_b2_track_runtime_api"
     account_snapshot = staticmethod(fixtures.StagingPostgresTests.account_snapshot)
 
     @classmethod
@@ -64,14 +66,6 @@ class B2ProductionMigrationPostgresTests(unittest.TestCase):
         fixtures.StagingPostgresTests.setUpClass.__func__(cls)
         cls.migration_owner = sa.create_engine(cls.url.set(username="migration_owner"))
         cls.addClassCleanup(cls.migration_owner.dispose)
-        with patch.dict(
-            os.environ,
-            {
-                "DATABASE_URL": cls.migration_url,
-                "MIGRATION_DATABASE_URL": cls.migration_url,
-            },
-        ):
-            command.upgrade(Config(str(ROOT / "alembic.ini")), "0034_storage_byte_reservations")
         # Production provisioning grants postgres on the cache tables. The
         # migrations preserve those grants, so seed the same reviewed ACL in
         # this disposable B2 runner fixture.
@@ -255,9 +249,14 @@ class B2ProductionMigrationPostgresTests(unittest.TestCase):
                     ).scalar_one(),
                     runner.B2_START_REVISION,
                 )
-                self.assertIsNone(
+                self.assertIsNotNone(
                     connection.exec_driver_sql(
                         "SELECT to_regnamespace('vervfy_b2')"
+                    ).scalar_one()
+                )
+                self.assertIsNone(
+                    connection.exec_driver_sql(
+                        "SELECT to_regprocedure('vervfy_b2.link_ready_track(text,uuid)')"
                     ).scalar_one()
                 )
             with self.migration_owner.begin() as connection:
@@ -281,7 +280,7 @@ class B2ProductionMigrationPostgresTests(unittest.TestCase):
             after_acl = snapshot_acl(connection, allow_reviewed_overgrants=False)
             self.assertEqual(
                 after_acl["tables"], before_acl["tables"],
-                "0037 changed internal table owners, RLS, or ACLs",
+                "0038 changed internal table owners, RLS, or ACLs",
             )
 
         with self.engine.connect() as connection:

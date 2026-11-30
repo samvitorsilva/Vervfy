@@ -376,6 +376,7 @@ class Library:
         storage_path_override: str | None = None,
         legacy_data: BytesLike | None = None,
         job_context: tuple[str, uuid.UUID] | None = None,
+        b2_adapter=None,
     ):
         storage_lifecycle.require_storage_writes_enabled()
         if storage_path_override is not None:
@@ -465,15 +466,22 @@ class Library:
 
         storage_path=None
         cover_path=None
-        if audio_store.enabled():
+        object_id = None
+        if b2_adapter is not None:
+            from b2_storage import MAX_OBJECT
+            if size_bytes > MAX_OBJECT:
+                raise UploadQuotaExceeded()
+            object_id = b2_adapter.upload(self.user_id, Path(path).read_bytes(), audio_store.guess_content_type(safe))
+            has_cover = False
+        elif audio_store.enabled():
             extension=os.path.splitext(safe)[1].lower().lstrip('.')
             storage_path=storage_lifecycle.upload_file(self.user_id,'audio',path,audio_store.guess_content_type(safe),extension)
             if has_cover:
                 cover_path=storage_lifecycle.upload_bytes(self.user_id,'track-cover',output.getvalue())
-        if not storage_path and legacy_data is None:
+        if object_id is None and not storage_path and legacy_data is None:
             with open(path, "rb") as audio_file:
                 legacy_data = audio_file.read()
-        row=TrackRecord(id=track_id,user_id=self.user_id,filename=safe,title=title,artist=artist,album=album,duration=duration,has_cover=has_cover,cover_source="embedded" if has_cover else "generated",cover_url=None,audio_data=None if storage_path else legacy_data,storage_path=storage_path,size_bytes=size_bytes,cover_data=None if cover_path else output.getvalue(),cover_path=cover_path)
+        row=TrackRecord(id=track_id,user_id=self.user_id,filename=safe,title=title,artist=artist,album=album,duration=duration,has_cover=has_cover,cover_source="embedded" if has_cover else "generated",cover_url=None,audio_data=None if storage_path else legacy_data,storage_path=storage_path,size_bytes=size_bytes,cover_data=None if cover_path or object_id else output.getvalue(),cover_path=cover_path)
         with tenant_session(self.user_id) as s:
             storage_lifecycle.bound_transaction(s)
             owner=s.get(User,self.user_id,with_for_update=True)
@@ -505,6 +513,8 @@ class Library:
             if job is not None:
                 job.status='completed';job.track_id=chosen.id;job.storage_path=None
             s.flush()
+            if object_id is not None and duplicate is None:
+                b2_adapter.link_ready_track(s, track_id, object_id)
             s.refresh(chosen,["media_version"])
             if job is not None and job.cover_data is not None:
                 # In completed state this is a durable artwork-version fence,

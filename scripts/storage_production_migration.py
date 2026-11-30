@@ -31,6 +31,10 @@ AUTH_SESSIONS_PRESENT_REVISIONS = (
     AUTH_SESSIONS_REVISION,
     CLAIMS_DISABLED_REVISION,
     TARGET_REVISION,
+    "0035_storage_providers",
+    "0036_b2_disabled",
+    "0037_b2_track_runtime_api",
+    "0038_b2_direct_upload",
 )
 AUTHORIZATION = f"{START_REVISION}..{TARGET_REVISION}"
 AUTHORIZATION_TTL = timedelta(minutes=15)
@@ -213,6 +217,9 @@ def validate_migration_chain() -> None:
     heads = script.get_heads()
     # Recognize only the reviewed additive source revision. This runner still
     # upgrades explicitly to 0034; database pre/postflight rejects 0035 and later.
+    if heads == ["0038_b2_direct_upload"] and chain and chain[0].down_revision == "0037_b2_track_runtime_api":
+        chain = chain[1:]
+        heads = ["0037_b2_track_runtime_api"]
     if (
         heads == ["0037_b2_track_runtime_api"]
         and chain
@@ -752,6 +759,7 @@ def _check_storage_acl_inventory(
         ["0035_storage_providers"],
         ["0036_b2_disabled"],
         ["0037_b2_track_runtime_api"],
+        ["0038_b2_direct_upload"],
     )
     quota_aware = provider_aware or installed_revision == [
         "0034_storage_byte_reservations"
@@ -790,8 +798,12 @@ def _check_storage_acl_inventory(
     combined_quota = installed_revision in (
         ["0036_b2_disabled"],
         ["0037_b2_track_runtime_api"],
+        ["0038_b2_direct_upload"],
     )
-    b2_runtime_api = installed_revision == ["0037_b2_track_runtime_api"]
+    b2_runtime_api = installed_revision in (
+        ["0037_b2_track_runtime_api"],
+        ["0038_b2_direct_upload"],
+    )
     if combined_quota:
         allowed.add((owner, "SCHEMA", "vervfy_b2", "USAGE", False))
         for column in ("owner", "size"):
@@ -1065,6 +1077,13 @@ def _check_storage_acl_inventory(
                 "get_track_object(p_track text)",
             )
         )
+    if installed_revision == ["0038_b2_direct_upload"]:
+        expected_function_access.add(
+            (owner, "vervfy_b2.link_ready_track(track text, obj uuid)")
+        )
+        expected_function_access.add(
+            ("app_runtime", "vervfy_b2.link_ready_track(track text, obj uuid)")
+        )
     actual_function_access = {
         (row.role_name, row.object_name) for row in effective_functions
     }
@@ -1105,6 +1124,8 @@ def _check_storage_acl_inventory(
                 "get_track_object(p_track text)",
             )
         }
+        if installed_revision == ["0038_b2_direct_upload"]:
+            expected_runtime_functions.add("vervfy_b2.link_ready_track(track text, obj uuid)")
         if set(runtime_functions) != expected_runtime_functions:
             raise RuntimeError(
                 "B2 runtime function privileges differ from the reviewed allowlist"
@@ -1201,6 +1222,8 @@ def _check_storage_acl_inventory(
                 "charge_egress(p_bytes bigint)",
                 "reserve_track_object(p_id uuid, p_track text, p_size bigint, p_digest text, p_content_type text)",
                 "get_track_object(p_track text)",
+                *(('link_ready_track(track text, obj uuid)',)
+                  if installed_revision == ["0038_b2_direct_upload"] else ()),
             )
         )
     unexpected_ownership = [
@@ -1259,6 +1282,7 @@ def preflight(
     *,
     _for_internal_acl_repair: bool = False,
     allow_b2_start: bool = False,
+    additional_start_revisions: tuple[str, ...] = (),
 ) -> None:
     _verify_client_tls(connection)
     with connection.begin():
@@ -1345,7 +1369,7 @@ def preflight(
         )
         allowed_starts = SUPPORTED_START_REVISIONS + (
             (TARGET_REVISION,) if allow_b2_start else ()
-        )
+        ) + additional_start_revisions
         if target.start_revision not in allowed_starts or revision != [
             target.start_revision
         ]:

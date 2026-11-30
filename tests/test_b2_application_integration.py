@@ -467,3 +467,55 @@ class B2ApplicationIntegrationTests(unittest.TestCase):
             )
         self.assertEqual(result.exception.status_code, 413)
 
+
+
+def test_normal_upload_and_seek_during_402(tmp_path, monkeypatch):
+    import json
+    from urllib.parse import urlsplit, parse_qsl
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from db import Base, User
+    from library import Library, make_placeholder_cover
+    from fastapi import BackgroundTasks
+
+    engine = create_engine(f"sqlite:///{tmp_path}/library.db")
+    Base.metadata.create_all(engine)
+    sessions = sessionmaker(engine)
+    with sessions.begin() as db:
+        db.add(User(id="a", username="a", username_key="a", password_hash="test", created_at=1))
+    monkeypatch.setattr("library.tenant_session", lambda owner: sessions())
+    monkeypatch.setenv("VERVFY_B2_ENABLED", "1")
+    monkeypatch.setenv("VERVFY_B2_ACCOUNT_ALLOWLIST", "a")
+    monkeypatch.setattr(server, "async_uploads", True)
+    async def run_inline(fn, *args, **kwargs):
+        return fn(*args, **kwargs)
+    monkeypatch.setattr(server, "run_in_threadpool", run_inline)
+    monkeypatch.setattr(server.audio_store, "enabled", lambda: True)
+    monkeypatch.setattr(server, "_require_private_upload_storage", Mock(side_effect=server.audio_store.SupabaseStoragePaymentRequired("402")))
+    monkeypatch.setattr("storage_lifecycle.retained_bytes", lambda owner: 0)
+    monkeypatch.setattr(Library, "_read_metadata_path", lambda *args: ("Song","Artist","Album",1,make_placeholder_cover("Song"),False))
+    adapter = SyntheticAdapter()
+    digest = hashlib.sha256(DATA).hexdigest()
+    adapter.upload = lambda owner, data, mime: adapter.upload_for_track(owner, digest, data, mime)
+    adapter.link_ready_track = Mock()
+    app = FastAPI()
+    app.state.b2_storage_adapter = adapter
+    request = B2ApplicationIntegrationTests.request(app, {"sid":"session-one"})
+    try:
+        server._verify_supabase_storage_at_startup()
+        result = asyncio.run(server.upload_track(request, BackgroundTasks(), SyntheticUploadFile(DATA), {"id":"a"}, None))
+        assert result["id"] == digest
+        adapter.link_ready_track.assert_called_once()
+        assert Library("a").audio_info(digest).storage_path is None
+        lease = json.loads(server.track_playback_lease(digest, request, {"id":"a"}).body)
+        parsed = urlsplit(lease["url"])
+        route = next(r for r in build_router(adapter).routes if r.path.endswith("/content"))
+        params = dict(parse_qsl(parsed.query))
+        params["expires"] = int(params["expires"])
+        for headers, status, data in [([],200,DATA), ([(b"range",b"bytes=2-5")],206,DATA[2:6])]:
+            request = Request(dict(request.scope, headers=headers))
+            response = route.endpoint(parsed.path.split("/")[-2], request=request, user={"id":"a"}, **params)
+            assert (response.status_code, response.body) == (status,data)
+    finally:
+        server.audio_store.set_supabase_storage_available(True)
+        engine.dispose()

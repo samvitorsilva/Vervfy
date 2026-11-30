@@ -67,6 +67,7 @@ def inventory_connection(
     extra_effective_function=(),
     unsafe_schema=None,
     b2_runtime_api=False,
+    b2_direct_upload=False,
     runtime_direct_table=False,
 ):
     rows = [
@@ -130,6 +131,8 @@ def inventory_connection(
         "reserve_track_object(p_id uuid, p_track text, p_size bigint, p_digest text, p_content_type text)",
         "get_track_object(p_track text)",
     )
+    if b2_direct_upload:
+        b2_functions += ("link_ready_track(track text, obj uuid)",)
     if b2_runtime_api:
         ownership.extend(
             SimpleNamespace(
@@ -291,6 +294,24 @@ class QuotaAclInventoryTests(unittest.TestCase):
                     runtime_direct_table=True,
                 )
             )
+
+    def test_accepts_only_link_ready_track_runtime_execute_at_0038(self):
+        check(inventory_connection(
+            revision="0038_b2_direct_upload",
+            b2_runtime_api=True,
+            b2_direct_upload=True,
+        ))
+        connection = inventory_connection(
+            revision="0038_b2_direct_upload",
+            b2_runtime_api=True,
+            b2_direct_upload=True,
+            extra_effective_function=(SimpleNamespace(
+                role_name="app_runtime",
+                object_name="vervfy_b2.require_enabled_actor()",
+            ),),
+        )
+        with self.assertRaisesRegex(RuntimeError, "Unexpected effective"):
+            check(connection)
 
     def test_quota_owner_permissions_require_exact_reviewed_revision(self):
         entries = tuple(

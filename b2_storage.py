@@ -420,6 +420,10 @@ class B2StorageAdapter:
         finally:
             body.close()
 
+    def link_ready_track(self, session, track_id, object_id):
+        session.execute(sa.text("SELECT vervfy_b2.link_ready_track(:track,:obj)"),
+                        {"track": track_id, "obj": object_id})
+
     def upload(self, owner, data, content_type="audio/mpeg"):
         return self._upload(owner, data, content_type, track_id=None)
 

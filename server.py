@@ -58,7 +58,7 @@ import upload_queue
 from b2_routes import account_enabled as b2_account_enabled
 from b2_routes import build_router as build_b2_router
 from b2_routes import issue_track_lease as issue_b2_track_lease
-from b2_storage import B2Error
+from b2_storage import B2Error, B2QuotaError
 from b2_storage import configured_adapter as configured_b2_adapter
 from runtime_environment import runtime_environment
 
@@ -598,6 +598,7 @@ def configure_b2_adapter() -> None:
     close_b2_adapter(app)
     try:
         app.state.b2_storage_adapter = configured_b2_adapter()
+        log.info("B2 adapter %s", "initialized" if app.state.b2_storage_adapter else "disabled")
     except B2Error as exc:
         # Bad B2 settings must not take Supabase offline. Routes stay closed
         # and existing Supabase leases remain the fallback.
@@ -1639,7 +1640,7 @@ def _track_payload(track, *, user_id: str | None = None) -> dict:
         "cover_url": track.cover_url or f"/api/tracks/{track.id}/cover",
         "stream_url": f"/api/tracks/{track.id}/stream",
         "lease_url": (f"/api/tracks/{track.id}/playback-lease"
-                      if audio_security.enabled(user_id) else None),
+                      if audio_security.enabled(user_id) or b2_account_enabled(user_id) else None),
     }
 
 
@@ -4509,7 +4510,13 @@ async def upload_track(
         if not total_bytes:
             raise HTTPException(status_code=400, detail="Empty upload")
         library = get_library(user["id"])
-        if async_uploads:
+        adapter = None
+        if b2_account_enabled(user["id"]):
+            adapter = getattr(request.app.state, "b2_storage_adapter", None)
+            if adapter is None:
+                raise HTTPException(503, "B2 storage unavailable")
+            log.info("Library upload routed to B2")
+        if async_uploads and adapter is None:
             # Use the same content parser as synchronous uploads before any
             # untrusted bytes enter durable staging storage.
             metadata = await run_in_threadpool(library._read_metadata_path, filename, audio_path)
@@ -4528,7 +4535,7 @@ async def upload_track(
                 status_code=413,
                 detail=f"Storage quota reached ({used_mb:.1f} MB of {quota_mb:.1f} MB used)",
             )
-        if async_uploads:
+        if async_uploads and adapter is None:
             job_id = uuid.uuid4().hex
             await run_in_threadpool(_queue_staged_upload, job_id, user["id"], filename, audio_path)
             return {"id": job_id, "status": "processing"}
@@ -4539,7 +4546,12 @@ async def upload_track(
                 audio_path,
                 quota_bytes=USER_QUOTA_BYTES,
                 max_tracks=MAX_TRACKS_PER_USER,
+                **({"b2_adapter": adapter} if adapter is not None else {}),
             )
+        except B2QuotaError:
+            raise HTTPException(413, "Storage or transfer quota reached") from None
+        except B2Error:
+            raise HTTPException(502, "B2 upload unavailable") from None
         except UploadQuotaExceeded:
             used_bytes = await run_in_threadpool(library.total_bytes)
             used_mb = used_bytes / (1024 * 1024)
@@ -4565,13 +4577,9 @@ async def upload_track(
             raise HTTPException(
                 status_code=400, detail="Could not read uploaded audio file"
             )
-        schedule_cover_resolution(
-            background_tasks,
-            user["id"],
-            track.id,
-            lookup_audiodb=audiodb_queue.lookup_track_cover,
-            prefer_audiodb=True,
-        )
+        if adapter is None:
+            schedule_cover_resolution(background_tasks, user["id"], track.id,
+                                      lookup_audiodb=audiodb_queue.lookup_track_cover, prefer_audiodb=True)
         return _track_payload(track, user_id=user["id"])
     finally:
         await file.close()
@@ -4693,6 +4701,8 @@ def track_cover(
             signed_url = audio_store.create_signed_url(
                 storage_path, expires_in=7 * 24 * 60 * 60
             )
+        except audio_store.SupabaseStorageUnavailable:
+            return Response(library.cover_jpeg(track_id, size), media_type="image/jpeg", headers={"Cache-Control": "private, no-store"})
         except audio_store.StorageError as exc:
             log.exception("track cover storage URL creation failed")
             raise HTTPException(
@@ -4776,6 +4786,8 @@ async def upload_track_cover(
                 detail="Storage changes are temporarily paused",
                 headers={"Retry-After": "60"},
             ) from exc
+        except audio_store.SupabaseStorageUnavailable:
+            return Response(library.cover_jpeg(track_id, size), media_type="image/jpeg", headers={"Cache-Control": "private, no-store"})
         except audio_store.StorageError as exc:
             log.exception("track cover storage failed")
             raise HTTPException(
@@ -4885,7 +4897,7 @@ def update_track_metadata(
 def track_playback_lease(
     track_id: str, request: Request, user=Depends(require_api_user)
 ) -> Response:
-    if not audio_security.enabled(user["id"]):
+    if not (audio_security.enabled(user["id"]) or b2_account_enabled(user["id"])):
         raise HTTPException(status_code=404, detail="Not found")
     library = get_library(user["id"])
     info = library.audio_info(track_id)
@@ -4898,6 +4910,8 @@ def track_playback_lease(
         b2_lease = issue_b2_track_lease(b2_adapter, track_id, request, user)
         if b2_lease is not None:
             return b2_lease
+    if not audio_security.enabled(user["id"]):
+        raise HTTPException(status_code=404, detail="Not found")
     # Renewal must never create objects, change references, or bypass a writer pause.
     if not info.storage_path:
         raise HTTPException(status_code=409, detail="Audio requires a reviewed storage migration")
