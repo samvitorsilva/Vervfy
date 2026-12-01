@@ -35,6 +35,7 @@ AUTH_SESSIONS_PRESENT_REVISIONS = (
     "0036_b2_disabled",
     "0037_b2_track_runtime_api",
     "0038_b2_direct_upload",
+    "0039_b2_artwork_mappings",
 )
 AUTHORIZATION = f"{START_REVISION}..{TARGET_REVISION}"
 AUTHORIZATION_TTL = timedelta(minutes=15)
@@ -215,8 +216,11 @@ def validate_migration_chain() -> None:
     script = ScriptDirectory.from_config(Config(str(ROOT / "alembic.ini")))
     chain = list(script.walk_revisions())
     heads = script.get_heads()
-    # Recognize only the reviewed additive source revision. This runner still
+    # Recognize only the reviewed additive source revisions. This runner still
     # upgrades explicitly to 0034; database pre/postflight rejects 0035 and later.
+    if heads == ["0039_b2_artwork_mappings"] and chain and chain[0].down_revision == "0038_b2_direct_upload":
+        chain = chain[1:]
+        heads = ["0038_b2_direct_upload"]
     if heads == ["0038_b2_direct_upload"] and chain and chain[0].down_revision == "0037_b2_track_runtime_api":
         chain = chain[1:]
         heads = ["0037_b2_track_runtime_api"]
@@ -760,6 +764,7 @@ def _check_storage_acl_inventory(
         ["0036_b2_disabled"],
         ["0037_b2_track_runtime_api"],
         ["0038_b2_direct_upload"],
+        ["0039_b2_artwork_mappings"],
     )
     quota_aware = provider_aware or installed_revision == [
         "0034_storage_byte_reservations"
@@ -799,10 +804,12 @@ def _check_storage_acl_inventory(
         ["0036_b2_disabled"],
         ["0037_b2_track_runtime_api"],
         ["0038_b2_direct_upload"],
+        ["0039_b2_artwork_mappings"],
     )
     b2_runtime_api = installed_revision in (
         ["0037_b2_track_runtime_api"],
         ["0038_b2_direct_upload"],
+        ["0039_b2_artwork_mappings"],
     )
     if combined_quota:
         allowed.add((owner, "SCHEMA", "vervfy_b2", "USAGE", False))
@@ -821,6 +828,21 @@ def _check_storage_acl_inventory(
         }.items():
             for privilege in privileges:
                 allowed.add((owner, "TABLE", table, privilege, False))
+        if installed_revision == ["0039_b2_artwork_mappings"]:
+            allowed.add((owner, "COLUMN", "vervfy_b2.artwork_objects.revision", "SELECT", False))
+            # The SECURITY DEFINER procedures read and insert only these
+            # identity columns; linked_at and table-wide DML stay private.
+            for column in ("owner", "track_id", "object_id"):
+                for privilege in ("SELECT", "INSERT"):
+                    allowed.add(
+                        (
+                            owner,
+                            "COLUMN",
+                            f"vervfy_b2.artwork_objects.{column}",
+                            privilege,
+                            False,
+                        )
+                    )
         for column in ("public.tracks.user_id", "public.tracks.id"):
             allowed.add((owner, "COLUMN", column, "SELECT", False))
 
@@ -1075,15 +1097,26 @@ def _check_storage_acl_inventory(
                 "charge_egress(p_bytes bigint)",
                 "reserve_track_object(p_id uuid, p_track text, p_size bigint, p_digest text, p_content_type text)",
                 "get_track_object(p_track text)",
+                *(('reserve_track_artwork(p_id uuid, p_track text, p_size bigint, p_digest text, p_content_type text)',
+                   'get_track_artwork(p_track text)', 'reset_track_artwork(p_track text)', 'guard_artwork_link()')
+                  if installed_revision == ["0039_b2_artwork_mappings"] else ()),
             )
         )
-    if installed_revision == ["0038_b2_direct_upload"]:
+    if installed_revision in (["0038_b2_direct_upload"], ["0039_b2_artwork_mappings"]):
         expected_function_access.add(
             (owner, "vervfy_b2.link_ready_track(track text, obj uuid)")
         )
         expected_function_access.add(
             ("app_runtime", "vervfy_b2.link_ready_track(track text, obj uuid)")
         )
+    if installed_revision == ["0039_b2_artwork_mappings"]:
+        for signature in (
+            "reserve_track_artwork(p_id uuid, p_track text, p_size bigint, p_digest text, p_content_type text)",
+            "get_track_artwork(p_track text)",
+            "reset_track_artwork(p_track text)",
+        ):
+            expected_function_access.add((owner, "vervfy_b2." + signature))
+            expected_function_access.add(("app_runtime", "vervfy_b2." + signature))
     actual_function_access = {
         (row.role_name, row.object_name) for row in effective_functions
     }
@@ -1124,7 +1157,13 @@ def _check_storage_acl_inventory(
                 "get_track_object(p_track text)",
             )
         }
-        if installed_revision == ["0038_b2_direct_upload"]:
+        if installed_revision in (["0038_b2_direct_upload"], ["0039_b2_artwork_mappings"]):
+            if installed_revision == ["0039_b2_artwork_mappings"]:
+                expected_runtime_functions.add(
+                    "vervfy_b2.reserve_track_artwork(p_id uuid, p_track text, p_size bigint, p_digest text, p_content_type text)"
+                )
+                expected_runtime_functions.add("vervfy_b2.get_track_artwork(p_track text)")
+                expected_runtime_functions.add("vervfy_b2.reset_track_artwork(p_track text)")
             expected_runtime_functions.add("vervfy_b2.link_ready_track(track text, obj uuid)")
         if set(runtime_functions) != expected_runtime_functions:
             raise RuntimeError(
@@ -1146,6 +1185,14 @@ def _check_storage_acl_inventory(
         ).scalar_one()
         if direct_table_access:
             raise RuntimeError("B2 runtime has direct table access")
+        if installed_revision == ["0039_b2_artwork_mappings"] and connection.execute(
+            text("""
+                SELECT pg_catalog.has_table_privilege(
+                    'app_runtime','vervfy_b2.artwork_objects',
+                    'SELECT,INSERT,UPDATE,DELETE,TRUNCATE')
+            """)
+        ).scalar_one():
+            raise RuntimeError("B2 runtime has direct artwork table access")
 
     unsafe_schema_create = connection.execute(
         text("""
@@ -1223,7 +1270,10 @@ def _check_storage_acl_inventory(
                 "reserve_track_object(p_id uuid, p_track text, p_size bigint, p_digest text, p_content_type text)",
                 "get_track_object(p_track text)",
                 *(('link_ready_track(track text, obj uuid)',)
-                  if installed_revision == ["0038_b2_direct_upload"] else ()),
+                  if installed_revision in (["0038_b2_direct_upload"], ["0039_b2_artwork_mappings"]) else ()),
+                *(('reserve_track_artwork(p_id uuid, p_track text, p_size bigint, p_digest text, p_content_type text)',
+                   'get_track_artwork(p_track text)', 'reset_track_artwork(p_track text)', 'guard_artwork_link()')
+                  if installed_revision == ["0039_b2_artwork_mappings"] else ()),
             )
         )
     unexpected_ownership = [

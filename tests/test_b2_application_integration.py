@@ -2,6 +2,7 @@
 
 import asyncio
 import hashlib
+import io
 import unittest
 import uuid
 from types import SimpleNamespace
@@ -10,7 +11,7 @@ from unittest.mock import Mock, patch
 from fastapi import FastAPI, HTTPException, Request
 
 import server
-from b2_routes import build_router
+from b2_routes import artwork_account_enabled, build_router, build_track_router
 from b2_storage import (
     B2Error,
     B2QuotaError,
@@ -82,6 +83,96 @@ class B2ApplicationIntegrationTests(unittest.TestCase):
 
     def tearDown(self):
         server.audio_store.set_supabase_storage_available(True)
+
+    def test_artwork_stays_disabled_when_only_audio_switch_is_enabled(self):
+        with patch.dict(
+            "os.environ",
+            {"VERVFY_B2_ENABLED": "1", "VERVFY_B2_ACCOUNT_ALLOWLIST": "account1"},
+            clear=False,
+        ):
+            self.assertFalse(artwork_account_enabled("account1"))
+            self.assertTrue(artwork_account_enabled("account1", "1"))
+
+    def test_artwork_upload_is_resized_and_encoded_as_webp(self):
+        from PIL import Image
+
+        source = io.BytesIO()
+        Image.new("RGB", (2400, 1200), "red").save(source, "PNG")
+        raw = source.getvalue()
+
+        class ArtworkFile:
+            filename = "cover.png"
+
+            def __init__(self):
+                self.sent = False
+
+            async def read(self, _size):
+                if self.sent:
+                    return b""
+                self.sent = True
+                return raw
+
+            async def close(self):
+                return None
+
+        class ArtworkAdapter:
+            data = None
+
+            def upload_artwork_for_track(self, owner, track_id, data):
+                self.data = data
+                return uuid.uuid4()
+
+        adapter = ArtworkAdapter()
+        router = build_router(
+            adapter=adapter,
+            require_user=lambda: None,
+            require_csrf=lambda: None,
+            require_writes=lambda: None,
+            library_factory=lambda _owner: SimpleNamespace(
+                audio_info=lambda _track: SimpleNamespace(),
+                mark_retained_cover=lambda _track, source: SimpleNamespace(
+                    cover_source=source
+                ),
+            ),
+            b2_account_enabled=lambda _owner: True,
+            b2_artwork_enabled=lambda _owner: True,
+        )
+        route = next(
+            route
+            for route in router.routes
+            if route.path.endswith("/artwork") and route.methods == {"PUT"}
+        )
+        request = SimpleNamespace(
+            app=SimpleNamespace(state=SimpleNamespace(b2_storage_adapter=adapter))
+        )
+        result = asyncio.run(
+            route.endpoint(
+                "track1", request, ArtworkFile(), {"id": "account1"}, None, None
+            )
+        )
+        compressed = Image.open(io.BytesIO(adapter.data))
+        self.assertEqual(result["content_type"], "image/webp")
+        self.assertEqual(compressed.format, "WEBP")
+        self.assertEqual(compressed.size, (2048, 1024))
+        self.assertLess(len(adapter.data), len(raw))
+
+    def test_existing_track_playback_lease_remains_available(self):
+        import json
+        from urllib.parse import parse_qs, urlsplit
+
+        track_id = hashlib.sha256(DATA).hexdigest()
+        object_id = self.adapter.upload_for_track("a", track_id, DATA, "audio/mpeg")
+        router = build_track_router(self.adapter, require_user=lambda: None)
+        route = next(route for route in router.routes if route.path.endswith("playback-lease"))
+        request = self.request(FastAPI(), {"sid": "existing-playback-session"})
+
+        response = route.endpoint(track_id, request, {"id": "a"})
+
+        lease = json.loads(response.body)
+        parsed = urlsplit(lease["url"])
+        self.assertEqual(lease["provider"], "b2")
+        self.assertIn(f"/api/b2/objects/{object_id}/content", parsed.path)
+        self.assertEqual(len(parse_qs(parsed.query)["session"][0]), 64)
 
     @staticmethod
     def request(app, session=None):

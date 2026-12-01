@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import unittest
+import uuid
 from io import BytesIO
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -68,12 +69,60 @@ class FakeLibrary:
         track.cover_source = "placeholder"
         return track
 
+    def mark_retained_cover(self, track_id: str, *, source: str):
+        track = self.get(track_id)
+        if track is None:
+            return None
+        track.has_cover = True
+        track.cover_source = source
+        track.cover_url = None
+        return track
+
+    def embedded_cover(self, track_id: str, *, b2_adapter=None):
+        return b"embedded-cover" if self.get(track_id) else None
+
+    def set_track_cover(
+        self, track_id: str, cover_data: bytes, *, source: str, require_managed=False
+    ):
+        self.require_managed_cover = require_managed
+        track = self.get(track_id)
+        if track is None:
+            return None
+        track.cover_data = cover_data
+        track.has_cover = True
+        track.cover_source = source
+        return track
+
+    def cover_jpeg(self, track_id: str, _size: int):
+        return b"supabase-fallback"
+
+
+class FakeB2ArtworkAdapter:
+    def __init__(self):
+        self.uploads = []
+        self.fail_read = False
+
+    def upload_artwork_for_track(self, owner: str, track_id: str, data: bytes):
+        self.uploads.append((owner, track_id, data))
+        return uuid.uuid4()
+
+    def artwork_content_for_track(self, owner: str, track_id: str):
+        from b2_storage import B2Error
+
+        if self.fail_read:
+            raise B2Error("No ready B2 artwork")
+        return b"b2-webp", {
+            "Content-Type": "image/webp",
+            "Cache-Control": "private, no-store",
+        }
+
 
 class TrackCoverApiTests(unittest.TestCase):
     def setUp(self) -> None:
         self.client = TestClient(server.app)
         self.user_id = "user-a"
         self.library = FakeLibrary(self.user_id)
+        self.previous_adapter = getattr(server.app.state, "b2_storage_adapter", None)
         self.library_patch = patch.object(server, "get_library", side_effect=self.library_for_user)
         self.library_patch.start()
         self.user_override = patch.dict(
@@ -94,12 +143,27 @@ class TrackCoverApiTests(unittest.TestCase):
         self.csrf_override.stop()
         self.user_override.stop()
         self.library_patch.stop()
+        server.app.state.b2_storage_adapter = self.previous_adapter
         server.app.dependency_overrides.clear()
 
     def library_for_user(self, user_id: str) -> FakeLibrary:
         if user_id == "user-a":
             return self.library
         return FakeLibrary(user_id)
+
+    def test_authenticated_cover_url_changes_with_server_media_version(self) -> None:
+        first = SimpleNamespace(id="owned-track", cover_url=None, media_version=uuid.uuid4())
+        second = SimpleNamespace(id="owned-track", cover_url=None, media_version=uuid.uuid4())
+        first_url = server._track_cover_url(first)
+        second_url = server._track_cover_url(second)
+        self.assertTrue(first_url.startswith("/api/tracks/owned-track/cover?v="))
+        self.assertNotEqual(first_url, second_url)
+        remote = SimpleNamespace(
+            id="owned-track",
+            cover_url="https://covers.example/image.jpg",
+            media_version=uuid.uuid4(),
+        )
+        self.assertEqual(server._track_cover_url(remote), remote.cover_url)
 
     def test_requires_authentication(self) -> None:
         server.app.dependency_overrides.pop(server.require_api_user)
@@ -130,6 +194,57 @@ class TrackCoverApiTests(unittest.TestCase):
             self.assertEqual(result.format, "JPEG")
             self.assertEqual(result.size, (600, 400))
             self.assertEqual(result.getexif(), {})
+
+    def test_b2_artwork_uses_existing_cover_contract_and_authenticated_read(self) -> None:
+        adapter = FakeB2ArtworkAdapter()
+        server.app.state.b2_storage_adapter = adapter
+        image = image_bytes("PNG", (80, 80))
+        with patch.dict("os.environ", {
+            "VERVFY_B2_ENABLED": "1",
+            "VERVFY_B2_ACCOUNT_ALLOWLIST": "user-a",
+            "VERVFY_B2_ARTWORK_ENABLED": "1",
+        }, clear=False):
+            uploaded = self.client.put(
+                "/api/tracks/owned-track/cover",
+                files={"file": ("cover.png", image, "image/png")},
+            )
+            self.assertEqual(uploaded.status_code, 200, uploaded.text)
+            self.assertEqual(uploaded.json()["provider"], "b2")
+            self.assertEqual(len(adapter.uploads), 1)
+            self.assertEqual(self.library.get("owned-track").cover_source, "user")
+
+            fetched = self.client.get("/api/tracks/owned-track/cover")
+            self.assertEqual(fetched.status_code, 200)
+            self.assertEqual(fetched.content, b"b2-webp")
+            self.assertEqual(fetched.headers["content-type"], "image/webp")
+            self.assertIn("no-store", fetched.headers["cache-control"])
+
+    def test_b2_artwork_read_falls_back_to_existing_supabase_cover(self) -> None:
+        adapter = FakeB2ArtworkAdapter()
+        adapter.fail_read = True
+        server.app.state.b2_storage_adapter = adapter
+        with patch.dict("os.environ", {
+            "VERVFY_B2_ENABLED": "1",
+            "VERVFY_B2_ACCOUNT_ALLOWLIST": "user-a",
+            "VERVFY_B2_ARTWORK_ENABLED": "1",
+        }, clear=False):
+            fetched = self.client.get("/api/tracks/owned-track/cover")
+        self.assertEqual(fetched.status_code, 200)
+        self.assertEqual(fetched.content, b"supabase-fallback")
+
+    def test_b2_audio_embedded_cover_recovery_requires_managed_fallback(self) -> None:
+        server.app.state.b2_storage_adapter = FakeB2ArtworkAdapter()
+        with patch.dict("os.environ", {
+            "VERVFY_B2_ENABLED": "1",
+            "VERVFY_B2_ACCOUNT_ALLOWLIST": "user-a",
+            "VERVFY_B2_ARTWORK_ENABLED": "0",
+        }, clear=False):
+            recovered = self.client.post(
+                "/api/tracks/owned-track/cover/recover"
+            )
+        self.assertEqual(recovered.status_code, 200, recovered.text)
+        self.assertEqual(recovered.json()["provider"], "supabase")
+        self.assertTrue(self.library.require_managed_cover)
 
     def test_rejects_non_image_oversized_and_unsupported_format(self) -> None:
         non_image = self.client.put(

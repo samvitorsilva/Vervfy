@@ -2,7 +2,7 @@
 
 import { palette } from "@/lib/design-tokens";
 
-import { Fragment, memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createContext, Fragment, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type {
   FormEvent,
   KeyboardEvent as ReactKeyboardEvent,
@@ -17,6 +17,7 @@ import { apiFetch, expectOk, fetchWithRetry, uploadWithRetry } from "@/lib/api/c
 import type { Account, LibraryState } from "@/lib/api/types";
 import LogoutButton from "@/components/auth/logout-button";
 import { SESSION_ENDED } from "@/lib/session-events";
+import { invalidatePrivateArtworkForTrack } from "@/lib/private-artwork-cache";
 import { AudioLease } from "@/lib/audio-lease";
 import AccountSettings from "@/components/account-settings";
 import ArtistExplorer, { artistNames } from "@/components/artist-explorer";
@@ -191,6 +192,7 @@ function GeneratedAura({ seed, className = "" }: { seed: string; className?: str
 }
 
 const FALLBACK_ART = generateAura("Unknown song");
+const ArtworkAccountContext = createContext<string | null>(null);
 
 function trackThumbnailUrl(src: string, size: number): string {
   try {
@@ -251,6 +253,7 @@ const TrackImage = memo(function TrackImage({
   className?: string;
   thumbnail?: boolean;
 }) {
+  const accountId = useContext(ArtworkAccountContext);
   if (
     !track.hasCover &&
     ["generated", "placeholder", "unknown"].includes(track.coverSource ?? "unknown")
@@ -265,7 +268,7 @@ const TrackImage = memo(function TrackImage({
   const fallback = generateAura(`${track.artist}|${track.album}|${track.title}`);
   const coverUrl = track.coverUrl || fallback;
   const src = thumbnail ? trackThumbnailUrl(coverUrl, 128) : coverUrl;
-  return <ResilientImage key={`${track.id}:${src}`} src={src} fallbackSrc={fallback} className={className} />;
+  return <ResilientImage key={`${accountId ?? "anonymous"}:${track.id}:${src}`} src={src} fallbackSrc={fallback} cacheAccountId={accountId} className={className} />;
 });
 
 function ListeningRecapCard({
@@ -1676,6 +1679,9 @@ export default function LibraryApp() {
           { csrf: true, retryCsrfOnForbidden: true },
         ),
       );
+      if (profile?.id) {
+        await invalidatePrivateArtworkForTrack(profile.id, coverEditorTrack.id);
+      }
       await reloadTracks();
       notify(t("Cover updated."));
       closeCoverEditor();
@@ -1698,11 +1704,38 @@ export default function LibraryApp() {
           { csrf: true, retryCsrfOnForbidden: true },
         ),
       );
+      if (profile?.id) {
+        await invalidatePrivateArtworkForTrack(profile.id, coverEditorTrack.id);
+      }
       await reloadTracks();
       notify(t("Cover removed."));
       closeCoverEditor();
     } catch (error) {
       setCoverError(translateError(error instanceof Error ? error.message : "", "Could not remove cover."));
+    } finally {
+      setCoverPending(false);
+    }
+  }
+
+  async function recoverEmbeddedCover() {
+    if (!coverEditorTrack) return;
+    setCoverPending(true);
+    setCoverError("");
+    try {
+      await expectOk(
+        await apiFetch(
+          `/api/tracks/${encodeURIComponent(coverEditorTrack.id)}/cover/recover`,
+          { method: "POST" },
+          { csrf: true, retryCsrfOnForbidden: true },
+        ),
+      );
+      if (profile?.id) {
+        await invalidatePrivateArtworkForTrack(profile.id, coverEditorTrack.id);
+      }
+      await reloadTracks();
+      notify(t("Embedded cover recovered."));
+    } catch (error) {
+      setCoverError(translateError(error instanceof Error ? error.message : "", "Could not recover the embedded cover."));
     } finally {
       setCoverPending(false);
     }
@@ -3259,6 +3292,7 @@ export default function LibraryApp() {
     : null;
 
   return (
+    <ArtworkAccountContext.Provider value={profile?.id ?? null}>
     <div id="app">
       {!loading && profile && listeningSummary?.accountId === profile.id && listeningSummary.monthlyRecord ? <MonthlyRecordPopup key={`${profile.id}:${listeningSummary.monthlyRecord.monthStart}`} accountId={profile.id} record={listeningSummary.monthlyRecord} onViewRecap={() => setView("recap")} /> : null}
       <div className="shell" onDragEnter={(event) => {
@@ -4286,6 +4320,9 @@ export default function LibraryApp() {
                   {coverPending ? t("Removing cover…") : t("Remove cover")}
                 </button>
               ) : null}
+              <button className="btn" type="button" onClick={() => void recoverEmbeddedCover()} disabled={coverPending}>
+                {coverPending ? t("Recovering cover…") : t("Recover embedded cover")}
+              </button>
               {coverEditorTrack.coverSource !== "upload" && coverEditorTrack.coverSource !== "user" ? (
                 <button
                   className="btn"
@@ -4386,5 +4423,6 @@ export default function LibraryApp() {
         ? createPortal(<div className="toasts" role="status" aria-live="polite" aria-atomic="true"><div className="toast">{t(toast)}</div></div>, document.body)
         : null}
     </div>
+    </ArtworkAccountContext.Provider>
   );
 }

@@ -1,11 +1,14 @@
 "use client";
 
+import { clearPrivateArtworkCache } from "@/lib/private-artwork-cache";
+
 export const SESSION_ENDED = "vervfy:session-ended";
 const STORAGE_KEY = "vervfy:logout";
 
 // No credentials or account data cross this channel. Storage covers older browsers.
 export function endLocalSession(broadcast = true): void {
   try { localStorage.removeItem("vervfy:b2-cache-session"); } catch { /* Storage unavailable. */ }
+  void clearPrivateArtworkCache();
   window.dispatchEvent(new Event(SESSION_ENDED));
   if (!broadcast) return;
   try {

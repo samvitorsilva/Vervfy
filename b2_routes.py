@@ -7,6 +7,7 @@ reviewed activation explicitly injects one.
 
 import hashlib
 import hmac
+import io
 import json
 import os
 import time
@@ -24,7 +25,15 @@ from fastapi import (
 )
 from sqlalchemy.exc import SQLAlchemyError
 
-from b2_storage import AUDIO_TYPES, MAX_OBJECT, B2Error, B2QuotaError, B2RangeError
+from b2_storage import (
+    ARTWORK_TYPE,
+    AUDIO_TYPES,
+    MAX_ARTWORK_OBJECT,
+    MAX_OBJECT,
+    B2Error,
+    B2QuotaError,
+    B2RangeError,
+)
 
 
 def account_enabled(user_id, enabled=None, accounts=None):
@@ -36,6 +45,13 @@ def account_enabled(user_id, enabled=None, accounts=None):
     if enabled != "1" or not isinstance(user_id, str) or not user_id:
         return False
     return user_id in {item.strip() for item in accounts.split(",") if item.strip()}
+
+
+def artwork_account_enabled(user_id, artwork_enabled=None):
+    """Artwork needs its own explicit switch in addition to B2 account access."""
+    if artwork_enabled is None:
+        artwork_enabled = os.environ.get("VERVFY_B2_ARTWORK_ENABLED", "0")
+    return artwork_enabled == "1" and account_enabled(user_id)
 
 
 def _require_user(require_user):
@@ -96,6 +112,7 @@ def build_router(
     require_writes=None,
     library_factory=None,
     b2_account_enabled=None,
+    b2_artwork_enabled=None,
 ):
     require_user = _require_user(require_user)
     if require_csrf is None:
@@ -116,6 +133,94 @@ def build_router(
         check = b2_account_enabled or account_enabled
         if not check(user["id"]):
             raise HTTPException(404, "B2 storage is disabled")
+
+    def authorized_artwork(user):
+        check = b2_artwork_enabled or artwork_account_enabled
+        if not check(user["id"]):
+            raise HTTPException(404, "B2 artwork is disabled")
+
+    @router.put("/tracks/{track_id}/artwork")
+    async def upload_track_artwork(
+        track_id: str,
+        request: Request,
+        file: UploadFile = File(...),
+        user=Depends(require_user),
+        _csrf=Depends(require_csrf),
+        _writers=Depends(require_writes),
+    ):
+        authorized_artwork(user)
+        current_adapter = _get_adapter(request, adapter)
+        if not isinstance(track_id, str) or not 0 < len(track_id) <= 64:
+            raise HTTPException(404, "Track not found")
+        if library_factory(user["id"]).audio_info(track_id) is None:
+            raise HTTPException(404, "Track not found")
+        raw = bytearray()
+        try:
+            while chunk := await file.read(65536):
+                if len(raw) + len(chunk) > 12 * 1024 * 1024:
+                    raise HTTPException(413, "Artwork upload is too large")
+                raw.extend(chunk)
+        finally:
+            await file.close()
+        if not raw:
+            raise HTTPException(400, "Empty artwork upload")
+        try:
+            from PIL import Image, ImageOps, UnidentifiedImageError
+
+            with Image.open(io.BytesIO(raw)) as image:
+                if image.format not in ("JPEG", "PNG", "WEBP", "AVIF"):
+                    raise HTTPException(400, "Unsupported artwork format")
+                if (
+                    image.width < 1
+                    or image.height < 1
+                    or image.width * image.height > 20_000_000
+                ):
+                    raise HTTPException(413, "Artwork dimensions are too large")
+                image = ImageOps.exif_transpose(image).convert("RGB")
+                image.thumbnail((2048, 2048), Image.Resampling.LANCZOS)
+                output = io.BytesIO()
+                image.save(output, format="WEBP", quality=82, method=6)
+                data = output.getvalue()
+        except HTTPException:
+            raise
+        except (UnidentifiedImageError, OSError, ValueError):
+            raise HTTPException(400, "Invalid artwork image") from None
+        if not data or len(data) > MAX_ARTWORK_OBJECT:
+            raise HTTPException(413, "Compressed artwork is too large")
+        try:
+            object_id = current_adapter.upload_artwork_for_track(
+                user["id"], track_id, data
+            )
+        except B2QuotaError:
+            raise HTTPException(413, "Storage or transfer quota reached") from None
+        except B2Error:
+            raise HTTPException(
+                502, "B2 artwork upload could not be confirmed"
+            ) from None
+        track = library_factory(user["id"]).mark_retained_cover(
+            track_id, source="user"
+        )
+        if track is None:
+            raise HTTPException(409, "Track changed during artwork upload")
+        return {
+            "track_id": track_id,
+            "object_id": str(object_id),
+            "content_type": ARTWORK_TYPE,
+        }
+
+    @router.get("/tracks/{track_id}/artwork")
+    def get_track_artwork(track_id: str, request: Request, user=Depends(require_user)):
+        authorized_artwork(user)
+        current_adapter = _get_adapter(request, adapter)
+        try:
+            data, headers = current_adapter.artwork_content_for_track(
+                user["id"], track_id
+            )
+        except B2QuotaError:
+            raise HTTPException(429, "Artwork transfer limit reached") from None
+        except B2Error:
+            raise HTTPException(404, "Artwork unavailable") from None
+        return Response(data, media_type=ARTWORK_TYPE, headers=headers)
 
     @router.get("/{object_id}/lease")
     def lease(
@@ -170,7 +275,9 @@ def build_router(
         if (
             not sid
             or not session.isascii()
-            or not hmac.compare_digest(session, _session_proof(current_adapter, sid, signature))
+            or not hmac.compare_digest(
+                session, _session_proof(current_adapter, sid, signature)
+            )
         ):
             raise HTTPException(403, "Playback session expired")
         try:

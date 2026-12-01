@@ -631,13 +631,45 @@ class Library:
             return self._track(row)
 
     def set_user_cover(self, track_id: str, cover_data: bytes):
+        return self.set_track_cover(track_id, cover_data, source="user")
+
+    def set_track_cover(
+        self,
+        track_id: str,
+        cover_data: bytes,
+        *,
+        source: str,
+        require_managed: bool = False,
+    ):
+        if source not in {"user", "embedded"}:
+            raise ValueError("Unsupported track cover source")
         storage_lifecycle.require_storage_writes_enabled()
         snapshot = self.get(track_id)
         if snapshot is None:
             return None
+        if require_managed and not audio_store.enabled():
+            raise audio_store.SupabaseStorageUnavailable(
+                "Managed Supabase cover storage is required for this fallback"
+            )
         path = storage_lifecycle.upload_bytes(self.user_id, 'track-cover', cover_data) if audio_store.enabled() else None
         return self._attach_cover(track_id, snapshot.media_version, cover_data=None if path else cover_data,
-            cover_path=path, has_cover=True, cover_source='user', cover_url=None)
+            cover_path=path, has_cover=True, cover_source=source, cover_url=None)
+
+    def mark_retained_cover(self, track_id: str, *, source: str):
+        """Point a track at its append-only B2 artwork mapping without deleting fallback data."""
+        if source not in {"user", "embedded"}:
+            raise ValueError("Unsupported track cover source")
+        storage_lifecycle.require_storage_writes_enabled()
+        snapshot = self.get(track_id)
+        if snapshot is None:
+            return None
+        return self._attach_cover(
+            track_id,
+            snapshot.media_version,
+            has_cover=True,
+            cover_source=source,
+            cover_url=None,
+        )
 
     def set_album_user_cover(self, track_id: str, cover_data: bytes, *, replace_user_covers: bool = False) -> int | None:
         storage_lifecycle.require_storage_writes_enabled()
@@ -841,7 +873,7 @@ class Library:
             raise AudioUnavailableError(f"Track {track_id} has no audio in Storage or the database.")
         return bytes(data), filename
 
-    def embedded_cover(self, track_id: str) -> bytes | None:
+    def embedded_cover(self, track_id: str, *, b2_adapter=None) -> bytes | None:
         info = self.audio_info(track_id)
         if info is None:
             return None
@@ -878,18 +910,29 @@ class Library:
                     audio_store.download_to_file(storage_path, path, size)
                 else:
                     with tenant_session(self.user_id) as session:
-                        offset = 0
-                        while offset < size:
-                            chunk = session.scalar(
-                                select(func.substr(TrackRecord.audio_data, offset + 1, 64 * 1024)).where(
-                                    TrackRecord.user_id == self.user_id,
-                                    TrackRecord.id == track_id,
+                        legacy_audio_exists = session.scalar(select(
+                            TrackRecord.audio_data.is_not(None)
+                        ).where(
+                            TrackRecord.user_id == self.user_id,
+                            TrackRecord.id == track_id,
+                        ))
+                        if legacy_audio_exists:
+                            offset = 0
+                            while offset < size:
+                                chunk = session.scalar(
+                                    select(func.substr(TrackRecord.audio_data, offset + 1, 64 * 1024)).where(
+                                        TrackRecord.user_id == self.user_id,
+                                        TrackRecord.id == track_id,
+                                    )
                                 )
-                            )
-                            if not chunk:
-                                break
-                            audio_file.write(bytes(chunk))
-                            offset += len(chunk)
+                                if not chunk:
+                                    break
+                                audio_file.write(bytes(chunk))
+                                offset += len(chunk)
+                    if not legacy_audio_exists and b2_adapter is not None:
+                        audio_file.write(b2_adapter.track_audio_bytes(self.user_id, track_id))
+                    elif not legacy_audio_exists:
+                        return None
             try:
                 return embedded_cover(path)
             except (OSError, ValueError):

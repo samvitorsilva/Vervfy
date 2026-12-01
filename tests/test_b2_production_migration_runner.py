@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import os
 import sys
+import threading
 import unittest
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -11,12 +13,14 @@ from pathlib import Path
 from unittest.mock import patch
 
 import sqlalchemy as sa
+from sqlalchemy.exc import DBAPIError
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 
 import test_staging_migrations as fixtures
+
 from scripts import storage_production_b2_migration as runner
 from scripts import storage_production_migration as core
 from storage_internal_acl import PRESERVED_GRANT_ROLES, TARGETS, _full_table_privileges
@@ -26,17 +30,18 @@ from storage_namespace import NamespaceBinding, initialize_namespace
 class B2MigrationGuards(unittest.TestCase):
     def test_migration_chain_is_exact_and_forward_only(self):
         runner.validate_b2_migration_chain()
-        self.assertEqual(runner.B2_START_REVISION, "0037_b2_track_runtime_api")
-        self.assertEqual(runner.B2_TARGET_REVISION, "0038_b2_direct_upload")
+        self.assertEqual(runner.B2_START_REVISION, "0038_b2_direct_upload")
+        self.assertEqual(runner.B2_TARGET_REVISION, "0039_b2_artwork_mappings")
         self.assertEqual(
             runner.B2_AUTHORIZATION,
-            "0037_b2_track_runtime_api..0038_b2_direct_upload",
+            "0038_b2_direct_upload..0039_b2_artwork_mappings",
         )
 
     def test_target_requires_exact_start_boundary_and_disabled_b2(self):
         for env in (
             {"VERVFY_PRODUCTION_START_REVISION": "0034_storage_byte_reservations"},
             {"VERVFY_PRODUCTION_START_REVISION": "0036_b2_disabled"},
+            {"VERVFY_PRODUCTION_START_REVISION": "0037_b2_track_runtime_api"},
             {
                 "VERVFY_PRODUCTION_START_REVISION": runner.B2_START_REVISION,
                 "VERVFY_B2_ENABLED": "1",
@@ -56,9 +61,9 @@ class B2MigrationGuards(unittest.TestCase):
 
 
 class B2ProductionMigrationPostgresTests(unittest.TestCase):
-    """Upgrade one synthetic database through the guarded 0037→0038 path."""
+    """Upgrade one synthetic database through the guarded 0038→0039 path."""
 
-    migration_target = "0037_b2_track_runtime_api"
+    migration_target = "0038_b2_direct_upload"
     account_snapshot = staticmethod(fixtures.StagingPostgresTests.account_snapshot)
 
     @classmethod
@@ -254,9 +259,16 @@ class B2ProductionMigrationPostgresTests(unittest.TestCase):
                         "SELECT to_regnamespace('vervfy_b2')"
                     ).scalar_one()
                 )
-                self.assertIsNone(
+                # This rollback target is 0038, which already owns the
+                # track-linking function. Only 0039 artwork objects roll back.
+                self.assertIsNotNone(
                     connection.exec_driver_sql(
                         "SELECT to_regprocedure('vervfy_b2.link_ready_track(text,uuid)')"
+                    ).scalar_one()
+                )
+                self.assertIsNone(
+                    connection.exec_driver_sql(
+                        "SELECT to_regclass('vervfy_b2.artwork_objects')"
                     ).scalar_one()
                 )
             with self.migration_owner.begin() as connection:
@@ -280,7 +292,7 @@ class B2ProductionMigrationPostgresTests(unittest.TestCase):
             after_acl = snapshot_acl(connection, allow_reviewed_overgrants=False)
             self.assertEqual(
                 after_acl["tables"], before_acl["tables"],
-                "0038 changed internal table owners, RLS, or ACLs",
+                "0039 changed internal table owners, RLS, or ACLs",
             )
 
         with self.engine.connect() as connection:
@@ -305,6 +317,281 @@ class B2ProductionMigrationPostgresTests(unittest.TestCase):
                 """).one(),
                 (157286400, 10737418240),
             )
+        self._verify_artwork_database_behavior()
+
+    def _verify_artwork_database_behavior(self):
+        """Exercise 0039 procedures and security against disposable PostgreSQL."""
+        with self.engine.begin() as connection:
+            state = connection.exec_driver_sql("""
+                SELECT relrowsecurity,relforcerowsecurity,
+                       pg_catalog.pg_get_userbyid(relowner)
+                FROM pg_catalog.pg_class
+                WHERE oid='vervfy_b2.artwork_objects'::regclass
+            """).one()
+            self.assertEqual(tuple(state), (True, True, "migration_owner"))
+            self.assertFalse(
+                connection.exec_driver_sql(
+                    "SELECT has_table_privilege('app_runtime',"
+                    "'vervfy_b2.artwork_objects','SELECT')"
+                ).scalar_one()
+            )
+            lifecycle_artwork_acl = connection.exec_driver_sql("""
+                SELECT
+                    has_table_privilege('vervfy_storage_lifecycle_owner',
+                        'vervfy_b2.artwork_objects','SELECT'),
+                    has_table_privilege('vervfy_storage_lifecycle_owner',
+                        'vervfy_b2.artwork_objects','INSERT'),
+                    has_column_privilege('vervfy_storage_lifecycle_owner',
+                        'vervfy_b2.artwork_objects','owner','SELECT'),
+                    has_column_privilege('vervfy_storage_lifecycle_owner',
+                        'vervfy_b2.artwork_objects','owner','INSERT'),
+                    has_column_privilege('vervfy_storage_lifecycle_owner',
+                        'vervfy_b2.artwork_objects','track_id','SELECT'),
+                    has_column_privilege('vervfy_storage_lifecycle_owner',
+                        'vervfy_b2.artwork_objects','track_id','INSERT'),
+                    has_column_privilege('vervfy_storage_lifecycle_owner',
+                        'vervfy_b2.artwork_objects','object_id','SELECT'),
+                    has_column_privilege('vervfy_storage_lifecycle_owner',
+                        'vervfy_b2.artwork_objects','object_id','INSERT'),
+                    has_column_privilege('vervfy_storage_lifecycle_owner',
+                        'vervfy_b2.artwork_objects','linked_at','SELECT'),
+                    has_column_privilege('vervfy_storage_lifecycle_owner',
+                        'vervfy_b2.artwork_objects','linked_at','INSERT'),
+                    has_column_privilege('vervfy_storage_lifecycle_owner',
+                        'vervfy_b2.artwork_objects','revision','SELECT'),
+                    has_column_privilege('vervfy_storage_lifecycle_owner',
+                        'vervfy_b2.artwork_objects','revision','INSERT')
+            """).one()
+            self.assertEqual(
+                tuple(lifecycle_artwork_acl),
+                (False, False, True, True, True, True, True, True, False, False, True, False),
+            )
+            function_acl = connection.exec_driver_sql("""
+                SELECT p.proname,pg_catalog.pg_get_userbyid(p.proowner),
+                       has_function_privilege('app_runtime',p.oid,'EXECUTE'),
+                       has_function_privilege('migration_owner',p.oid,'EXECUTE'),
+                       EXISTS (
+                           SELECT 1 FROM pg_catalog.aclexplode(
+                               COALESCE(p.proacl,pg_catalog.acldefault('f'::"char",p.proowner))
+                           ) a WHERE a.grantee=0 AND a.privilege_type='EXECUTE'
+                       ) AS public_execute
+                FROM pg_catalog.pg_proc p
+                WHERE p.oid IN (
+                    'vervfy_b2.reserve_track_artwork(uuid,text,bigint,text,text)'::regprocedure,
+                    'vervfy_b2.get_track_artwork(text)'::regprocedure,
+                    'vervfy_b2.reset_track_artwork(text)'::regprocedure,
+                    'vervfy_b2.guard_artwork_link()'::regprocedure
+                )
+                ORDER BY p.proname
+            """).all()
+            self.assertEqual(
+                [tuple(row) for row in function_acl],
+                [
+                    ("get_track_artwork", "vervfy_storage_lifecycle_owner", True, False, False),
+                    ("guard_artwork_link", "vervfy_storage_lifecycle_owner", False, False, False),
+                    ("reserve_track_artwork", "vervfy_storage_lifecycle_owner", True, False, False),
+                    ("reset_track_artwork", "vervfy_storage_lifecycle_owner", True, False, False),
+                ],
+            )
+            for mime in ("image/jpeg", "image/png", "image/webp", "image/avif"):
+                self.assertIn(
+                    mime,
+                    connection.exec_driver_sql("""
+                        SELECT pg_catalog.pg_get_constraintdef(oid)
+                        FROM pg_catalog.pg_constraint
+                        WHERE conrelid='vervfy_b2.objects'::regclass
+                          AND conname='b2_object_content_type'
+                    """).scalar_one(),
+                )
+
+        # A different tenant cannot reserve artwork for someone else's track.
+        with self.migration_owner.begin() as connection:
+            connection.exec_driver_sql("SET LOCAL ROLE vervfy_storage_lifecycle_owner")
+            connection.exec_driver_sql(
+                "UPDATE vervfy_b2.policy SET enabled=true WHERE id=1"
+            )
+            connection.exec_driver_sql("RESET ROLE")
+        runtime = sa.create_engine(self.url.set(username="app_runtime"))
+        with runtime.begin() as connection:
+            connection.exec_driver_sql(
+                "SELECT set_config('app.current_user_id','b',true)"
+            )
+            with self.assertRaises(DBAPIError) as denied, connection.begin_nested():
+                connection.execute(sa.text("""
+                    SELECT vervfy_b2.reserve_track_artwork(
+                        :id,'embedded',1,:digest,'image/png')
+                """), {"id": uuid.uuid4(), "digest": "a" * 64})
+            self.assertEqual(denied.exception.orig.sqlstate, "42501")
+        # Runtime has procedure access, never table access.
+        with runtime.begin() as connection:
+            connection.exec_driver_sql(
+                "SELECT set_config('app.current_user_id','a',true)"
+            )
+            with self.assertRaises(DBAPIError), connection.begin_nested():
+                connection.exec_driver_sql(
+                    "SELECT * FROM vervfy_b2.artwork_objects"
+                )
+
+        # With 4096 shared Supabase bytes already retained, a shared cap of 4097
+        # allows exactly one concurrent one-byte artwork allocation.
+        with self.migration_owner.begin() as connection:
+            connection.exec_driver_sql("SET LOCAL ROLE vervfy_storage_lifecycle_owner")
+            used = connection.exec_driver_sql("""
+                SELECT (SELECT coalesce(sum(reserved_bytes),0)
+                          FROM vervfy_storage.objects)
+                     + (SELECT coalesce(sum(size),0) FROM vervfy_b2.objects)
+            """).scalar_one()
+            connection.execute(sa.text(
+                "UPDATE vervfy_storage.quota_policy SET total_limit_bytes=:cap WHERE id=1",
+            ), {"cap": int(used) + 1})
+            connection.exec_driver_sql("RESET ROLE")
+            connection.exec_driver_sql("SET LOCAL ROLE vervfy_storage_lifecycle_owner")
+            connection.exec_driver_sql(
+                "UPDATE vervfy_b2.policy SET enabled=true WHERE id=1"
+            )
+            connection.exec_driver_sql("RESET ROLE")
+
+        barrier = threading.Barrier(2)
+
+        def reserve_artwork(owner, track):
+            connection = runtime.connect()
+            try:
+                with connection.begin():
+                    connection.execute(sa.text(
+                        "SELECT set_config('app.current_user_id',:owner,true)",
+                    ), {"owner": owner})
+                    barrier.wait(timeout=10)
+                    object_id = connection.execute(sa.text("""
+                        SELECT vervfy_b2.reserve_track_artwork(
+                            :id,:track,1,:digest,'image/png')
+                    """), {
+                        "id": uuid.uuid4(), "track": track, "digest": "b" * 64,
+                    }).scalar_one()
+                return (True, owner, track, object_id)
+            except DBAPIError as exc:
+                return (False, owner, track, getattr(exc.orig, "sqlstate", None))
+            finally:
+                connection.close()
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            outcomes = list(pool.map(reserve_artwork, ("a", "b"), ("embedded", "track-b")))
+        self.assertEqual(sorted(outcome[0] for outcome in outcomes), [False, True])
+        rejected = next(outcome for outcome in outcomes if not outcome[0])
+        self.assertEqual(rejected[3], "54000")
+        accepted = next(outcome for outcome in outcomes if outcome[0])
+        owner, track, object_id = accepted[1:]
+
+        # The winning tenant alone sees the mapping after exact ready-state
+        # transition. The other tenant sees no artwork for that track.
+        with runtime.begin() as connection:
+            connection.execute(sa.text(
+                "SELECT set_config('app.current_user_id',:owner,true)",
+            ), {"owner": owner})
+            connection.execute(sa.text(
+                "SELECT vervfy_b2.mark_object_ready(:id,'art-v1')"
+            ), {"id": object_id})
+            own = connection.execute(sa.text(
+                "SELECT * FROM vervfy_b2.get_track_artwork(:track)"
+            ), {"track": track}).mappings().one()
+            self.assertEqual((own["id"], own["content_type"]), (object_id, "image/png"))
+        other = "b" if owner == "a" else "a"
+        with runtime.begin() as connection:
+            connection.execute(sa.text(
+                "SELECT set_config('app.current_user_id',:owner,true)",
+            ), {"owner": other})
+            self.assertIsNone(connection.execute(sa.text(
+                "SELECT * FROM vervfy_b2.get_track_artwork(:track)"
+            ), {"track": track}).mappings().one_or_none())
+
+            with self.assertRaises(DBAPIError) as denied, connection.begin_nested():
+                connection.execute(sa.text(
+                    "SELECT vervfy_b2.reset_track_artwork(:track)"
+                ), {"track": track})
+            self.assertEqual(denied.exception.orig.sqlstate, "42501")
+
+        # Restore the disposable shared cap and prove the existing audio
+        # reservation/mapping path still accepts audio after adding image types.
+        with self.migration_owner.begin() as connection:
+            connection.exec_driver_sql("SET LOCAL ROLE vervfy_storage_lifecycle_owner")
+            connection.exec_driver_sql(
+                "UPDATE vervfy_storage.quota_policy SET total_limit_bytes=10737418240 WHERE id=1"
+            )
+            connection.exec_driver_sql(
+                "UPDATE vervfy_b2.policy SET enabled=true WHERE id=1"
+            )
+            connection.exec_driver_sql("RESET ROLE")
+
+        # Replacement is append-only: a held revision leaves the old ready image
+        # visible, a ready revision becomes current, and reset adds a tombstone.
+        replacement_id = uuid.uuid4()
+        with runtime.begin() as connection:
+            connection.execute(sa.text(
+                "SELECT set_config('app.current_user_id',:owner,true)",
+            ), {"owner": owner})
+            connection.execute(sa.text("""
+                SELECT vervfy_b2.reserve_track_artwork(
+                    :id,:track,1,:digest,'image/png')
+            """), {"id": replacement_id, "track": track, "digest": "d" * 64})
+            current = connection.execute(sa.text(
+                "SELECT * FROM vervfy_b2.get_track_artwork(:track)"
+            ), {"track": track}).mappings().one()
+            self.assertEqual(current["id"], object_id)
+            connection.execute(sa.text(
+                "SELECT vervfy_b2.mark_object_ready(:id,'art-v2')"
+            ), {"id": replacement_id})
+            current = connection.execute(sa.text(
+                "SELECT * FROM vervfy_b2.get_track_artwork(:track)"
+            ), {"track": track}).mappings().one()
+            self.assertEqual(current["id"], replacement_id)
+            connection.execute(sa.text(
+                "SELECT vervfy_b2.reset_track_artwork(:track)"
+            ), {"track": track})
+            self.assertIsNone(connection.execute(sa.text(
+                "SELECT * FROM vervfy_b2.get_track_artwork(:track)"
+            ), {"track": track}).mappings().one_or_none())
+        with self.migration_owner.begin() as connection:
+            # FORCE RLS also applies to the table owner. Inspect history through
+            # the narrowly granted lifecycle role so the count reflects the
+            # tenant-scoped rows instead of an RLS-filtered zero.
+            connection.exec_driver_sql(
+                "SET LOCAL ROLE vervfy_storage_lifecycle_owner"
+            )
+            connection.execute(sa.text(
+                "SELECT set_config('app.current_user_id',:owner,true)"
+            ), {"owner": owner})
+            retained = connection.execute(sa.text("""
+                SELECT count(*) FROM vervfy_b2.objects
+                WHERE id IN (:first,:second)
+            """), {"first": object_id, "second": replacement_id}).scalar_one()
+            history = connection.execute(sa.text("""
+                SELECT count(revision) FROM vervfy_b2.artwork_objects
+                WHERE owner=:owner AND track_id=:track
+            """), {"owner": owner, "track": track}).scalar_one()
+            self.assertEqual(retained, 2)
+            self.assertEqual(history, 3)
+
+        with runtime.begin() as connection:
+            connection.exec_driver_sql(
+                "SELECT set_config('app.current_user_id','a',true)"
+            )
+            audio_id = connection.execute(sa.text("""
+                SELECT vervfy_b2.reserve_track_object(
+                    :id,'embedded',3,:digest,'audio/mpeg')
+            """), {"id": uuid.uuid4(), "digest": "c" * 64}).scalar_one()
+            connection.execute(sa.text(
+                "SELECT vervfy_b2.mark_object_ready(:id,'audio-v1')"
+            ), {"id": audio_id})
+            audio = connection.execute(sa.text(
+                "SELECT * FROM vervfy_b2.get_track_object('embedded')"
+            )).mappings().one()
+            self.assertEqual((audio["id"], audio["content_type"]), (audio_id, "audio/mpeg"))
+        with self.migration_owner.begin() as connection:
+            connection.exec_driver_sql("SET LOCAL ROLE vervfy_storage_lifecycle_owner")
+            connection.exec_driver_sql(
+                "UPDATE vervfy_b2.policy SET enabled=false WHERE id=1"
+            )
+            connection.exec_driver_sql("RESET ROLE")
+        runtime.dispose()
 
     def _internal_acl_differences(self):
         """Return only table/role/privilege details for an ACL failure."""

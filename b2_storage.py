@@ -37,7 +37,35 @@ AUDIO_TYPES = {
     "audio/x-wav",
     "audio/aac",
 }
+ARTWORK_TYPE = "image/webp"
+MAX_ARTWORK_OBJECT = 8 * 1024 * 1024
 CACHE_CONTROL = "private, no-store, max-age=0, must-revalidate"
+
+
+def encode_artwork(data):
+    """Validate, orient, resize, and encode an artwork image as bounded WebP."""
+    if not isinstance(data, bytes) or not 0 < len(data) <= 12 * 1024 * 1024:
+        raise B2Error("Artwork upload is too large")
+    try:
+        from PIL import Image, ImageOps, UnidentifiedImageError
+
+        with Image.open(io.BytesIO(data)) as image:
+            if image.format not in ("JPEG", "PNG", "WEBP", "AVIF"):
+                raise B2Error("Unsupported artwork format")
+            if image.width < 1 or image.height < 1 or image.width * image.height > 20_000_000:
+                raise B2Error("Artwork dimensions are too large")
+            image = ImageOps.exif_transpose(image).convert("RGB")
+            image.thumbnail((2048, 2048), Image.Resampling.LANCZOS)
+            output = io.BytesIO()
+            image.save(output, format="WEBP", quality=82, method=6)
+    except B2Error:
+        raise
+    except (UnidentifiedImageError, OSError, ValueError) as exc:
+        raise B2Error("Invalid artwork image") from exc
+    encoded = output.getvalue()
+    if not encoded or len(encoded) > MAX_ARTWORK_OBJECT:
+        raise B2Error("Compressed artwork is too large")
+    return encoded
 
 
 class B2Error(RuntimeError):
@@ -237,6 +265,72 @@ class PostgresLedger:
             raise B2Error("Track audio unavailable")
         return Object(**row)
 
+    def reserve_track_artwork(self, owner, track_id, data):
+        if not isinstance(owner, str) or not re.fullmatch(
+            r"[A-Za-z0-9_-]{1,32}", owner
+        ):
+            raise B2Error("Account context required")
+        if not isinstance(track_id, str) or not 0 < len(track_id) <= 64:
+            raise B2Error("Track context required")
+        if not isinstance(data, bytes) or not 0 < len(data) <= MAX_ARTWORK_OBJECT:
+            raise B2Error("B2 artwork size is invalid")
+        obj = Object(
+            uuid.uuid4(),
+            owner,
+            len(data),
+            hashlib.sha256(data).hexdigest(),
+            "held",
+            None,
+            ARTWORK_TYPE,
+        )
+        try:
+            with self.engine.begin() as c:
+                self._set_actor(c, owner)
+                c.execute(
+                    sa.text(
+                        "SELECT vervfy_b2.reserve_track_artwork(:id,:track,:size,:digest,:type)"
+                    ),
+                    {
+                        "id": obj.id,
+                        "track": track_id,
+                        "size": obj.size,
+                        "digest": obj.digest,
+                        "type": ARTWORK_TYPE,
+                    },
+                )
+        except DBAPIError as exc:
+            self._translate_policy_error(exc)
+        return obj
+
+    def track_artwork(self, owner, track_id):
+        try:
+            with self.engine.begin() as c:
+                self._set_actor(c, owner)
+                row = (
+                    c.execute(
+                        sa.text("SELECT * FROM vervfy_b2.get_track_artwork(:track)"),
+                        {"track": track_id},
+                    )
+                    .mappings()
+                    .one_or_none()
+                )
+        except DBAPIError as exc:
+            self._translate_policy_error(exc)
+        if row is None:
+            raise B2Error("Track artwork unavailable")
+        return Object(**row)
+
+    def reset_track_artwork(self, owner, track_id):
+        try:
+            with self.engine.begin() as c:
+                self._set_actor(c, owner)
+                c.execute(
+                    sa.text("SELECT vervfy_b2.reset_track_artwork(:track)"),
+                    {"track": track_id},
+                )
+        except DBAPIError as exc:
+            self._translate_policy_error(exc)
+
     def charge(self, owner, count):
         if type(count) is not int or not 0 < count <= MAX_OBJECT:
             raise B2Error("Invalid bandwidth reservation")
@@ -421,8 +515,10 @@ class B2StorageAdapter:
             body.close()
 
     def link_ready_track(self, session, track_id, object_id):
-        session.execute(sa.text("SELECT vervfy_b2.link_ready_track(:track,:obj)"),
-                        {"track": track_id, "obj": object_id})
+        session.execute(
+            sa.text("SELECT vervfy_b2.link_ready_track(:track,:obj)"),
+            {"track": track_id, "obj": object_id},
+        )
 
     def upload(self, owner, data, content_type="audio/mpeg"):
         return self._upload(owner, data, content_type, track_id=None)
@@ -430,16 +526,32 @@ class B2StorageAdapter:
     def upload_for_track(self, owner, track_id, data, content_type="audio/mpeg"):
         return self._upload(owner, data, content_type, track_id=track_id)
 
+    def upload_artwork_for_track(self, owner, track_id, data):
+        data = encode_artwork(data)
+        obj = self.ledger.reserve_track_artwork(owner, track_id, data)
+        return self._upload_reserved(obj, data)
+
+    def reset_track_artwork(self, owner, track_id):
+        self.ledger.reset_track_artwork(owner, track_id)
+
+    def track_audio_bytes(self, owner, track_id):
+        """Read owned B2 audio for embedded-cover recovery; charge full egress."""
+        obj = self.ledger.track_object(owner, track_id)
+        return self._read(obj)
+
     def _upload(self, owner, data, content_type, track_id):
         if track_id is None:
             obj = self.ledger.reserve(owner, data, content_type)
         else:
             obj = self.ledger.reserve_track(owner, track_id, data, content_type)
+        return self._upload_reserved(obj, data)
+
+    def _upload_reserved(self, obj, data):
         # No retries: a timeout may have stored a version. A new attempt gets a
         # new key and a new retained charge. Never overwrite a previous key.
         try:
             self._private()
-            self._inventory(owner)
+            self._inventory(obj.owner)
             response = self.client.put_object(
                 Bucket=BUCKET,
                 Key=obj.key,
@@ -481,6 +593,22 @@ class B2StorageAdapter:
     def playback_url_for_track(self, owner, track_id, purpose="playback", ttl=60):
         obj = self.ledger.track_object(owner, track_id)
         return self.signer.issue(owner, obj, purpose, ttl)
+
+    def artwork_content_for_track(self, owner, track_id):
+        obj = self.ledger.track_artwork(owner, track_id)
+        try:
+            self._private()
+            data = self._read(obj)
+        except B2QuotaError:
+            raise
+        except Exception:  # noqa: BLE001 - avoid exposing SDK credentials or URLs.
+            raise B2Error("B2 artwork unavailable") from None
+        return data, {
+            "Content-Type": ARTWORK_TYPE,
+            "Content-Length": str(len(data)),
+            "Cache-Control": CACHE_CONTROL,
+            "X-Content-Type-Options": "nosniff",
+        }
 
     def content(self, owner, object_id, expires, purpose, signature, range_header=None):
         obj = self.ledger.owned(owner, object_id)

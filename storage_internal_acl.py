@@ -19,6 +19,7 @@ ACL_CHECK_REVISIONS = SUPPORTED_REVISIONS | {
     "0036_b2_disabled",
     "0037_b2_track_runtime_api",
     "0038_b2_direct_upload",
+    "0039_b2_artwork_mappings",
 }
 TARGETS = {
     "alembic_version": (),

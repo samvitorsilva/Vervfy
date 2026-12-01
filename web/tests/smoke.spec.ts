@@ -307,6 +307,83 @@ async function logInToMockLibrary(page: Page): Promise<void> {
   await expect(page).toHaveURL(/\/$/);
 }
 
+test("private artwork loads lazily and reuses the account-scoped cache", async ({ page }) => {
+  test.skip(externalApp || externalBackend, "This cache test uses the local mock backend.");
+  const covers = Array.from({ length: 20 }, (_, index) => {
+    const hasCover = index >= 18;
+    const id = `art-cache-track-${index}`;
+    return {
+      id,
+      title: index === 19
+        ? "Cached artwork track"
+        : index === 18
+          ? "Cached artwork sibling"
+          : `Artwork list track ${index}`,
+      artist: "Cache Test Artist",
+      album: "Cache Test Album",
+      duration: 30,
+      has_cover: hasCover,
+      cover_source: hasCover ? "user" : "placeholder",
+      cover_url: hasCover ? "/api/tracks/art-cache-shared/cover" : "",
+      stream_url: `/api/tracks/${id}/stream`,
+      custom_lyrics: null,
+    };
+  });
+  let artworkRequests = 0;
+  const imageBytes = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAFElEQVR4nGMUCahgwAaYsIoOWgkAsMwA7Nwb4ScAAAAASUVORK5CYII=",
+    "base64",
+  );
+  await page.route("**/api/tracks", (route) => route.fulfill({ json: { tracks: covers } }));
+  await page.route("**/api/tracks/art-cache-shared/cover**", async (route) => {
+    artworkRequests += 1;
+    await route.fulfill({ contentType: "image/png", body: imageBytes });
+  });
+  await logInToMockLibrary(page);
+  const track = page.locator(".card").filter({ hasText: "Cached artwork track" });
+  const sibling = page.locator(".card").filter({ hasText: "Cached artwork sibling" });
+  await expect(track).toBeVisible();
+  await expect(sibling).toBeVisible();
+  await expect.poll(() => artworkRequests).toBe(0);
+  await track.scrollIntoViewIfNeeded();
+  await expect.poll(() => artworkRequests).toBe(1);
+  await expect(track.locator("img.media-image")).toHaveAttribute("src", /^blob:/);
+  await expect(sibling.locator("img.media-image")).toHaveAttribute("src", /^blob:/);
+
+  await page.reload();
+  const reloadedTrack = page.locator(".card").filter({ hasText: "Cached artwork track" });
+  const reloadedSibling = page.locator(".card").filter({ hasText: "Cached artwork sibling" });
+  await expect(reloadedTrack).toBeVisible();
+  await expect(reloadedSibling).toBeVisible();
+  await reloadedTrack.scrollIntoViewIfNeeded();
+  await expect(reloadedTrack.locator("img.media-image")).toHaveAttribute("src", /^blob:/);
+  await expect(reloadedSibling.locator("img.media-image")).toHaveAttribute("src", /^blob:/);
+  expect(artworkRequests).toBe(1);
+
+  await page.getByRole("button", { name: "Log out" }).click();
+  await expect(page).toHaveURL(/\/login\/?$/);
+  await expect
+    .poll(() =>
+      page.evaluate(async () => (await fetch("/api/me", { cache: "no-store" })).status),
+    )
+    .toBe(401);
+  await expect.poll(() => page.evaluate(async () => {
+    const database = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open("vervfy-private-artwork", 1);
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    const count = await new Promise<number>((resolve, reject) => {
+      const transaction = database.transaction("artwork", "readonly");
+      const request = transaction.objectStore("artwork").count();
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+      transaction.oncomplete = () => database.close();
+    });
+    return count;
+  })).toBe(0);
+});
+
 test("permanent API client errors are not retried", async ({ page }) => {
   test.skip(
     externalApp || externalBackend,

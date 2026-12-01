@@ -250,6 +250,18 @@ const server = createServer(async (request, response) => {
     return;
   }
 
+  if (url.pathname === "/logout" && request.method === "POST") {
+    if (isAuthenticated(request) && request.headers["x-csrf-token"] !== csrfToken) {
+      json(response, 403, { detail: "Invalid CSRF token" });
+      return;
+    }
+    send(response, 303, "", {
+      Location: "/login",
+      "Set-Cookie": "vervfy_playwright_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0",
+    });
+    return;
+  }
+
   if (
     [
       "/api/auth/forgot-password",

@@ -23,6 +23,8 @@ services:
         value: "1"
       - key: VERVFY_B2_ENABLED
         value: "0"
+      - key: VERVFY_B2_ARTWORK_ENABLED
+        value: "0"
       - key: VERVFY_COOKIE_SAME_SITE
         value: lax
       - key: VERVFY_TRUSTED_PROXY_HOPS

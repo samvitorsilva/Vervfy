@@ -16,6 +16,7 @@ import {
 import type { Account } from "@/lib/api/types";
 import LogoutButton from "@/components/auth/logout-button";
 import { endLocalSession } from "@/lib/session-events";
+import { clearPrivateArtworkCache } from "@/lib/private-artwork-cache";
 import { PasswordInput } from "@/components/auth/password-input";
 import AppLoadingSkeleton from "@/components/app-loading-skeleton";
 import HoldButton from "@/components/kokonutui/hold-button";
@@ -740,6 +741,7 @@ export default function AccountSettings({
         confirmation: String(formData.get("confirmation") ?? ""),
       });
       clearCachedLyrics();
+      await clearPrivateArtworkCache();
       try {
         await clearOfflineTracks(accountId);
       } catch (reason) {
