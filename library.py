@@ -468,6 +468,11 @@ class Library:
 
         # Commit the claim before any provider allocation. Claims never expire:
         # a crashed or ambiguous attempt must be reconciled, never reallocated.
+        if b2_adapter is not None:
+            # Failures in bucket ACL or inventory checks are known to happen
+            # before any B2 allocation. Check before the durable claim so the
+            # route can safely fall back to Supabase without stranding it.
+            b2_adapter.prepare_upload(self.user_id)
         with tenant_session(self.user_id) as s:
             storage_lifecycle.bound_transaction(s)
             if s.bind.dialect.name == "postgresql":
@@ -488,7 +493,12 @@ class Library:
             from b2_storage import MAX_OBJECT
             if size_bytes > MAX_OBJECT:
                 raise UploadQuotaExceeded()
-            object_id = b2_adapter.upload(self.user_id, Path(path).read_bytes(), audio_store.guess_content_type(safe))
+            object_id = b2_adapter.upload(
+                self.user_id,
+                Path(path).read_bytes(),
+                audio_store.guess_content_type(safe),
+                _prepared=True,
+            )
             has_cover = False
         elif audio_store.enabled():
             extension=os.path.splitext(safe)[1].lower().lstrip('.')

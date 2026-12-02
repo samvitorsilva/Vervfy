@@ -88,6 +88,10 @@ class B2QuotaError(B2Error):
     """A committed shared storage or bandwidth limit rejected the operation."""
 
 
+class B2ReconciliationRequired(B2Error):
+    """A retained track allocation exists but is not visible through its API."""
+
+
 class B2RangeError(B2Error):
     def __init__(self, size):
         super().__init__("Invalid or unsatisfiable byte range")
@@ -126,12 +130,11 @@ class PostgresLedger:
         state = getattr(exc.orig, "sqlstate", None)
         if state == "54000":
             raise B2QuotaError("B2 storage or bandwidth quota reached") from None
-        if state in {
-            "22023",  # invalid reservation / range / version
-            "23505",  # retained track mapping already exists
-            "42501",  # account or disabled-provider rejection
-            "55000",  # invariant or isolation-level rejection
-        }:
+        if state == "23505":
+            raise B2ReconciliationRequired(
+                "Retained track allocation requires reconciliation"
+            ) from None
+        if state in {"22023", "42501", "55000"}:
             raise B2Error("B2 operation rejected by storage policy") from None
         raise exc
 
@@ -581,14 +584,21 @@ class B2StorageAdapter:
             {"track": track_id, "obj": object_id},
         )
 
-    def upload(self, owner, data, content_type="audio/mpeg"):
-        return self._upload(owner, data, content_type, track_id=None)
+    def upload(self, owner, data, content_type="audio/mpeg", *, _prepared=False):
+        return self._upload(
+            owner, data, content_type, track_id=None, prepared=_prepared
+        )
 
-    def upload_for_track(self, owner, track_id, data, content_type="audio/mpeg"):
-        return self._upload(owner, data, content_type, track_id=track_id)
+    def upload_for_track(
+        self, owner, track_id, data, content_type="audio/mpeg", *, _prepared=False
+    ):
+        return self._upload(
+            owner, data, content_type, track_id=track_id, prepared=_prepared
+        )
 
     def upload_artwork_for_track(self, owner, track_id, data, *, expected_version, source):
         data = encode_artwork(data)
+        self.prepare_upload(owner)
         obj = self.ledger.reserve_track_artwork(owner, track_id, data)
         version = self._upload_verified(obj, data)
         if not self.ledger.publish_artwork(obj, version, track_id, expected_version, source):
@@ -606,7 +616,11 @@ class B2StorageAdapter:
         obj = self.ledger.track_object(owner, track_id)
         return self._read(obj)
 
-    def _upload(self, owner, data, content_type, track_id):
+    def _upload(self, owner, data, content_type, track_id, *, prepared=False):
+        # Provider ACL and complete inventory checks happen before quota is
+        # committed. These failures are certain to precede object-store writes.
+        if not prepared:
+            self.prepare_upload(owner)
         try:
             if track_id is None:
                 obj = self.ledger.reserve(owner, data, content_type)
@@ -617,6 +631,8 @@ class B2StorageAdapter:
         except B2Error:
             # Reservation failures are known to precede object-store I/O.
             # Once an allocation exists, every failure is potentially ambiguous.
+            if prepared:
+                raise
             raise B2UploadNotStarted("B2 upload was not started") from None
         version = self._upload_verified(obj, data)
         try:
@@ -627,12 +643,20 @@ class B2StorageAdapter:
             raise B2Error("B2 upload unconfirmed; allocation retained") from None
         return obj.id
 
+    def prepare_upload(self, owner):
+        """Check the private bucket and accounted inventory before reserving."""
+        try:
+            self._private()
+            self._inventory(owner)
+        except B2Error:
+            raise B2UploadNotStarted("B2 upload was not started") from None
+        except Exception:  # noqa: BLE001 - provider errors may contain secrets.
+            raise B2UploadNotStarted("B2 upload was not started") from None
+
     def _upload_verified(self, obj, data):
         # No retries: a timeout may have stored a version. A new attempt gets a
         # new key and a new retained charge. Never overwrite a previous key.
         try:
-            self._private()
-            self._inventory(obj.owner)
             response = self.client.put_object(
                 Bucket=BUCKET,
                 Key=obj.key,

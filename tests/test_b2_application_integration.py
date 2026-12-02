@@ -33,6 +33,9 @@ class SyntheticAdapter:
         self.signer = PlaybackSigner(b"synthetic-signing-secret-32-bytes!")
         self.tracks = {}
 
+    def prepare_upload(self, owner):
+        return None
+
     def upload_for_track(self, owner, track_id, data, content_type):
         if hashlib.sha256(data).hexdigest() != track_id:
             raise B2Error("Track content mismatch")
@@ -715,7 +718,7 @@ def test_normal_upload_and_seek_during_402(tmp_path, monkeypatch):
     monkeypatch.setattr(Library, "_read_metadata_path", lambda *args: ("Song","Artist","Album",1,make_placeholder_cover("Song"),False))
     adapter = SyntheticAdapter()
     digest = hashlib.sha256(DATA).hexdigest()
-    adapter.upload = lambda owner, data, mime: adapter.upload_for_track(owner, digest, data, mime)
+    adapter.upload = lambda owner, data, mime, **kwargs: adapter.upload_for_track(owner, digest, data, mime)
     adapter.link_ready_track = Mock()
     app = FastAPI()
     app.state.b2_storage_adapter = adapter
