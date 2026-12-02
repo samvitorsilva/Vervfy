@@ -2564,7 +2564,7 @@ export default function LibraryApp() {
         return;
       }
 
-      const downloadLease = track.leaseUrl ? new AudioLease(track.leaseUrl) : null;
+      const downloadLease = track.leaseUrl ? new AudioLease(track.leaseUrl, "offline") : null;
       let source: string;
       let sourceProvider: "b2" | "supabase" = "supabase";
       try {

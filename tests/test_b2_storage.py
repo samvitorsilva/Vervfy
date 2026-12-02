@@ -89,9 +89,11 @@ class MemoryLedger:
     def track_object(self, owner, track_id):
         object_id = self.track_objects.get((owner, track_id))
         if object_id is None:
-            raise B2Error("Track audio unavailable")
+            raise B2TrackUnmapped("Track audio unavailable")
         return self.owned(owner, object_id)
 
+
+from b2_storage import B2TrackUnmapped
 
 class B2MockTests(unittest.TestCase):
     def setUp(self):

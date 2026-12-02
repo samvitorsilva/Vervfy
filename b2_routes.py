@@ -1,3 +1,4 @@
+from b2_storage import B2TrackUnmapped
 """Fail-closed B2 HTTP integration; no adapter is created or injected by default.
 
 Callers must supply the existing current-session user resolver. The application
@@ -72,13 +73,19 @@ def _get_adapter(request, injected):
     return adapter
 
 
-def issue_track_lease(adapter, track_id, request, user):
+def issue_track_lease(adapter, track_id, request, user, purpose="playback"):
     """Return the player-compatible B2 lease after the app's session check."""
     try:
         issued = int(time.time())
-        url = adapter.playback_url_for_track(user["id"], track_id)
-    except (B2Error, SQLAlchemyError):
+        if purpose not in ("playback", "offline"):
+            raise HTTPException(404, "Invalid lease purpose")
+        url = adapter.playback_url_for_track(user["id"], track_id, purpose=purpose)
+    except B2TrackUnmapped:
         return None
+    except (B2Error, SQLAlchemyError):
+        raise HTTPException(503, "Audio storage unavailable") from None
+    if purpose == "offline" and not offline_enabled():
+        raise HTTPException(404, "B2 offline access is disabled")
     sid = request.session.get("sid")
     if not sid:
         raise HTTPException(401, "Session required")
@@ -96,6 +103,11 @@ def issue_track_lease(adapter, track_id, request, user):
         media_type="application/json",
         headers={"Cache-Control": "private, no-store"},
     )
+
+
+def offline_enabled():
+    import os
+    return os.environ.get("VERVFY_B2_OFFLINE_ENABLED") == "1"
 
 
 def _session_proof(adapter, sid, signature):
@@ -229,7 +241,7 @@ def build_router(
         user=Depends(require_user),
     ):
         authorized(user)
-        if purpose != "playback":
+        if purpose != "playback" and not (purpose == "offline" and offline_enabled()):
             raise HTTPException(404, "B2 offline access is disabled")
         current_adapter = _get_adapter(request, adapter)
         try:
@@ -267,7 +279,7 @@ def build_router(
         user=Depends(require_user),
     ):
         authorized(user)
-        if purpose != "playback":
+        if purpose != "playback" and not (purpose == "offline" and offline_enabled()):
             raise HTTPException(404, "B2 offline access is disabled")
         current_adapter = _get_adapter(request, adapter)
         sid = request.session.get("sid")

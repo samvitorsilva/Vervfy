@@ -18,7 +18,10 @@ export class AudioLease {
 
   get provider(): "b2" | "supabase" { return this.b2Lease ? "b2" : "supabase"; }
 
-  constructor(private readonly endpoint: string) {
+  constructor(
+    private readonly endpoint: string,
+    private readonly purpose: "playback" | "offline" = "playback",
+  ) {
     const url = new URL(endpoint, window.location.href);
     const b2 = /^\/api\/b2\/objects\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/lease$/.exec(url.pathname);
     this.b2Path = b2 ? `/api/b2/objects/${b2[1]}/content` : null;
@@ -38,7 +41,10 @@ export class AudioLease {
     this.abort.signal.addEventListener("abort", onAbort, { once: true });
     const timeout = window.setTimeout(() => requestAbort.abort(), 10_000);
     this.pending = (async () => {
-      const response = await apiFetch(this.endpoint, {
+      const endpoint = this.purpose === "offline"
+        ? `${this.endpoint}?purpose=offline`
+        : this.endpoint;
+      const response = await apiFetch(endpoint, {
         cache: "no-store", signal: requestAbort.signal,
       });
       if (!this.b2Path && response.status === 409) {
@@ -70,6 +76,9 @@ export class AudioLease {
         throw new Error("Invalid playback lease");
       }
       this.b2Lease = isB2 || Boolean(this.b2Path);
+      if (this.b2Lease && url.searchParams.get("purpose") !== this.purpose) {
+        throw new Error("Invalid B2 lease purpose");
+      }
       const deadline = started + Math.min(validity, this.b2Lease ? 60_000 : 900_000);
       if (this.disposed || deadline - performance.now() <= (this.b2Lease ? 15_000 : 120_000)) throw new Error("Playback lease unavailable");
       this.lease = { url: url.href, deadline };

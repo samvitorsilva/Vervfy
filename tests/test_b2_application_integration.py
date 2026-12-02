@@ -15,6 +15,7 @@ from b2_routes import artwork_account_enabled, build_router, build_track_router
 from b2_storage import (
     B2Error,
     B2QuotaError,
+    B2TrackUnmapped,
     B2StorageAdapter,
     Object,
     PlaybackSigner,
@@ -43,7 +44,7 @@ class SyntheticAdapter:
     def playback_url_for_track(self, owner, track_id, purpose="playback", ttl=60):
         obj = self.tracks.get((owner, track_id))
         if obj is None:
-            raise B2Error("Track audio unavailable")
+            raise B2TrackUnmapped("Track audio unavailable")
         return self.signer.issue(owner, obj, purpose, ttl)
 
     def content(self, owner, object_id, expires, purpose, signature, range_header=None):
@@ -375,6 +376,55 @@ class B2ApplicationIntegrationTests(unittest.TestCase):
         self.assertFalse(account_enabled("a", enabled="0", accounts="a"))
         self.assertFalse(account_enabled("a", enabled="1", accounts="ab"))
         self.assertTrue(account_enabled("a", enabled="1", accounts="b, a"))
+
+
+    def test_offline_flag_and_supabase_fallback(self):
+        track = hashlib.sha256(DATA).hexdigest()
+        self.adapter.upload_for_track("a", track, DATA, "audio/mpeg")
+        app = FastAPI()
+        app.state.b2_storage_adapter = self.adapter
+        request = self.request(app, {"sid": "offline-session"})
+        library = SimpleNamespace(
+            audio_info=lambda _: SimpleNamespace(storage_path="supabase/path")
+        )
+
+        with patch.object(server, "get_library", return_value=library), patch.object(
+            server.audio_security, "enabled", return_value=True
+        ), patch.object(
+            server.audio_store, "create_audio_lease", return_value={"url": "/supabase"}
+        ) as fallback, patch.dict("os.environ", {
+            "VERVFY_B2_ENABLED": "1",
+            "VERVFY_B2_ACCOUNT_ALLOWLIST": "a",
+            "VERVFY_B2_OFFLINE_ENABLED": "0",
+        }):
+            with self.assertRaises(HTTPException) as denied:
+                server.track_playback_lease(track, request, {"id": "a"}, purpose="offline")
+            self.assertEqual(denied.exception.status_code, 404)
+            fallback.assert_not_called()
+
+            response = server.track_playback_lease(track, request, {"id": "a"})
+            self.assertEqual(response.status_code, 200)
+
+            response = server.track_playback_lease(
+                "unmapped", request, {"id": "a"}, purpose="offline"
+            )
+            self.assertIn(b"/supabase", response.body)
+
+            with patch.dict("os.environ", {"VERVFY_B2_OFFLINE_ENABLED": "1"}):
+                response = server.track_playback_lease(
+                    track, request, {"id": "a"}, purpose="offline"
+                )
+                self.assertEqual(response.status_code, 200)
+                self.assertIn(b"purpose=offline", response.body)
+
+            fallback.reset_mock()
+            with patch.object(
+                self.adapter, "playback_url_for_track", side_effect=B2Error("Unavailable")
+            ):
+                with self.assertRaises(HTTPException) as failed:
+                    server.track_playback_lease(track, request, {"id": "a"})
+                self.assertEqual(failed.exception.status_code, 503)
+            fallback.assert_not_called()
 
     def test_disallowed_account_keeps_supabase_fallback(self):
         track_id = "synthetic-track"

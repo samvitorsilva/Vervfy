@@ -2,7 +2,7 @@ import { createServer } from "node:http";
 
 const port = 8100;
 const mediaOrigin = process.env.VERVFY_MOCK_SECURE_MEDIA === "1" ? "https://audio-test.supabase.co" : "http://127.0.0.1:8100";
-const testCookie = "vervfy_playwright_session=authenticated";
+const testCookie = "auralis_session=authenticated";
 const csrfToken = "playwright-csrf-token";
 const sampleRate = 22_050;
 const sampleCount = sampleRate * 30;
@@ -257,7 +257,7 @@ const server = createServer(async (request, response) => {
     }
     send(response, 303, "", {
       Location: "/login",
-      "Set-Cookie": "vervfy_playwright_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0",
+      "Set-Cookie": "auralis_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0",
     });
     return;
   }

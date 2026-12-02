@@ -5146,7 +5146,7 @@ def update_track_metadata(
 
 @app.get("/api/tracks/{track_id}/playback-lease")
 def track_playback_lease(
-    track_id: str, request: Request, user=Depends(require_api_user)
+    track_id: str, request: Request, user=Depends(require_api_user), purpose: str = "playback"
 ) -> Response:
     if not (audio_security.enabled(user["id"]) or b2_account_enabled(user["id"])):
         raise HTTPException(status_code=404, detail="Not found")
@@ -5158,7 +5158,9 @@ def track_playback_lease(
     # capability. Existing Supabase tracks and lease behavior remain the default.
     b2_adapter = getattr(request.app.state, "b2_storage_adapter", None)
     if b2_adapter is not None and b2_account_enabled(user["id"]):
-        b2_lease = issue_b2_track_lease(b2_adapter, track_id, request, user)
+        if purpose not in ("playback", "offline"):
+            raise HTTPException(404, "Invalid lease purpose")
+        b2_lease = issue_b2_track_lease(b2_adapter, track_id, request, user, purpose=purpose)
         if b2_lease is not None:
             return b2_lease
     if not audio_security.enabled(user["id"]):
