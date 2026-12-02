@@ -36,6 +36,7 @@ AUTH_SESSIONS_PRESENT_REVISIONS = (
     "0037_b2_track_runtime_api",
     "0038_b2_direct_upload",
     "0039_b2_artwork_mappings",
+    "0040_atomic_artwork_tombstones",
 )
 AUTHORIZATION = f"{START_REVISION}..{TARGET_REVISION}"
 AUTHORIZATION_TTL = timedelta(minutes=15)
@@ -218,6 +219,9 @@ def validate_migration_chain() -> None:
     heads = script.get_heads()
     # Recognize only the reviewed additive source revisions. This runner still
     # upgrades explicitly to 0034; database pre/postflight rejects 0035 and later.
+    if heads == ["0040_atomic_artwork_tombstones"] and chain and chain[0].down_revision == "0039_b2_artwork_mappings":
+        chain = chain[1:]
+        heads = ["0039_b2_artwork_mappings"]
     if heads == ["0039_b2_artwork_mappings"] and chain and chain[0].down_revision == "0038_b2_direct_upload":
         chain = chain[1:]
         heads = ["0038_b2_direct_upload"]
@@ -765,6 +769,7 @@ def _check_storage_acl_inventory(
         ["0037_b2_track_runtime_api"],
         ["0038_b2_direct_upload"],
         ["0039_b2_artwork_mappings"],
+        ["0040_atomic_artwork_tombstones"],
     )
     quota_aware = provider_aware or installed_revision == [
         "0034_storage_byte_reservations"
@@ -805,11 +810,13 @@ def _check_storage_acl_inventory(
         ["0037_b2_track_runtime_api"],
         ["0038_b2_direct_upload"],
         ["0039_b2_artwork_mappings"],
+        ["0040_atomic_artwork_tombstones"],
     )
     b2_runtime_api = installed_revision in (
         ["0037_b2_track_runtime_api"],
         ["0038_b2_direct_upload"],
         ["0039_b2_artwork_mappings"],
+        ["0040_atomic_artwork_tombstones"],
     )
     if combined_quota:
         allowed.add((owner, "SCHEMA", "vervfy_b2", "USAGE", False))
@@ -828,7 +835,7 @@ def _check_storage_acl_inventory(
         }.items():
             for privilege in privileges:
                 allowed.add((owner, "TABLE", table, privilege, False))
-        if installed_revision == ["0039_b2_artwork_mappings"]:
+        if installed_revision in (["0039_b2_artwork_mappings"], ["0040_atomic_artwork_tombstones"]):
             allowed.add((owner, "COLUMN", "vervfy_b2.artwork_objects.revision", "SELECT", False))
             # The SECURITY DEFINER procedures read and insert only these
             # identity columns; linked_at and table-wide DML stay private.
@@ -1098,23 +1105,29 @@ def _check_storage_acl_inventory(
                 "reserve_track_object(p_id uuid, p_track text, p_size bigint, p_digest text, p_content_type text)",
                 "get_track_object(p_track text)",
                 *(('reserve_track_artwork(p_id uuid, p_track text, p_size bigint, p_digest text, p_content_type text)',
-                   'get_track_artwork(p_track text)', 'reset_track_artwork(p_track text)', 'guard_artwork_link()')
-                  if installed_revision == ["0039_b2_artwork_mappings"] else ()),
+                   'get_track_artwork(p_track text)', 'reset_track_artwork(p_track text)',
+                   'guard_artwork_link()')
+                  if installed_revision in (["0039_b2_artwork_mappings"], ["0040_atomic_artwork_tombstones"]) else ()),
             )
         )
-    if installed_revision in (["0038_b2_direct_upload"], ["0039_b2_artwork_mappings"]):
+    if installed_revision in (["0038_b2_direct_upload"], ["0039_b2_artwork_mappings"], ["0040_atomic_artwork_tombstones"]):
         expected_function_access.add(
             (owner, "vervfy_b2.link_ready_track(track text, obj uuid)")
         )
         expected_function_access.add(
             ("app_runtime", "vervfy_b2.link_ready_track(track text, obj uuid)")
         )
-    if installed_revision == ["0039_b2_artwork_mappings"]:
-        for signature in (
+    if installed_revision in (["0039_b2_artwork_mappings"], ["0040_atomic_artwork_tombstones"]):
+        artwork_signatures = [
             "reserve_track_artwork(p_id uuid, p_track text, p_size bigint, p_digest text, p_content_type text)",
             "get_track_artwork(p_track text)",
             "reset_track_artwork(p_track text)",
-        ):
+        ]
+        if installed_revision == ["0040_atomic_artwork_tombstones"]:
+            artwork_signatures.append(
+                "reset_track_artwork_if_version(p_track text, p_version uuid)"
+            )
+        for signature in artwork_signatures:
             expected_function_access.add((owner, "vervfy_b2." + signature))
             expected_function_access.add(("app_runtime", "vervfy_b2." + signature))
     actual_function_access = {
@@ -1157,13 +1170,15 @@ def _check_storage_acl_inventory(
                 "get_track_object(p_track text)",
             )
         }
-        if installed_revision in (["0038_b2_direct_upload"], ["0039_b2_artwork_mappings"]):
-            if installed_revision == ["0039_b2_artwork_mappings"]:
+        if installed_revision in (["0038_b2_direct_upload"], ["0039_b2_artwork_mappings"], ["0040_atomic_artwork_tombstones"]):
+            if installed_revision in (["0039_b2_artwork_mappings"], ["0040_atomic_artwork_tombstones"]):
                 expected_runtime_functions.add(
                     "vervfy_b2.reserve_track_artwork(p_id uuid, p_track text, p_size bigint, p_digest text, p_content_type text)"
                 )
                 expected_runtime_functions.add("vervfy_b2.get_track_artwork(p_track text)")
                 expected_runtime_functions.add("vervfy_b2.reset_track_artwork(p_track text)")
+                if installed_revision == ["0040_atomic_artwork_tombstones"]:
+                    expected_runtime_functions.add("vervfy_b2.reset_track_artwork_if_version(p_track text, p_version uuid)")
             expected_runtime_functions.add("vervfy_b2.link_ready_track(track text, obj uuid)")
         if set(runtime_functions) != expected_runtime_functions:
             raise RuntimeError(
@@ -1185,7 +1200,7 @@ def _check_storage_acl_inventory(
         ).scalar_one()
         if direct_table_access:
             raise RuntimeError("B2 runtime has direct table access")
-        if installed_revision == ["0039_b2_artwork_mappings"] and connection.execute(
+        if installed_revision in (["0039_b2_artwork_mappings"], ["0040_atomic_artwork_tombstones"]) and connection.execute(
             text("""
                 SELECT pg_catalog.has_table_privilege(
                     'app_runtime','vervfy_b2.artwork_objects',
@@ -1270,11 +1285,16 @@ def _check_storage_acl_inventory(
                 "reserve_track_object(p_id uuid, p_track text, p_size bigint, p_digest text, p_content_type text)",
                 "get_track_object(p_track text)",
                 *(('link_ready_track(track text, obj uuid)',)
-                  if installed_revision in (["0038_b2_direct_upload"], ["0039_b2_artwork_mappings"]) else ()),
+                  if installed_revision in (["0038_b2_direct_upload"], ["0039_b2_artwork_mappings"], ["0040_atomic_artwork_tombstones"]) else ()),
                 *(('reserve_track_artwork(p_id uuid, p_track text, p_size bigint, p_digest text, p_content_type text)',
-                   'get_track_artwork(p_track text)', 'reset_track_artwork(p_track text)', 'guard_artwork_link()')
-                  if installed_revision == ["0039_b2_artwork_mappings"] else ()),
+                   'get_track_artwork(p_track text)', 'reset_track_artwork(p_track text)',
+                   'guard_artwork_link()')
+                  if installed_revision in (["0039_b2_artwork_mappings"], ["0040_atomic_artwork_tombstones"]) else ()),
             )
+        )
+    if installed_revision == ["0040_atomic_artwork_tombstones"]:
+        expected_owned_functions.add(
+            "vervfy_b2.reset_track_artwork_if_version(p_track text, p_version uuid)"
         )
     unexpected_ownership = [
         (row.role_name, row.object_type, row.object_name)
@@ -1616,7 +1636,7 @@ def _verify_followup_result(
         except RuntimeError:
             raise MigrationBlocked(
                 "Internal public-table ACLs do not match the reviewed state"
-            ) from None
+            ) from __import__('sys').exception()
 
         cleanup_privileges = connection.execute(
             text("""

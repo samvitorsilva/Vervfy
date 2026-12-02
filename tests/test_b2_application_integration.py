@@ -118,7 +118,7 @@ class B2ApplicationIntegrationTests(unittest.TestCase):
         class ArtworkAdapter:
             data = None
 
-            def upload_artwork_for_track(self, owner, track_id, data):
+            def upload_artwork_for_track(self, owner, track_id, data, *, expected_version, source):
                 self.data = data
                 return uuid.uuid4()
 
@@ -129,10 +129,7 @@ class B2ApplicationIntegrationTests(unittest.TestCase):
             require_csrf=lambda: None,
             require_writes=lambda: None,
             library_factory=lambda _owner: SimpleNamespace(
-                audio_info=lambda _track: SimpleNamespace(),
-                mark_retained_cover=lambda _track, source: SimpleNamespace(
-                    cover_source=source
-                ),
+                get=lambda _track: SimpleNamespace(media_version=uuid.uuid4()),
             ),
             b2_account_enabled=lambda _owner: True,
             b2_artwork_enabled=lambda _owner: True,

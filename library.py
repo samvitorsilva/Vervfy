@@ -640,12 +640,13 @@ class Library:
         *,
         source: str,
         require_managed: bool = False,
+        expected_version: uuid.UUID | None = None,
     ):
         if source not in {"user", "embedded"}:
             raise ValueError("Unsupported track cover source")
         storage_lifecycle.require_storage_writes_enabled()
         snapshot = self.get(track_id)
-        if snapshot is None:
+        if snapshot is None or (expected_version is not None and snapshot.media_version != expected_version):
             return None
         if require_managed and not audio_store.enabled():
             raise audio_store.SupabaseStorageUnavailable(
@@ -654,22 +655,6 @@ class Library:
         path = storage_lifecycle.upload_bytes(self.user_id, 'track-cover', cover_data) if audio_store.enabled() else None
         return self._attach_cover(track_id, snapshot.media_version, cover_data=None if path else cover_data,
             cover_path=path, has_cover=True, cover_source=source, cover_url=None)
-
-    def mark_retained_cover(self, track_id: str, *, source: str):
-        """Point a track at its append-only B2 artwork mapping without deleting fallback data."""
-        if source not in {"user", "embedded"}:
-            raise ValueError("Unsupported track cover source")
-        storage_lifecycle.require_storage_writes_enabled()
-        snapshot = self.get(track_id)
-        if snapshot is None:
-            return None
-        return self._attach_cover(
-            track_id,
-            snapshot.media_version,
-            has_cover=True,
-            cover_source=source,
-            cover_url=None,
-        )
 
     def set_album_user_cover(self, track_id: str, cover_data: bytes, *, replace_user_covers: bool = False) -> int | None:
         storage_lifecycle.require_storage_writes_enabled()
@@ -880,13 +865,22 @@ class Library:
         filename, size, storage_path = info
         path = None
         from cover_art import embedded_cover
+        from b2_storage import B2TrackUnmapped
 
         try:
             with tempfile.NamedTemporaryFile(
                 suffix=os.path.splitext(filename)[1], delete=False
             ) as audio_file:
                 path = audio_file.name
-                if storage_path:
+                b2_audio = None
+                if b2_adapter is not None:
+                    try:
+                        b2_audio = b2_adapter.track_audio_bytes(self.user_id, track_id)
+                    except B2TrackUnmapped:
+                        pass  # Continue with the track’s existing storage reference.
+                if b2_audio is not None:
+                    audio_file.write(b2_audio)
+                elif storage_path:
                     slice_size = 2 * 1024 * 1024
                     first_slice = (
                         audio_store.read_range(
@@ -929,9 +923,7 @@ class Library:
                                     break
                                 audio_file.write(bytes(chunk))
                                 offset += len(chunk)
-                    if not legacy_audio_exists and b2_adapter is not None:
-                        audio_file.write(b2_adapter.track_audio_bytes(self.user_id, track_id))
-                    elif not legacy_audio_exists:
+                    if not legacy_audio_exists:
                         return None
             try:
                 return embedded_cover(path)

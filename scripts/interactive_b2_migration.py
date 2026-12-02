@@ -1,4 +1,4 @@
-"""Interactive, guarded launcher for the production 0038 to 0039 migration."""
+"""Interactive, guarded launcher for the production 0039 to 0040 migration."""
 
 from __future__ import annotations
 
@@ -221,7 +221,7 @@ def rollout(env):
     _verify_service_health_and_writer_pause()
     commit = live_commit()
     current = settings()
-    state = Path.home() / ".vervfy-0039-recovery.json"
+    state = Path.home() / ".vervfy-0040-recovery.json"
     if state.exists():
         try:
             saved = json.loads(state.read_text())
@@ -281,7 +281,7 @@ def rollout(env):
                 raise LauncherBlocked("Database policy drift from saved recovery state")
             if previous is None:
                 previous = live_policy
-        if _ask("Confirm workers drained, lock benchmark accepted and exclusive maintenance window. Type APPLY-0039: ") != "APPLY-0039":
+        if _ask("Confirm workers drained, lock benchmark accepted and exclusive maintenance window. Type APPLY-0040: ") != "APPLY-0040":
             raise LauncherBlocked("Rollout cancelled")
         if not state.exists():
             with os.fdopen(os.open(state, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w") as file:
@@ -309,7 +309,7 @@ def rollout(env):
         with engine.begin() as conn:
             policy(conn, runner.B2_TARGET_REVISION, False, False)
         state.unlink()
-        print("0039 postflight passed; B2 remains disabled and writers remain paused for validation.")
+        print("0040 postflight passed; B2 remains disabled and writers remain paused for validation.")
     finally:
         engine.dispose()
 
@@ -324,7 +324,7 @@ def main(argv=()) -> int:
                 raise LauncherBlocked("Rollout requires an interactive terminal")
             rollout(_environment())
             return 0
-        print("Guarded production migration: 0038_b2_direct_upload → 0039_b2_artwork_mappings")
+        print("Guarded production migration: 0039_b2_artwork_mappings → 0040_atomic_artwork_tombstones")
         print("Read-only preflight only. This launcher cannot apply the migration.")
         print("B2 and artwork stay disabled in the local runner; credentials are entered without echo.")
         if _ask("Type MIGRATE-PRODUCTION to continue: ") != "MIGRATE-PRODUCTION":
@@ -342,7 +342,7 @@ def main(argv=()) -> int:
     except (EOFError, KeyboardInterrupt):
         print("\nStopped; no further migration step was started.", file=sys.stderr)
         return 130
-    except LauncherBlocked as exc:
+    except (LauncherBlocked, core.MigrationBlocked) as exc:
         print(f"BLOCKED: {exc}", file=sys.stderr)
         return 1
 

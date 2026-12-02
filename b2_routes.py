@@ -32,6 +32,7 @@ from b2_storage import (
     MAX_OBJECT,
     B2Error,
     B2QuotaError,
+    B2ArtworkConflict,
     B2RangeError,
 )
 
@@ -152,7 +153,8 @@ def build_router(
         current_adapter = _get_adapter(request, adapter)
         if not isinstance(track_id, str) or not 0 < len(track_id) <= 64:
             raise HTTPException(404, "Track not found")
-        if library_factory(user["id"]).audio_info(track_id) is None:
+        snapshot = library_factory(user["id"]).get(track_id)
+        if snapshot is None:
             raise HTTPException(404, "Track not found")
         raw = bytearray()
         try:
@@ -189,19 +191,16 @@ def build_router(
             raise HTTPException(413, "Compressed artwork is too large")
         try:
             object_id = current_adapter.upload_artwork_for_track(
-                user["id"], track_id, data
+                user["id"], track_id, data, expected_version=snapshot.media_version, source="user"
             )
+        except B2ArtworkConflict:
+            raise HTTPException(409, "Track changed during artwork upload") from None
         except B2QuotaError:
             raise HTTPException(413, "Storage or transfer quota reached") from None
         except B2Error:
             raise HTTPException(
                 502, "B2 artwork upload could not be confirmed"
             ) from None
-        track = library_factory(user["id"]).mark_retained_cover(
-            track_id, source="user"
-        )
-        if track is None:
-            raise HTTPException(409, "Track changed during artwork upload")
         return {
             "track_id": track_id,
             "object_id": str(object_id),

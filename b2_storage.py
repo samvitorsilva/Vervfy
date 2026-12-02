@@ -72,6 +72,14 @@ class B2Error(RuntimeError):
     pass
 
 
+class B2TrackUnmapped(B2Error):
+    """The account has no ready audio mapping for this track."""
+
+
+class B2ArtworkConflict(B2Error):
+    """A newer track edit or artwork revision won publication."""
+
+
 class B2QuotaError(B2Error):
     """A committed shared storage or bandwidth limit rejected the operation."""
 
@@ -262,7 +270,7 @@ class PostgresLedger:
         except DBAPIError as exc:
             self._translate_policy_error(exc)
         if row is None:
-            raise B2Error("Track audio unavailable")
+            raise B2TrackUnmapped("Track audio unavailable")
         return Object(**row)
 
     def reserve_track_artwork(self, owner, track_id, data):
@@ -302,6 +310,32 @@ class PostgresLedger:
             self._translate_policy_error(exc)
         return obj
 
+    def publish_artwork(self, obj, version, track_id, expected_version, source):
+        """Commit the cover edit and expose its verified mapping together."""
+        import storage_lifecycle
+
+        storage_lifecycle.require_storage_writes_enabled()
+        with self.engine.begin() as c:
+            self._set_actor(c, obj.owner)
+            storage_lifecycle.bound_transaction(c)
+            updated = c.execute(sa.text("""
+                UPDATE public.tracks SET cover_source=:source, has_cover=true,
+                    cover_url=NULL, media_version=:new_version
+                WHERE user_id=:owner AND id=:track AND media_version=:expected
+                RETURNING id
+            """), {"owner": obj.owner, "track": track_id, "source": source,
+                   "expected": expected_version, "new_version": uuid.uuid4()})
+            if updated.scalar_one_or_none() is None:
+                return False
+            c.execute(sa.text("SELECT vervfy_b2.mark_object_ready(:id,:version)"),
+                      {"id": obj.id, "version": version})
+            visible = c.execute(sa.text(
+                "SELECT id FROM vervfy_b2.get_track_artwork(:track)"
+            ), {"track": track_id}).scalar_one_or_none()
+            if visible != obj.id:
+                raise B2ArtworkConflict("Artwork was superseded")
+        return True
+
     def track_artwork(self, owner, track_id):
         try:
             with self.engine.begin() as c:
@@ -329,6 +363,29 @@ class PostgresLedger:
                     {"track": track_id},
                 )
         except DBAPIError as exc:
+            self._translate_policy_error(exc)
+
+    def publish_artwork_tombstone(self, owner, track_id, expected_version):
+        """Hide retained artwork only if the track is still the captured version."""
+        import storage_lifecycle
+
+        storage_lifecycle.require_storage_writes_enabled()
+        with self.engine.begin() as c:
+            self._set_actor(c, owner)
+            storage_lifecycle.bound_transaction(c)
+            c.execute(sa.text("SELECT vervfy_b2.reset_track_artwork_if_version(:track,:version)"),
+                      {"track": track_id, "version": expected_version})
+
+    def reset_track_artwork_if_version(self, owner, track_id, expected_version):
+        try:
+            with self.engine.begin() as c:
+                self._set_actor(c, owner)
+                c.execute(sa.text(
+                    "SELECT vervfy_b2.reset_track_artwork_if_version(:track,:version)"
+                ), {"track": track_id, "version": expected_version})
+        except DBAPIError as exc:
+            if getattr(exc.orig, "sqlstate", None) == "40001":
+                raise B2ArtworkConflict("Track changed during artwork removal") from None
             self._translate_policy_error(exc)
 
     def charge(self, owner, count):
@@ -526,13 +583,19 @@ class B2StorageAdapter:
     def upload_for_track(self, owner, track_id, data, content_type="audio/mpeg"):
         return self._upload(owner, data, content_type, track_id=track_id)
 
-    def upload_artwork_for_track(self, owner, track_id, data):
+    def upload_artwork_for_track(self, owner, track_id, data, *, expected_version, source):
         data = encode_artwork(data)
         obj = self.ledger.reserve_track_artwork(owner, track_id, data)
-        return self._upload_reserved(obj, data)
+        version = self._upload_verified(obj, data)
+        if not self.ledger.publish_artwork(obj, version, track_id, expected_version, source):
+            raise B2ArtworkConflict("Track changed during artwork publication")
+        return obj.id
 
     def reset_track_artwork(self, owner, track_id):
         self.ledger.reset_track_artwork(owner, track_id)
+
+    def publish_artwork_tombstone(self, owner, track_id, expected_version):
+        self.ledger.reset_track_artwork_if_version(owner, track_id, expected_version)
 
     def track_audio_bytes(self, owner, track_id):
         """Read owned B2 audio for embedded-cover recovery; charge full egress."""
@@ -544,9 +607,16 @@ class B2StorageAdapter:
             obj = self.ledger.reserve(owner, data, content_type)
         else:
             obj = self.ledger.reserve_track(owner, track_id, data, content_type)
-        return self._upload_reserved(obj, data)
+        version = self._upload_verified(obj, data)
+        try:
+            self.ledger.ready(obj, version)
+        except B2QuotaError:
+            raise
+        except Exception:
+            raise B2Error("B2 upload unconfirmed; allocation retained") from None
+        return obj.id
 
-    def _upload_reserved(self, obj, data):
+    def _upload_verified(self, obj, data):
         # No retries: a timeout may have stored a version. A new attempt gets a
         # new key and a new retained charge. Never overwrite a previous key.
         try:
@@ -579,8 +649,7 @@ class B2StorageAdapter:
                 obj.content_type,
             )
             self._read(verified)
-            self.ledger.ready(obj, version)
-            return obj.id
+            return version
         except B2QuotaError:
             raise
         except Exception:  # noqa: BLE001 - SDK errors can contain credentials and bearer URLs.

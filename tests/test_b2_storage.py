@@ -758,3 +758,62 @@ class B2PostgresTests(unittest.TestCase):
         with self.assertRaises(B2Error):
             self.ledger.charge("b", 1)
         self.policy(monthly_limit=1000000000)
+class ArtworkPublicationPostgresTests(unittest.TestCase):
+    migration_target = B2PostgresTests.migration_target
+    account_snapshot = staticmethod(B2PostgresTests.account_snapshot)
+    setUpClass = classmethod(B2PostgresTests.setUpClass.__func__)
+    setUp = B2PostgresTests.setUp
+
+    def test_concurrent_cover_publication_keeps_selected_cover_and_charges(self):
+        owner, track = "a", "placeholder"
+        with self.engine.connect() as c:
+            version = c.exec_driver_sql(
+                "SELECT media_version FROM tracks WHERE user_id='a' AND id='placeholder'"
+            ).scalar_one()
+        prepared = threading.Event()
+        selected = threading.Event()
+
+        def recover():
+            obj = self.ledger.reserve_track_artwork(owner, track, b"embedded")
+            self.ledger.charge(owner, obj.size)
+            prepared.set()
+            self.assertTrue(selected.wait(5))
+            return obj, self.ledger.publish_artwork(obj, "embedded-v", track, version, "embedded")
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            recovery = pool.submit(recover)
+            self.assertTrue(prepared.wait(5))
+            try:
+                user_art = self.ledger.reserve_track_artwork(owner, track, b"selected")
+                self.assertTrue(self.ledger.publish_artwork(user_art, "user-v", track, version, "user"))
+            finally:
+                selected.set()
+            stale, published = recovery.result(timeout=5)
+        self.assertFalse(published)
+        self.assertEqual(self.ledger.track_artwork(owner, track).id, user_art.id)
+        with self.engine.connect() as c:
+            self.assertEqual(c.execute(sa.text(
+                "SELECT state,size FROM vervfy_b2.objects WHERE id=:id"
+            ), {"id": stale.id}).one(), ("held", stale.size))
+            self.assertEqual(c.exec_driver_sql(
+                "SELECT cover_source FROM tracks WHERE user_id='a' AND id='placeholder'"
+            ).scalar_one(), "user")
+
+    def test_superseded_mapping_rolls_back_ready_and_metadata(self):
+        from b2_storage import B2ArtworkConflict
+        owner, track = "a", "unknown"
+        with self.engine.connect() as c:
+            version = c.exec_driver_sql(
+                "SELECT media_version FROM tracks WHERE user_id='a' AND id='unknown'"
+            ).scalar_one()
+        obj = self.ledger.reserve_track_artwork(owner, track, b"superseded")
+        self.ledger.reset_track_artwork(owner, track)
+        with self.assertRaises(B2ArtworkConflict):
+            self.ledger.publish_artwork(obj, "verified", track, version, "embedded")
+        with self.engine.connect() as c:
+            self.assertEqual(c.exec_driver_sql(
+                "SELECT media_version FROM tracks WHERE user_id='a' AND id='unknown'"
+            ).scalar_one(), version)
+            self.assertEqual(c.execute(sa.text(
+                "SELECT state FROM vervfy_b2.objects WHERE id=:id"
+            ), {"id": obj.id}).scalar_one(), "held")

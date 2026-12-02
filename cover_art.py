@@ -14,6 +14,7 @@ from io import BytesIO
 import httpx
 from PIL import Image, ImageOps, UnidentifiedImageError
 
+from b2_storage import B2Error
 import storage_lifecycle
 from artist_images import fetch_track_cover
 from library import _extract_cover, make_placeholder_cover
@@ -281,6 +282,8 @@ async def resolve_cover(
     lookup_musicbrainz: Callable[[str, str], Awaitable[str | None] | str | None] | None = None,
     lookup_audiodb: Callable[[str, str, str], str | None] | None = None,
     prefer_audiodb: bool = False,
+    b2_adapter=None,
+    artwork_adapter=None,
 ) -> None:
     """Run the ordered lookup; each failed provider logs and falls through."""
     try:
@@ -323,13 +326,24 @@ async def resolve_cover(
             return
         if audio_path is not None:
             image = embedded_cover(audio_path)
+        elif b2_adapter is not None:
+            image = await asyncio.to_thread(library.embedded_cover, track_id, b2_adapter=b2_adapter)
         else:
             image = await asyncio.to_thread(library.embedded_cover, track_id)
         if image:
-            await persist("embedded", image=image)
+            if artwork_adapter is None:
+                if not await asyncio.to_thread(library.set_resolved_cover, track_id, "embedded", image,
+                                               expected_version=track.media_version):
+                    return
+            else:
+                await asyncio.to_thread(artwork_adapter.upload_artwork_for_track, user_id, track_id, image,
+                                        expected_version=track.media_version, source="embedded")
             log.info("cover lookup track_id=%s step=embedded result=hit", track_id)
             return
         log.info("cover lookup track_id=%s step=embedded result=miss", track_id)
+    except B2Error:
+        log.exception("B2 embedded cover lookup failed for track_id=%s", track_id)
+        return
     except Exception:
         log.exception("cover lookup track_id=%s step=embedded result=error", track_id)
 

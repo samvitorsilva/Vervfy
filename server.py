@@ -58,7 +58,7 @@ import upload_queue
 from b2_routes import account_enabled as b2_account_enabled
 from b2_routes import build_router as build_b2_router
 from b2_routes import issue_track_lease as issue_b2_track_lease
-from b2_storage import B2Error, B2QuotaError
+from b2_storage import B2ArtworkConflict, B2Error, B2QuotaError
 from b2_storage import configured_adapter as configured_b2_adapter
 from runtime_environment import runtime_environment
 
@@ -4614,13 +4614,16 @@ async def upload_track(
                 artwork_adapter = _b2_artwork_adapter(request, user["id"])
                 if artwork_adapter is None:
                     try:
-                        track = await run_in_threadpool(
+                        retained_track = await run_in_threadpool(
                             library.set_track_cover,
                             track.id,
                             embedded,
                             source="embedded",
                             require_managed=True,
+                            expected_version=track.media_version,
                         )
+                        if retained_track is not None:
+                            track = retained_track
                     except audio_store.StorageError:
                         log.warning("Embedded cover fallback could not be stored")
                 else:
@@ -4628,26 +4631,28 @@ async def upload_track(
                         await run_in_threadpool(
                             artwork_adapter.upload_artwork_for_track,
                             user["id"], track.id, embedded,
+                            expected_version=track.media_version, source="embedded",
                         )
-                    except B2QuotaError:
+                    except (B2ArtworkConflict, B2QuotaError):
                         # A quota rejection is final for this operation; do
                         # not route around the B2 ceiling through Supabase.
                         pass
                     except B2Error:
                         try:
-                            track = await run_in_threadpool(
+                            retained_track = await run_in_threadpool(
                                 library.set_track_cover,
                                 track.id,
                                 embedded,
                                 source="embedded",
                                 require_managed=True,
+                                expected_version=track.media_version,
                             )
+                            if retained_track is not None:
+                                track = retained_track
                         except audio_store.StorageError:
                             log.warning("Embedded cover fallback could not be stored")
                     else:
-                        retained_track = await run_in_threadpool(
-                            library.mark_retained_cover, track.id, source="embedded"
-                        )
+                        retained_track = await run_in_threadpool(library.get, track.id)
                         if retained_track is not None:
                             track = retained_track
         if adapter is None:
@@ -4866,10 +4871,16 @@ async def upload_track_cover(
     library = get_library(user["id"])
     artwork_adapter = None if apply_to_album else _b2_artwork_adapter(request, user["id"])
     if artwork_adapter is not None:
+        snapshot = library.get(track_id)
+        if snapshot is None:
+            raise HTTPException(404, "Track not found")
         try:
             await run_in_threadpool(
-                artwork_adapter.upload_artwork_for_track, user["id"], track_id, cover
+                artwork_adapter.upload_artwork_for_track, user["id"], track_id, cover,
+                expected_version=snapshot.media_version, source="user",
             )
+        except B2ArtworkConflict:
+            raise HTTPException(409, "Cover changed during upload") from None
         except B2QuotaError:
             raise HTTPException(413, "Artwork storage or transfer quota reached") from None
         except B2Error:
@@ -4882,15 +4893,13 @@ async def upload_track_cover(
                     cover,
                     source="user",
                     require_managed=True,
+                    expected_version=snapshot.media_version,
                 )
             except audio_store.StorageError as exc:
                 raise HTTPException(502, "Cover storage is unavailable") from exc
             if track is None:
-                raise HTTPException(status_code=404, detail="Track not found")
+                raise HTTPException(409, "Track changed during cover upload")
             return {"cover_source": "user", "updated_count": 1, "provider": "supabase"}
-        track = await run_in_threadpool(library.mark_retained_cover, track_id, source="user")
-        if track is None:
-            raise HTTPException(status_code=409, detail="Track changed during cover upload")
         return {"cover_source": "user", "updated_count": 1, "provider": "b2"}
     if apply_to_album:
         try:
@@ -4955,7 +4964,8 @@ async def remove_track_cover(
     artwork_adapter = _b2_artwork_adapter(request, user["id"])
     if audio_adapter is not None:
         library = get_library(user["id"])
-        if library.get(track_id) is None:
+        snapshot = library.get(track_id)
+        if snapshot is None:
             raise HTTPException(status_code=404, detail="Track not found")
         try:
             embedded = await run_in_threadpool(
@@ -4965,17 +4975,17 @@ async def remove_track_cover(
                 # Tombstones hide old revisions without deleting objects or
                 # refunding their retained storage charges.
                 await run_in_threadpool(
-                    audio_adapter.reset_track_artwork, user["id"], track_id
+                    audio_adapter.publish_artwork_tombstone, user["id"], track_id,
+                    snapshot.media_version,
                 )
-                track = await run_in_threadpool(library.remove_user_cover, track_id)
+                track = await run_in_threadpool(library.get, track_id)
             elif artwork_adapter is not None:
                 await run_in_threadpool(
                     artwork_adapter.upload_artwork_for_track,
                     user["id"], track_id, embedded,
+                    expected_version=snapshot.media_version, source="embedded",
                 )
-                track = await run_in_threadpool(
-                    library.mark_retained_cover, track_id, source="embedded"
-                )
+                return {"cover_source": "embedded"}
             else:
                 track = await run_in_threadpool(
                     library.set_track_cover,
@@ -4987,6 +4997,8 @@ async def remove_track_cover(
                 await run_in_threadpool(
                     audio_adapter.reset_track_artwork, user["id"], track_id
                 )
+        except B2ArtworkConflict:
+            raise HTTPException(409, "Cover changed during reset") from None
         except B2QuotaError:
             raise HTTPException(413, "Artwork storage or transfer quota reached") from None
         except B2Error:
@@ -5023,6 +5035,11 @@ async def recover_embedded_track_cover(
     library = get_library(user["id"])
     audio_adapter = _b2_audio_adapter(request, user["id"])
     artwork_adapter = _b2_artwork_adapter(request, user["id"])
+    snapshot = library.get(track_id)
+    if snapshot is None:
+        raise HTTPException(404, "Track not found")
+    if snapshot.cover_source in {"user", "upload"}:
+        raise HTTPException(409, "Track has a user-selected cover")
     try:
         embedded = await run_in_threadpool(
             library.embedded_cover, track_id, b2_adapter=audio_adapter
@@ -5034,7 +5051,10 @@ async def recover_embedded_track_cover(
                 await run_in_threadpool(
                     artwork_adapter.upload_artwork_for_track,
                     user["id"], track_id, embedded,
+                    expected_version=snapshot.media_version, source="embedded",
                 )
+            except B2ArtworkConflict:
+                raise HTTPException(409, "Cover changed during recovery") from None
             except B2QuotaError:
                 raise HTTPException(413, "Artwork storage or transfer quota reached") from None
             except B2Error:
@@ -5044,13 +5064,11 @@ async def recover_embedded_track_cover(
                     embedded,
                     source="embedded",
                     require_managed=audio_adapter is not None,
+                    expected_version=snapshot.media_version,
                 )
                 provider = "supabase"
             else:
-                track = await run_in_threadpool(
-                    library.mark_retained_cover, track_id, source="embedded"
-                )
-                provider = "b2"
+                return {"cover_source": "embedded", "provider": "b2"}
         else:
             track = await run_in_threadpool(
                 library.set_track_cover,
@@ -5058,6 +5076,7 @@ async def recover_embedded_track_cover(
                 embedded,
                 source="embedded",
                 require_managed=audio_adapter is not None,
+                expected_version=snapshot.media_version,
             )
             provider = "supabase"
     except B2QuotaError:
@@ -5067,7 +5086,7 @@ async def recover_embedded_track_cover(
     except audio_store.StorageError as exc:
         raise HTTPException(502, "Artwork storage is unavailable") from exc
     if track is None:
-        raise HTTPException(404, detail="Track not found")
+        raise HTTPException(409, detail="Cover changed during recovery")
     return {"cover_source": track.cover_source, "provider": provider}
 
 
@@ -5077,6 +5096,7 @@ async def recover_embedded_track_cover(
 )
 async def retry_track_cover(
     track_id: str,
+    request: Request,
     background_tasks: BackgroundTasks,
     user=Depends(require_api_user),
     _csrf=Depends(auth.verify_api_csrf),
@@ -5095,6 +5115,8 @@ async def retry_track_cover(
         background_tasks,
         user["id"],
         track_id,
+        b2_adapter=_b2_audio_adapter(request, user["id"]),
+        artwork_adapter=_b2_artwork_adapter(request, user["id"]),
         force=True,
         lookup_audiodb=audiodb_queue.lookup_track_cover,
         prefer_audiodb=True,

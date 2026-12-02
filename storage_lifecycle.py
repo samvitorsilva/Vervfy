@@ -66,7 +66,7 @@ def require_storage_writes_enabled() -> None:
 def bound_transaction(session) -> None:
     """Transaction-local USERSET limits; no role grants or persistent settings."""
     if (
-        getattr(getattr(getattr(session, "bind", None), "dialect", None), "name", None)
+        getattr(getattr(getattr(session, "bind", session), "dialect", None), "name", None)
         == "postgresql"
     ):
         session.execute(text(f"SET LOCAL lock_timeout='{LOCK_TIMEOUT_MS}ms'"))

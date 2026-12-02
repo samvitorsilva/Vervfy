@@ -30,11 +30,11 @@ from storage_namespace import NamespaceBinding, initialize_namespace
 class B2MigrationGuards(unittest.TestCase):
     def test_migration_chain_is_exact_and_forward_only(self):
         runner.validate_b2_migration_chain()
-        self.assertEqual(runner.B2_START_REVISION, "0038_b2_direct_upload")
-        self.assertEqual(runner.B2_TARGET_REVISION, "0039_b2_artwork_mappings")
+        self.assertEqual(runner.B2_START_REVISION, "0039_b2_artwork_mappings")
+        self.assertEqual(runner.B2_TARGET_REVISION, "0040_atomic_artwork_tombstones")
         self.assertEqual(
             runner.B2_AUTHORIZATION,
-            "0038_b2_direct_upload..0039_b2_artwork_mappings",
+            "0039_b2_artwork_mappings..0040_atomic_artwork_tombstones",
         )
 
     def test_target_requires_exact_start_boundary_and_disabled_b2(self):
@@ -63,7 +63,7 @@ class B2MigrationGuards(unittest.TestCase):
 class B2ProductionMigrationPostgresTests(unittest.TestCase):
     """Upgrade one synthetic database through the guarded 0038→0039 path."""
 
-    migration_target = "0038_b2_direct_upload"
+    migration_target = "0039_b2_artwork_mappings"
     account_snapshot = staticmethod(fixtures.StagingPostgresTests.account_snapshot)
 
     @classmethod
@@ -266,9 +266,14 @@ class B2ProductionMigrationPostgresTests(unittest.TestCase):
                         "SELECT to_regprocedure('vervfy_b2.link_ready_track(text,uuid)')"
                     ).scalar_one()
                 )
-                self.assertIsNone(
+                self.assertIsNotNone(
                     connection.exec_driver_sql(
                         "SELECT to_regclass('vervfy_b2.artwork_objects')"
+                    ).scalar_one()
+                )
+                self.assertIsNone(
+                    connection.exec_driver_sql(
+                        "SELECT to_regprocedure('vervfy_b2.reset_track_artwork_if_version(text,uuid)')"
                     ).scalar_one()
                 )
             with self.migration_owner.begin() as connection:

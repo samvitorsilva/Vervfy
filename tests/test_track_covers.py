@@ -28,6 +28,7 @@ class FakeLibrary:
         self.tracks = {
             "owned-track": SimpleNamespace(
                 id="owned-track",
+                media_version=uuid.uuid4(),
                 title="Owned track",
                 artist="Test artist",
                 album="Test album",
@@ -82,7 +83,7 @@ class FakeLibrary:
         return b"embedded-cover" if self.get(track_id) else None
 
     def set_track_cover(
-        self, track_id: str, cover_data: bytes, *, source: str, require_managed=False
+        self, track_id: str, cover_data: bytes, *, source: str, require_managed=False, expected_version=None
     ):
         self.require_managed_cover = require_managed
         track = self.get(track_id)
@@ -98,11 +99,13 @@ class FakeLibrary:
 
 
 class FakeB2ArtworkAdapter:
-    def __init__(self):
+    def __init__(self, library):
+        self.library = library
         self.uploads = []
         self.fail_read = False
 
-    def upload_artwork_for_track(self, owner: str, track_id: str, data: bytes):
+    def upload_artwork_for_track(self, owner: str, track_id: str, data: bytes, *, expected_version, source):
+        self.library.mark_retained_cover(track_id, source=source)
         self.uploads.append((owner, track_id, data))
         return uuid.uuid4()
 
@@ -196,7 +199,7 @@ class TrackCoverApiTests(unittest.TestCase):
             self.assertEqual(result.getexif(), {})
 
     def test_b2_artwork_uses_existing_cover_contract_and_authenticated_read(self) -> None:
-        adapter = FakeB2ArtworkAdapter()
+        adapter = FakeB2ArtworkAdapter(self.library)
         server.app.state.b2_storage_adapter = adapter
         image = image_bytes("PNG", (80, 80))
         with patch.dict("os.environ", {
@@ -220,7 +223,7 @@ class TrackCoverApiTests(unittest.TestCase):
             self.assertIn("no-store", fetched.headers["cache-control"])
 
     def test_b2_artwork_read_falls_back_to_existing_supabase_cover(self) -> None:
-        adapter = FakeB2ArtworkAdapter()
+        adapter = FakeB2ArtworkAdapter(self.library)
         adapter.fail_read = True
         server.app.state.b2_storage_adapter = adapter
         with patch.dict("os.environ", {
@@ -233,7 +236,7 @@ class TrackCoverApiTests(unittest.TestCase):
         self.assertEqual(fetched.content, b"supabase-fallback")
 
     def test_b2_audio_embedded_cover_recovery_requires_managed_fallback(self) -> None:
-        server.app.state.b2_storage_adapter = FakeB2ArtworkAdapter()
+        server.app.state.b2_storage_adapter = FakeB2ArtworkAdapter(self.library)
         with patch.dict("os.environ", {
             "VERVFY_B2_ENABLED": "1",
             "VERVFY_B2_ACCOUNT_ALLOWLIST": "user-a",
@@ -245,6 +248,101 @@ class TrackCoverApiTests(unittest.TestCase):
         self.assertEqual(recovered.status_code, 200, recovered.text)
         self.assertEqual(recovered.json()["provider"], "supabase")
         self.assertTrue(self.library.require_managed_cover)
+
+    def test_retry_and_recovery_use_owned_b2_audio_during_supabase_402(self):
+        from mutagen.id3 import APIC, ID3
+        from library import Library
+        import audio_store
+
+        audio = BytesIO()
+        tags = ID3()
+        tags.add(APIC(mime="image/png", type=3, data=image_bytes("PNG")))
+        tags.save(audio)
+        adapter = FakeB2ArtworkAdapter(self.library)
+        server.app.state.b2_storage_adapter = adapter
+        self.library.embedded_cover = Library.embedded_cover.__get__(self.library)
+        self.library.audio_info = lambda track_id: ("track.mp3", len(audio.getvalue()), "legacy-path")
+        self.library.claim_cover_resolution = lambda track_id, force: force
+        with (
+            patch.dict(os.environ, {"VERVFY_B2_ENABLED": "1", "VERVFY_B2_ACCOUNT_ALLOWLIST": "user-a",
+                                    "VERVFY_B2_ARTWORK_ENABLED": "1"}),
+            patch("library.Library", return_value=self.library),
+            patch.object(adapter, "track_audio_bytes", create=True, return_value=audio.getvalue()) as read,
+            patch.object(audio_store, "read_range", side_effect=audio_store.SupabaseStoragePaymentRequired("HTTP 402")) as legacy,
+        ):
+            for action in ("recover", "retry"):
+                with self.subTest(action=action):
+                    adapter.uploads.clear()
+                    read.reset_mock()
+                    result = self.client.post(f"/api/tracks/owned-track/cover/{action}")
+                    self.assertEqual(result.status_code, 200, result.text)
+                    read.assert_called_once_with("user-a", "owned-track")
+                    legacy.assert_not_called()
+                    self.assertEqual(len(adapter.uploads), 1)
+                    owner, track, picture = adapter.uploads[0]
+                    self.assertEqual((owner, track), ("user-a", "owned-track"))
+                    with Image.open(BytesIO(picture)) as recovered:
+                        self.assertEqual(recovered.format, "JPEG")
+
+    def test_recovery_conflict_preserves_selected_cover_without_fallback(self):
+        from b2_storage import B2ArtworkConflict
+
+        adapter = FakeB2ArtworkAdapter(self.library)
+        server.app.state.b2_storage_adapter = adapter
+
+        def edit_during_recovery(*args, **kwargs):
+            self.library.set_user_cover("owned-track", b"selected")
+            raise B2ArtworkConflict("Track changed")
+
+        with (
+            patch.dict(os.environ, {"VERVFY_B2_ENABLED": "1", "VERVFY_B2_ACCOUNT_ALLOWLIST": "user-a",
+                                    "VERVFY_B2_ARTWORK_ENABLED": "1"}),
+            patch.object(adapter, "upload_artwork_for_track", side_effect=edit_during_recovery),
+            patch.object(self.library, "set_track_cover") as fallback,
+        ):
+            response = self.client.post("/api/tracks/owned-track/cover/recover")
+            self.assertEqual(response.status_code, 409)
+            self.assertEqual(self.library.get("owned-track").cover_data, b"selected")
+            fallback.assert_not_called()
+
+    def test_remove_cover_returns_conflict_when_cover_changes_before_tombstone(self):
+        from b2_storage import B2ArtworkConflict
+
+        adapter = FakeB2ArtworkAdapter(self.library)
+        server.app.state.b2_storage_adapter = adapter
+        self.library.embedded_cover = lambda *args, **kwargs: None
+        adapter.publish_artwork_tombstone = lambda *args: (
+            self.library.set_user_cover("owned-track", b"new-user-cover"),
+            (_ for _ in ()).throw(B2ArtworkConflict("concurrent edit")),
+        )
+        with patch.dict(os.environ, {
+            "VERVFY_B2_ENABLED": "1",
+            "VERVFY_B2_ACCOUNT_ALLOWLIST": "user-a",
+            "VERVFY_B2_ARTWORK_ENABLED": "1",
+        }):
+            response = self.client.delete("/api/tracks/owned-track/cover")
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(self.library.get("owned-track").cover_data, b"new-user-cover")
+
+    def test_only_missing_b2_mapping_falls_back_to_legacy_path(self):
+        import audio_store
+        from b2_storage import B2QuotaError, B2TrackUnmapped
+        from library import Library
+
+        self.library.audio_info = lambda track_id: ("track.mp3", 100, "legacy-path")
+        adapter = FakeB2ArtworkAdapter(self.library)
+        with (
+            patch.object(adapter, "track_audio_bytes", create=True) as read,
+            patch.object(audio_store, "read_range", side_effect=audio_store.SupabaseStoragePaymentRequired("HTTP 402")) as legacy,
+        ):
+            read.side_effect = B2QuotaError("egress exhausted")
+            with self.assertRaises(B2QuotaError):
+                Library.embedded_cover(self.library, "owned-track", b2_adapter=adapter)
+            legacy.assert_not_called()
+            read.side_effect = B2TrackUnmapped("unmapped")
+            with self.assertRaises(audio_store.SupabaseStoragePaymentRequired):
+                Library.embedded_cover(self.library, "owned-track", b2_adapter=adapter)
+            legacy.assert_called_once_with("legacy-path", 0, 99)
 
     def test_rejects_non_image_oversized_and_unsupported_format(self) -> None:
         non_image = self.client.put(
@@ -315,7 +413,7 @@ class TrackCoverApiTests(unittest.TestCase):
         self.assertTrue(response.json()["pending"])
         self.assertEqual(
             response.json()["covers"]["owned-track"]["cover_url"],
-            "/api/tracks/owned-track/cover",
+            f"/api/tracks/owned-track/cover?v={self.library.get('owned-track').media_version}",
         )
         schedule.assert_called_once()
         self.assertEqual(schedule.call_args.args[1:], ("user-a", "owned-track"))

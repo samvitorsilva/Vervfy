@@ -1,4 +1,4 @@
-"""Guarded, forward-only production upgrade from storage revision 0038 to 0039."""
+"""Guarded, forward-only production upgrade from storage revision 0039 to 0040."""
 
 from __future__ import annotations
 
@@ -20,10 +20,10 @@ if __package__ in (None, ""):
 core = importlib.import_module("scripts.storage_production_migration")
 
 B2_BASE_REVISION = "0034_storage_byte_reservations"
-B2_START_REVISION = "0038_b2_direct_upload"
-B2_TARGET_REVISION = "0039_b2_artwork_mappings"
+B2_START_REVISION = "0039_b2_artwork_mappings"
+B2_TARGET_REVISION = "0040_atomic_artwork_tombstones"
 B2_AUTHORIZATION = f"{B2_START_REVISION}..{B2_TARGET_REVISION}"
-B2_MIGRATION_COUNT = 39
+B2_MIGRATION_COUNT = 40
 LIFECYCLE_OWNER = "vervfy_storage_lifecycle_owner"
 
 
@@ -38,14 +38,15 @@ def validate_b2_migration_chain() -> None:
     script = ScriptDirectory.from_config(AlembicConfig(str(core.ROOT / "alembic.ini")))
     chain = list(script.walk_revisions())
     expected = (
-        (B2_TARGET_REVISION, "0038_b2_direct_upload"),
+        (B2_TARGET_REVISION, "0039_b2_artwork_mappings"),
+        ("0039_b2_artwork_mappings", "0038_b2_direct_upload"),
         ("0038_b2_direct_upload", "0037_b2_track_runtime_api"),
         ("0037_b2_track_runtime_api", "0036_b2_disabled"),
         ("0036_b2_disabled", "0035_storage_providers"),
         ("0035_storage_providers", B2_BASE_REVISION),
     )
     if script.get_heads() != [B2_TARGET_REVISION] or len(chain) != B2_MIGRATION_COUNT:
-        raise B2MigrationBlocked("Local history must end at the reviewed 0039 revision")
+        raise B2MigrationBlocked("Local history must end at the reviewed 0040 revision")
     by_revision = {item.revision: item.down_revision for item in chain}
     if any(by_revision.get(revision) != parent for revision, parent in expected):
         raise B2MigrationBlocked("B2 migration revisions are not the approved linear chain")
@@ -56,7 +57,7 @@ def load_b2_target(env=None):
     values = os.environ if env is None else env
     if values.get("VERVFY_PRODUCTION_START_REVISION") != B2_START_REVISION:
         raise B2MigrationBlocked(
-            "VERVFY_PRODUCTION_START_REVISION must be exactly 0038_b2_direct_upload"
+            "VERVFY_PRODUCTION_START_REVISION must be exactly 0039_b2_artwork_mappings"
         )
     if values.get("VERVFY_B2_ENABLED", "0") != "0":
         raise B2MigrationBlocked("B2 must remain disabled during the migration")
@@ -72,7 +73,7 @@ def load_b2_target(env=None):
 
 def _target_preflight(connection, target) -> None:
     if target.start_revision != B2_START_REVISION:
-        raise B2MigrationBlocked("B2 migration accepts only the exact 0038 source revision")
+        raise B2MigrationBlocked("B2 migration accepts only the exact 0039 source revision")
     try:
         core.preflight(
             connection,
@@ -85,7 +86,7 @@ def _target_preflight(connection, target) -> None:
 
 
 def _verify_b2_start_state(connection) -> None:
-    """Fail closed unless 0038 has the reviewed disabled B2 schema and grants."""
+    """Fail closed unless 0039 has the reviewed disabled B2 schema and grants."""
     with connection.begin():
         connection.exec_driver_sql("SET TRANSACTION READ ONLY")
         connection.exec_driver_sql(f"SET LOCAL ROLE {LIFECYCLE_OWNER}")
@@ -100,7 +101,7 @@ def _verify_b2_start_state(connection) -> None:
             157_286_400, 250_000_000, 1_000_000_000, 100_000_000, 500_000_000,
         )
         if policy is None or tuple(policy) != expected_policy:
-            raise B2MigrationBlocked("0038 B2 policy must match disabled safe defaults")
+            raise B2MigrationBlocked("0039 B2 policy must match disabled safe defaults")
         connection.exec_driver_sql("RESET ROLE")
 
         tables = connection.execute(text("""
@@ -110,10 +111,10 @@ def _verify_b2_start_state(connection) -> None:
             WHERE n.nspname='vervfy_b2' AND c.relkind='r'
             ORDER BY c.relname
         """)).all()
-        if {row.relname for row in tables} != {"policy", "objects", "egress", "track_objects"} or any(
+        if {row.relname for row in tables} != {"policy", "objects", "egress", "track_objects", "artwork_objects"} or any(
             not row.relrowsecurity or not row.relforcerowsecurity for row in tables
         ):
-            raise B2MigrationBlocked("0038 B2 tables must all have enabled and forced RLS")
+            raise B2MigrationBlocked("0039 B2 tables must all have enabled and forced RLS")
 
         direct_table_access = connection.execute(text("""
             SELECT c.relname
@@ -133,8 +134,8 @@ def _verify_b2_start_state(connection) -> None:
             "SELECT pg_catalog.to_regprocedure('vervfy_b2.link_ready_track(text,uuid)')"
         )).scalar_one()
         if link_function is None:
-            raise B2MigrationBlocked("0038 must contain link_ready_track")
-        _verify_b2_quota_triggers(connection)
+            raise B2MigrationBlocked("0039 must contain link_ready_track")
+        _verify_b2_quota_triggers(connection, include_artwork=True)
 
 
 def _verify_b2_quota_triggers(connection, *, include_artwork: bool = False) -> None:
@@ -376,6 +377,7 @@ def _verify_b2_postflight(connection, before) -> None:
         ("reserve_track_artwork", "p_id uuid, p_track text, p_size bigint, p_digest text, p_content_type text"),
         ("get_track_artwork", "p_track text"),
         ("reset_track_artwork", "p_track text"),
+        ("reset_track_artwork_if_version", "p_track text, p_version uuid"),
     }
     granted = {(row.proname, row.args) for row in procedures if row.allowed}
     if granted != allowed:
@@ -396,7 +398,8 @@ def _verify_b2_postflight(connection, before) -> None:
             'vervfy_b2.reserve_track_artwork(uuid,text,bigint,text,text)'::regprocedure,
             'vervfy_b2.get_track_artwork(text)'::regprocedure,
             'vervfy_b2.reset_track_artwork(text)'::regprocedure,
-            'vervfy_b2.guard_artwork_link()'::regprocedure
+            'vervfy_b2.guard_artwork_link()'::regprocedure,
+            'vervfy_b2.reset_track_artwork_if_version(text,uuid)'::regprocedure
         )
         ORDER BY p.proname
     """), {"owner": LIFECYCLE_OWNER}).all()
@@ -405,6 +408,7 @@ def _verify_b2_postflight(connection, before) -> None:
         ("guard_artwork_link", LIFECYCLE_OWNER, False, False, True, False),
         ("reserve_track_artwork", LIFECYCLE_OWNER, True, False, True, False),
         ("reset_track_artwork", LIFECYCLE_OWNER, True, False, True, False),
+        ("reset_track_artwork_if_version", LIFECYCLE_OWNER, True, False, True, False),
     ]
     if [tuple(row) for row in artwork_function_acl] != expected_artwork_function_acl:
         raise B2MigrationBlocked("0039 artwork function ownership or EXECUTE ACL differs")
@@ -495,7 +499,7 @@ def main(argv=None) -> int:
         validate_b2_migration_chain()
         if args.operation == "check":
             run_check(target)
-            print("Read-only production B2 preflight passed at revision 0038")
+            print("Read-only production B2 preflight passed at revision 0039")
         else:
             if args.authorize_production_migration != B2_AUTHORIZATION:
                 raise B2MigrationBlocked("Migration authorization boundary mismatch")
@@ -504,7 +508,7 @@ def main(argv=None) -> int:
                 args.authorization_expires_at,
                 writers_paused=args.confirm_storage_writers_paused,
             )
-            print("Production B2 migration completed at revision 0039; policy remains disabled")
+            print("Production B2 migration completed at revision 0040; policy remains disabled")
         return 0
     except core.MigrationBlocked as exc:
         print(f"BLOCKED: {exc}", file=sys.stderr)
