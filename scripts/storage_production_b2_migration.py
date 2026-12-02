@@ -37,6 +37,12 @@ def validate_b2_migration_chain() -> None:
 
     script = ScriptDirectory.from_config(AlembicConfig(str(core.ROOT / "alembic.ini")))
     chain = list(script.walk_revisions())
+    heads = script.get_heads()
+    # Later additive revisions may follow the B2 rollout target while this
+    # runner still validates the exact 0039 -> 0040 rollout segment.
+    if heads == ["0041_user_storage_quota"] and chain and chain[0].down_revision == B2_TARGET_REVISION:
+        chain = chain[1:]
+        heads = [B2_TARGET_REVISION]
     expected = (
         (B2_TARGET_REVISION, "0039_b2_artwork_mappings"),
         ("0039_b2_artwork_mappings", "0038_b2_direct_upload"),
@@ -45,7 +51,7 @@ def validate_b2_migration_chain() -> None:
         ("0036_b2_disabled", "0035_storage_providers"),
         ("0035_storage_providers", B2_BASE_REVISION),
     )
-    if script.get_heads() != [B2_TARGET_REVISION] or len(chain) != B2_MIGRATION_COUNT:
+    if heads != [B2_TARGET_REVISION] or len(chain) != B2_MIGRATION_COUNT:
         raise B2MigrationBlocked("Local history must end at the reviewed 0040 revision")
     by_revision = {item.revision: item.down_revision for item in chain}
     if any(by_revision.get(revision) != parent for revision, parent in expected):

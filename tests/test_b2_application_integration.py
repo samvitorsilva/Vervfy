@@ -15,8 +15,9 @@ from b2_routes import artwork_account_enabled, build_router, build_track_router
 from b2_storage import (
     B2Error,
     B2QuotaError,
-    B2TrackUnmapped,
     B2StorageAdapter,
+    B2TrackUnmapped,
+    B2UploadNotStarted,
     Object,
     PlaybackSigner,
     PostgresLedger,
@@ -604,6 +605,86 @@ class B2ApplicationIntegrationTests(unittest.TestCase):
                 )
             )
         self.assertEqual(result.exception.status_code, 413)
+
+    def test_library_upload_falls_back_to_supabase_after_b2_provider_failure(self):
+        from fastapi import BackgroundTasks
+
+        track = SimpleNamespace(
+            id="fallback-track", title="Song", artist="Artist", album="Album",
+            duration=1, custom_lyrics=None, has_cover=False,
+            cover_source="generated", cover_url=None, media_version=uuid.uuid4(),
+        )
+        library = SimpleNamespace(
+            add_upload_file=Mock(side_effect=[B2UploadNotStarted("provider unavailable"), track])
+        )
+        request = self.request(FastAPI())
+        with (
+            patch.object(server, "get_library", return_value=library),
+            patch.object(server, "run_in_threadpool", side_effect=lambda fn, *a, **kw: fn(*a, **kw)),
+            patch.object(server, "_upload_preflight", return_value=("fallback-track", 0, 0, False)),
+            patch.object(server, "async_uploads", False),
+            patch.object(server, "schedule_cover_resolution"),
+            patch.dict("os.environ", {
+                "VERVFY_B2_ENABLED": "1", "VERVFY_B2_ACCOUNT_ALLOWLIST": "a",
+            }),
+        ):
+            request.app.state.b2_storage_adapter = self.adapter
+            result = asyncio.run(server.upload_track(
+                request, BackgroundTasks(), SyntheticUploadFile(DATA), {"id": "a"}, None
+            ))
+
+        self.assertEqual(result["id"], "fallback-track")
+        self.assertEqual(library.add_upload_file.call_count, 2)
+        self.assertIs(library.add_upload_file.call_args_list[0].kwargs["b2_adapter"], self.adapter)
+        self.assertNotIn("b2_adapter", library.add_upload_file.call_args_list[1].kwargs)
+
+    def test_library_upload_does_not_fallback_around_b2_quota(self):
+        from fastapi import BackgroundTasks
+
+        library = SimpleNamespace(
+            add_upload_file=Mock(side_effect=B2QuotaError("shared quota reached"))
+        )
+        request = self.request(FastAPI())
+        with (
+            patch.object(server, "get_library", return_value=library),
+            patch.object(server, "run_in_threadpool", side_effect=lambda fn, *a, **kw: fn(*a, **kw)),
+            patch.object(server, "_upload_preflight", return_value=("track", 0, 0, False)),
+            patch.object(server, "async_uploads", False),
+            patch.dict("os.environ", {
+                "VERVFY_B2_ENABLED": "1", "VERVFY_B2_ACCOUNT_ALLOWLIST": "a",
+            }),
+        ):
+            request.app.state.b2_storage_adapter = self.adapter
+            with self.assertRaises(HTTPException) as raised:
+                asyncio.run(server.upload_track(
+                    request, BackgroundTasks(), SyntheticUploadFile(DATA), {"id": "a"}, None
+                ))
+        self.assertEqual(raised.exception.status_code, 413)
+        self.assertEqual(library.add_upload_file.call_count, 1)
+
+    def test_library_upload_does_not_fallback_after_ambiguous_b2_failure(self):
+        from fastapi import BackgroundTasks
+
+        library = SimpleNamespace(
+            add_upload_file=Mock(side_effect=B2Error("upload completion unknown"))
+        )
+        request = self.request(FastAPI())
+        with (
+            patch.object(server, "get_library", return_value=library),
+            patch.object(server, "run_in_threadpool", side_effect=lambda fn, *a, **kw: fn(*a, **kw)),
+            patch.object(server, "_upload_preflight", return_value=("track", 0, 0, False)),
+            patch.object(server, "async_uploads", False),
+            patch.dict("os.environ", {
+                "VERVFY_B2_ENABLED": "1", "VERVFY_B2_ACCOUNT_ALLOWLIST": "a",
+            }),
+        ):
+            request.app.state.b2_storage_adapter = self.adapter
+            with self.assertRaises(HTTPException) as raised:
+                asyncio.run(server.upload_track(
+                    request, BackgroundTasks(), SyntheticUploadFile(DATA), {"id": "a"}, None
+                ))
+        self.assertEqual(raised.exception.status_code, 502)
+        self.assertEqual(library.add_upload_file.call_count, 1)
 
 
 

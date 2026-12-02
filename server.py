@@ -58,7 +58,7 @@ import upload_queue
 from b2_routes import account_enabled as b2_account_enabled
 from b2_routes import build_router as build_b2_router
 from b2_routes import issue_track_lease as issue_b2_track_lease
-from b2_storage import B2ArtworkConflict, B2Error, B2QuotaError
+from b2_storage import B2ArtworkConflict, B2Error, B2QuotaError, B2UploadNotStarted
 from b2_storage import configured_adapter as configured_b2_adapter
 from runtime_environment import runtime_environment
 
@@ -606,7 +606,7 @@ def configure_b2_adapter() -> None:
         log.warning("B2 remains disabled: %s", exc)
 
 
-USER_QUOTA_BYTES = int(os.environ.get("VERVFY_USER_QUOTA_MB", "150")) * 1024 * 1024
+USER_QUOTA_BYTES = min(int(os.environ.get("VERVFY_USER_QUOTA_MB", "1024")), 1024) * 1024 * 1024
 MAX_TRACKS_PER_USER = int(os.environ.get("VERVFY_MAX_TRACKS_PER_USER", "200"))
 MAX_PROFILE_PHOTO_BYTES = 5 * 1024 * 1024
 MAX_PROFILE_PHOTO_DIMENSION = 8192
@@ -4536,9 +4536,8 @@ async def upload_track(
         adapter = None
         if b2_account_enabled(user["id"]):
             adapter = getattr(request.app.state, "b2_storage_adapter", None)
-            if adapter is None:
-                raise HTTPException(503, "B2 storage unavailable")
-            log.info("Library upload routed to B2")
+            if adapter is not None:
+                log.info("Library upload routed to B2")
         if async_uploads and adapter is None:
             # Use the same content parser as synchronous uploads before any
             # untrusted bytes enter durable staging storage.
@@ -4563,14 +4562,35 @@ async def upload_track(
             await run_in_threadpool(_queue_staged_upload, job_id, user["id"], filename, audio_path)
             return {"id": job_id, "status": "processing"}
         try:
-            track = await run_in_threadpool(
-                library.add_upload_file,
-                filename,
-                audio_path,
-                quota_bytes=USER_QUOTA_BYTES,
-                max_tracks=MAX_TRACKS_PER_USER,
-                **({"b2_adapter": adapter} if adapter is not None else {}),
-            )
+            try:
+                track = await run_in_threadpool(
+                    library.add_upload_file,
+                    filename,
+                    audio_path,
+                    quota_bytes=USER_QUOTA_BYTES,
+                    max_tracks=MAX_TRACKS_PER_USER,
+                    **({"b2_adapter": adapter} if adapter is not None else {}),
+                )
+            except B2QuotaError:
+                raise
+            except B2UploadNotStarted:
+                # This error is emitted only before B2 object-store I/O. All
+                # later failures may have stored an object and must not retry.
+                if adapter is None:
+                    raise
+                try:
+                    audio_store.require_supabase_storage_available()
+                except audio_store.StorageError:
+                    raise HTTPException(503, "Audio storage unavailable") from None
+                log.warning("B2 upload failed; retrying through Supabase")
+                track = await run_in_threadpool(
+                    library.add_upload_file,
+                    filename,
+                    audio_path,
+                    quota_bytes=USER_QUOTA_BYTES,
+                    max_tracks=MAX_TRACKS_PER_USER,
+                )
+                adapter = None
         except B2QuotaError:
             raise HTTPException(413, "Storage or transfer quota reached") from None
         except B2Error:

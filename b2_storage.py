@@ -72,6 +72,10 @@ class B2Error(RuntimeError):
     pass
 
 
+class B2UploadNotStarted(B2Error):
+    """B2 rejected an upload before an object allocation or network write."""
+
+
 class B2TrackUnmapped(B2Error):
     """The account has no ready audio mapping for this track."""
 
@@ -603,10 +607,17 @@ class B2StorageAdapter:
         return self._read(obj)
 
     def _upload(self, owner, data, content_type, track_id):
-        if track_id is None:
-            obj = self.ledger.reserve(owner, data, content_type)
-        else:
-            obj = self.ledger.reserve_track(owner, track_id, data, content_type)
+        try:
+            if track_id is None:
+                obj = self.ledger.reserve(owner, data, content_type)
+            else:
+                obj = self.ledger.reserve_track(owner, track_id, data, content_type)
+        except B2QuotaError:
+            raise
+        except B2Error:
+            # Reservation failures are known to precede object-store I/O.
+            # Once an allocation exists, every failure is potentially ambiguous.
+            raise B2UploadNotStarted("B2 upload was not started") from None
         version = self._upload_verified(obj, data)
         try:
             self.ledger.ready(obj, version)

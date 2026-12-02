@@ -18,7 +18,7 @@ from urllib.parse import urlsplit
 
 from PIL import Image, ImageDraw, ImageFilter, ImageOps
 
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import func, or_, select, update, text
 from sqlalchemy.orm import load_only
 
 import audio_store
@@ -429,6 +429,8 @@ class Library:
             duplicate = s.get(TrackRecord, {"id": track_id, "user_id": self.user_id})
             if duplicate is None:
                 duplicate = self._find_duplicate_recording(s, title, artist, duration)
+            if duplicate is not None and job_context is None:
+                return self._track(duplicate)
             if duplicate is not None and job_context is not None:
                 # A queued duplicate needs no second audio object. Complete its
                 # fenced job while retaining the staged allocation for cleanup.
@@ -463,6 +465,21 @@ class Library:
                     )
                 if quota_bytes is not None and current_bytes + size_bytes > quota_bytes:
                     raise UploadQuotaExceeded()
+
+        # Commit the claim before any provider allocation. Claims never expire:
+        # a crashed or ambiguous attempt must be reconciled, never reallocated.
+        with tenant_session(self.user_id) as s:
+            storage_lifecycle.bound_transaction(s)
+            if s.bind.dialect.name == "postgresql":
+                claimed = s.execute(text(
+                    "SELECT vervfy_storage.claim_recording(:content,:title,:artist,:duration)"
+                ), {"content": track_id, "title": _normalized_track_metadata(title),
+                    "artist": _normalized_track_metadata(artist), "duration": duration}).scalar_one()
+                if not claimed:
+                    raise audio_store.StorageError(
+                        "Recording upload already claimed; retry requires reconciliation"
+                    )
+                s.commit()
 
         storage_path=None
         cover_path=None

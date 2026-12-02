@@ -317,7 +317,29 @@ def rollout(env):
 def main(argv=()) -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--rollout", action="store_true")
+    parser.add_argument(
+        "--quota-0041",
+        action="store_true",
+        help="launch the guarded 0040 to 0041 quota migration",
+    )
+    parser.add_argument("--upgrade", action="store_true", help="apply 0041 after all gates pass")
+    parser.add_argument(
+        "--acknowledge-no-backup",
+        action="store_true",
+        help="with --quota-0041, require PROCEED-WITHOUT-BACKUP instead of backup verification",
+    )
     args = parser.parse_args(argv)
+    if args.acknowledge_no_backup and not args.quota_0041:
+        parser.error("--acknowledge-no-backup requires --quota-0041")
+    if args.quota_0041:
+        from scripts import interactive_quota_migration
+
+        quota_args = ["--upgrade"] if args.upgrade else []
+        if args.acknowledge_no_backup:
+            quota_args.append("--acknowledge-no-backup")
+        return interactive_quota_migration.main(quota_args)
+    if args.upgrade:
+        parser.error("--upgrade requires --quota-0041")
     try:
         if args.rollout:
             if not sys.stdin.isatty():

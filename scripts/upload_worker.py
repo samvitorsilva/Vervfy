@@ -25,7 +25,7 @@ from library import Library, StaleUploadOperation
 
 log = logging.getLogger("vervfy.upload_worker")
 MAX_BYTES = int(os.environ.get("VERVFY_MAX_UPLOAD_MB", "50")) * 1024 * 1024
-QUOTA_BYTES = int(os.environ.get("VERVFY_USER_QUOTA_MB", "150")) * 1024 * 1024
+QUOTA_BYTES = min(int(os.environ.get("VERVFY_USER_QUOTA_MB", "1024")), 1024) * 1024 * 1024
 MAX_TRACKS = int(os.environ.get("VERVFY_MAX_TRACKS_PER_USER", "200"))
 MAX_ATTEMPTS = 3
 

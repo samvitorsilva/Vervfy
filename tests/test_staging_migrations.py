@@ -23,7 +23,7 @@ from sqlalchemy.exc import DBAPIError
 from alembic import command
 
 ROOT = Path(__file__).resolve().parents[1]
-HEAD = "0039_b2_artwork_mappings"
+HEAD = "0041_user_storage_quota"
 POSTGRES_TEST_PORT = 55432
 PRE_ACCOUNT_MIGRATION_HEAD = "0020_playlist_last_played"
 ACCOUNT_TABLES = {
@@ -53,7 +53,7 @@ class MigrationChainTests(unittest.TestCase):
         script = ScriptDirectory.from_config(Config(str(ROOT / "alembic.ini")))
         self.assertEqual(script.get_heads(), [HEAD])
         chain = list(script.walk_revisions())
-        self.assertEqual(len(chain), 39)
+        self.assertEqual(len(chain), 41)
         for newer, older in itertools.pairwise(chain):
             self.assertEqual(newer.down_revision, older.revision)
         self.assertIsNone(chain[-1].down_revision)
@@ -99,6 +99,8 @@ class MigrationChainTests(unittest.TestCase):
             "0025_track_cover_sources.py",
             "0026_application_runtime_grants.py",
             "0039_b2_artwork_mappings.py",
+            "0040_atomic_artwork_tombstones.py",
+            "0041_user_storage_quota.py",
         ):
             with self.assertRaisesRegex(RuntimeError, "forward-only"):
                 migration(name).downgrade()
@@ -342,10 +344,15 @@ class StagingPostgresTests(unittest.TestCase):
                 "MIGRATION_DATABASE_URL": cls.migration_url,
             },
         ):
-            command.upgrade(
-                Config(str(ROOT / "alembic.ini")),
-                getattr(cls, "migration_target", "head"),
-            )
+            config = Config(str(ROOT / "alembic.ini"))
+            target = getattr(cls, "migration_target", "head")
+            if target == "head":
+                # Exercise a real 0040 -> 0041 upgrade with the pre-existing
+                # rows in place, then leave the shared fixture at current head.
+                command.upgrade(config, "0040_atomic_artwork_tombstones")
+                command.upgrade(config, "0041_user_storage_quota")
+            else:
+                command.upgrade(config, target)
 
     @staticmethod
     def account_snapshot(connection):
@@ -381,6 +388,17 @@ class StagingPostgresTests(unittest.TestCase):
         self.assertEqual(self.account_snapshot(self.c), self.pre_upgrade_snapshot)
         self.assertEqual(
             self.sql("SELECT version_num FROM alembic_version").scalar_one(), HEAD
+        )
+        self.assertEqual(
+            tuple(self.sql(
+                "SELECT tenant_limit_bytes,total_limit_bytes "
+                "FROM vervfy_storage.quota_policy WHERE id=1"
+            ).one()),
+            (1_073_741_824, 10_737_418_240),
+        )
+        self.assertEqual(
+            self.sql("SELECT tenant_limit FROM vervfy_b2.policy WHERE id=1").scalar_one(),
+            1_073_741_824,
         )
 
         constraints = self.c.execute(

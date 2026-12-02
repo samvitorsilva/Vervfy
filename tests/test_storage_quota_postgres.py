@@ -149,6 +149,37 @@ class StorageQuotaPostgresTests(unittest.TestCase):
                 15,
             )
 
+    def test_concurrent_admission_respects_increased_one_gibibyte_limit(self):
+        quota = 1024 * 1024 * 1024
+        with self.engine.begin() as c:
+            c.execute(
+                sa.text(
+                    "UPDATE vervfy_storage.quota_policy "
+                    "SET tenant_limit_bytes=:quota,total_limit_bytes=:global"
+                ),
+                {"quota": quota, "global": 2 * quota},
+            )
+        barrier = threading.Barrier(2)
+
+        def attempt():
+            barrier.wait(timeout=5)
+            try:
+                self.reserve(size=700 * 1024 * 1024, limit=quota)
+                return True
+            except DBAPIError:
+                return False
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(lambda _: attempt(), range(2)))
+        self.assertEqual(sorted(results), [False, True])
+        with self.engine.connect() as c:
+            self.assertEqual(
+                c.exec_driver_sql(
+                    "SELECT sum(reserved_bytes) FROM vervfy_storage.objects"
+                ).scalar_one(),
+                700 * 1024 * 1024,
+            )
+
     def test_rolled_back_reservation_never_charged(self):
         with self.runtime.connect() as c:
             transaction = c.begin()
@@ -252,3 +283,26 @@ class StorageQuotaPostgresTests(unittest.TestCase):
                     ).scalar_one()
                 )
                 transaction.rollback()
+
+    def test_durable_recording_claims_serialize_and_isolate_tenants(self):
+        barrier = threading.Barrier(2)
+        content = uuid.uuid4().hex * 2
+
+        def claim(actor, digest, duration=100):
+            with self.runtime.begin() as c:
+                c.execute(sa.text("SELECT set_config('app.current_user_id',:actor,true)"), {"actor": actor})
+                return c.execute(sa.text(
+                    "SELECT vervfy_storage.claim_recording(:digest,:title,'artist',:duration)"
+                ), {"digest": digest, "title": content, "duration": duration}).scalar_one()
+
+        def attempt(index):
+            barrier.wait(timeout=5)
+            return claim('a', str(index) * 64, 100 + index)
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            self.assertEqual(sorted(pool.map(attempt, range(2))), [False, True])
+        # A disconnected process cannot reclaim the committed obligation.
+        self.assertFalse(claim('a', content, 101))
+        self.assertTrue(claim('b', content, 101))
+        with self.assertRaises(DBAPIError), self.runtime.begin() as c:
+            c.exec_driver_sql("DELETE FROM vervfy_storage.recording_claims")

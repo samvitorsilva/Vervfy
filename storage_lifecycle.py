@@ -256,7 +256,7 @@ def _reserve(user_id, kind, extension, size):
                     "kind": kind,
                     "ext": extension,
                     "size": size,
-                    "limit": int(os.environ.get("VERVFY_USER_QUOTA_MB", "150"))
+                    "limit": min(int(os.environ.get("VERVFY_USER_QUOTA_MB", "1024")), 1024)
                     * 1024
                     * 1024,
                 },

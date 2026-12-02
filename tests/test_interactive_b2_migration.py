@@ -10,6 +10,55 @@ from scripts import interactive_b2_migration as interactive
 
 
 class InteractiveB2MigrationTests(unittest.TestCase):
+    def test_quota_flag_dispatches_to_0041_launcher(self):
+        with patch("scripts.interactive_quota_migration.main", return_value=7) as quota:
+            self.assertEqual(interactive.main(["--quota-0041", "--upgrade"]), 7)
+        quota.assert_called_once_with(["--upgrade"])
+
+    def test_no_backup_flag_is_forwarded_for_check_and_upgrade(self):
+        for upgrade in ([], ["--upgrade"]):
+            with self.subTest(upgrade=upgrade), patch(
+                "scripts.interactive_quota_migration.main", return_value=7
+            ) as quota:
+                self.assertEqual(interactive.main(
+                    ["--quota-0041", *upgrade, "--acknowledge-no-backup"]
+                ), 7)
+                quota.assert_called_once_with([*upgrade, "--acknowledge-no-backup"])
+
+    def test_no_backup_flag_requires_quota_mode_before_any_access(self):
+        for mode in ([], ["--rollout"]):
+            with (
+                self.subTest(mode=mode),
+                patch.object(interactive, "_environment") as environment,
+                self.assertRaises(SystemExit) as stopped,
+            ):
+                interactive.main([*mode, "--acknowledge-no-backup"])
+            self.assertEqual(stopped.exception.code, 2)
+            environment.assert_not_called()
+
+    def test_no_backup_dispatch_requires_exact_acknowledgment_and_writer_gate(self):
+        from scripts import interactive_quota_migration as quota
+
+        for responses, expected_prompts in (
+            (["yes"], 1),
+            (["PROCEED-WITHOUT-BACKUP", "not-stopped"], 2),
+        ):
+            with (
+                self.subTest(responses=responses),
+                patch.object(quota.sys.stdin, "isatty", return_value=True),
+                patch.object(quota, "_environment", return_value=({}, "url")),
+                patch.object(quota, "_ask", side_effect=responses) as ask,
+                patch.object(quota.runner.core, "load_target") as load_target,
+                patch.object(quota.runner, "run") as run,
+            ):
+                self.assertEqual(interactive.main([
+                    "--quota-0041", "--upgrade", "--acknowledge-no-backup"
+                ]), 1)
+            self.assertEqual(ask.call_count, expected_prompts)
+            self.assertIn("PROCEED-WITHOUT-BACKUP", ask.call_args_list[0].args[0])
+            load_target.assert_not_called()
+            run.assert_not_called()
+
     def test_health_and_exact_paused_response_are_required(self):
         health = unittest.mock.MagicMock()
         health.__enter__.return_value.status = 200
