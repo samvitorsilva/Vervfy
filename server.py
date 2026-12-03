@@ -4438,6 +4438,7 @@ def list_tracks(user=Depends(require_api_user)) -> dict:
 @app.get("/api/tracks/covers")
 def track_covers(
     background_tasks: BackgroundTasks,
+    request: Request,
     user=Depends(require_api_user),
 ) -> dict:
     """Return saved covers and queue missing/generated covers through the full chain."""
@@ -4459,6 +4460,8 @@ def track_covers(
     results: dict[str, dict[str, object]] = {}
     pending = False
     tracks = get_library(user["id"]).list_tracks()
+    audio_adapter = _b2_audio_adapter(request, user["id"])
+    artwork_adapter = _b2_artwork_adapter(request, user["id"])
     for track in tracks:
         missing = (
             track.cover_source in {None, "generated", "placeholder", "unknown"}
@@ -4471,6 +4474,8 @@ def track_covers(
                     background_tasks,
                     user["id"],
                     track.id,
+                    b2_adapter=audio_adapter,
+                    artwork_adapter=artwork_adapter,
                     lookup_audiodb=audiodb_queue.lookup_track_cover,
                     prefer_audiodb=True,
                 )

@@ -9,6 +9,8 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 from PIL import Image
+from starlette.background import BackgroundTasks
+from starlette.requests import Request
 
 os.environ.setdefault("VERVFY_SECRET_KEY", "test-only-vervfy-session-secret")
 
@@ -406,17 +408,34 @@ class TrackCoverApiTests(unittest.TestCase):
         self.assertEqual(removed.json()["cover_source"], "placeholder")
 
     def test_cover_lookup_schedules_the_shared_chain(self) -> None:
-        with patch.object(server, "schedule_cover_resolution") as schedule:
-            response = self.client.get("/api/tracks/covers")
+        audio_adapter = object()
+        artwork_adapter = object()
+        request = Request({
+            "type": "http",
+            "method": "GET",
+            "path": "/api/tracks/covers",
+            "headers": [],
+            "query_string": b"",
+            "app": server.app,
+        })
+        with (
+            patch.object(server, "_b2_audio_adapter", return_value=audio_adapter),
+            patch.object(server, "_b2_artwork_adapter", return_value=artwork_adapter),
+            patch.object(server, "schedule_cover_resolution") as schedule,
+        ):
+            response = server.track_covers(
+                BackgroundTasks(), request, {"id": "user-a"}
+            )
 
-        self.assertEqual(response.status_code, 200, response.text)
-        self.assertTrue(response.json()["pending"])
+        self.assertTrue(response["pending"])
         self.assertEqual(
-            response.json()["covers"]["owned-track"]["cover_url"],
+            response["covers"]["owned-track"]["cover_url"],
             f"/api/tracks/owned-track/cover?v={self.library.get('owned-track').media_version}",
         )
         schedule.assert_called_once()
         self.assertEqual(schedule.call_args.args[1:], ("user-a", "owned-track"))
+        self.assertIs(schedule.call_args.kwargs["b2_adapter"], audio_adapter)
+        self.assertIs(schedule.call_args.kwargs["artwork_adapter"], artwork_adapter)
 
     def test_embedded_cover_is_not_queued_or_overwritten(self) -> None:
         track = self.library.get("owned-track")
