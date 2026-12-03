@@ -5204,7 +5204,7 @@ def track_playback_lease(
         b2_lease = issue_b2_track_lease(b2_adapter, track_id, request, user, purpose=purpose)
         if b2_lease is not None:
             return b2_lease
-    if not audio_security.enabled(user["id"]):
+    if not (audio_security.enabled(user["id"]) or b2_account_enabled(user["id"])):
         raise HTTPException(status_code=404, detail="Not found")
     # Renewal must never create objects, change references, or bypass a writer pause.
     if not info.storage_path:

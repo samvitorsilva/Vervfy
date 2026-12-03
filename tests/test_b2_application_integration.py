@@ -443,6 +443,45 @@ class B2ApplicationIntegrationTests(unittest.TestCase):
             response = server.track_playback_lease(track_id, self.request(app, {"sid": "sid"}), {"id": "a"})
         self.assertIn(b"/supabase", response.body)
 
+    def test_b2_canary_routes_ready_held_supabase_only_and_b2_only_tracks(self):
+        ready = hashlib.sha256(DATA).hexdigest()
+        b2_only_data = b"b2-only-audio-content"
+        b2_only = hashlib.sha256(b2_only_data).hexdigest()
+        self.adapter.upload_for_track("a", ready, DATA, "audio/mpeg")
+        self.adapter.upload_for_track("a", b2_only, b2_only_data, "audio/mpeg")
+        paths = {ready: "supabase/ready", "held": "supabase/held", "supabase-only": "supabase/only", b2_only: None}
+        library = SimpleNamespace(
+            audio_info=lambda track: SimpleNamespace(storage_path=paths[track]) if track in paths else None
+        )
+        app = FastAPI()
+        app.state.b2_storage_adapter = self.adapter
+        request = self.request(app, {"sid": "canary-session"})
+        with (
+            patch.object(server, "get_library", return_value=library),
+            patch.object(server.audio_security, "enabled", return_value=False),
+            patch.object(server.audio_store, "create_audio_lease", side_effect=lambda path: {"url": f"/storage/v1/object/sign/{path}"}) as fallback,
+            patch.dict("os.environ", {
+                "VERVFY_B2_ENABLED": "1",
+                "VERVFY_B2_ACCOUNT_ALLOWLIST": "a",
+                "VERVFY_B2_OFFLINE_ENABLED": "1",
+            }),
+        ):
+            ready_response = server.track_playback_lease(ready, request, {"id": "a"})
+            self.assertIn(b'"provider": "b2"', ready_response.body)
+            held_response = server.track_playback_lease("held", request, {"id": "a"})
+            self.assertIn(b"/storage/v1/object/sign/supabase/held", held_response.body)
+            fallback_response = server.track_playback_lease("supabase-only", request, {"id": "a"})
+            self.assertIn(b"/storage/v1/object/sign/supabase/only", fallback_response.body)
+            offline_response = server.track_playback_lease(b2_only, request, {"id": "a"}, purpose="offline")
+            self.assertIn(b'"provider": "b2"', offline_response.body)
+            self.assertIn(b"purpose=offline", offline_response.body)
+            self.assertEqual(fallback.call_count, 2)
+
+            del self.adapter.tracks[("a", b2_only)]
+            with self.assertRaises(HTTPException) as unavailable:
+                server.track_playback_lease(b2_only, request, {"id": "a"})
+            self.assertEqual(unavailable.exception.status_code, 409)
+
     def test_degraded_supabase_track_does_not_fall_through_to_b2_or_inline_audio(self):
         server.audio_store.set_supabase_storage_available(False)
         library = SimpleNamespace(
