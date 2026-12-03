@@ -14,6 +14,7 @@ from sqlalchemy.engine import URL
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from scripts import b2_transfer_migration as transfer_runner
 from scripts import storage_quota_migration as runner
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -28,7 +29,7 @@ def _ask(prompt: str) -> str:
     return value
 
 
-def _environment() -> tuple[dict[str, str], str]:
+def _environment(selected_runner=runner) -> tuple[dict[str, str], str]:
     mode = _ask("Connection mode (direct/session): ").lower()
     if mode not in ("direct", "session"):
         raise LauncherBlocked("Connection mode must be direct or session")
@@ -57,7 +58,7 @@ def _environment() -> tuple[dict[str, str], str]:
         VERVFY_PRODUCTION_EXPECTED_DATABASE="postgres",
         VERVFY_PRODUCTION_EXPECTED_USER=runner.core.PRODUCTION_MIGRATION_ROLE,
         VERVFY_PRODUCTION_CONNECTION_MODE=mode,
-        VERVFY_PRODUCTION_START_REVISION=runner.START,
+        VERVFY_PRODUCTION_START_REVISION=selected_runner.START,
         VERVFY_PRODUCTION_CA_FILE=str(ca_file),
         VERVFY_PRODUCTION_DATABASE_URL=url,
         VERVFY_STORAGE_WRITES_PAUSED="1",
@@ -91,8 +92,8 @@ def _verify_backup(*, acknowledge_no_backup: bool = False) -> None:
         raise LauncherBlocked("Isolated backup restore was not confirmed")
 
 
-def _verify_postflight(env: dict[str, str], database_url: str) -> None:
-    target = runner.core.load_target(env, allowed_start_revisions=(runner.START,))
+def _verify_postflight(env: dict[str, str], database_url: str, selected_runner=runner) -> None:
+    target = selected_runner.core.load_target(env, allowed_start_revisions=(selected_runner.START,))
     if target.url.render_as_string(hide_password=False) != database_url:
         raise LauncherBlocked("Validated target changed during the operation")
     engine = runner.core._engine(target)
@@ -101,8 +102,11 @@ def _verify_postflight(env: dict[str, str], database_url: str) -> None:
             revision = conn.exec_driver_sql(
                 "SELECT version_num FROM public.alembic_version"
             ).scalar_one()
-            if revision != runner.TARGET:
-                raise LauncherBlocked("Postflight revision is not 0041")
+            if revision != selected_runner.TARGET:
+                raise LauncherBlocked("Postflight revision differs from the selected migration")
+            if selected_runner is transfer_runner:
+                transfer_runner.verify_postflight(conn)
+                return
             owner = runner.OWNER
             conn.exec_driver_sql(f"SET LOCAL ROLE {owner}")
             shared = conn.exec_driver_sql(
@@ -127,39 +131,58 @@ def _verify_postflight(env: dict[str, str], database_url: str) -> None:
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--upgrade", action="store_true", help="apply after all gates pass")
+    parser.add_argument("--transfer-0042", action="store_true", help="prepare or apply the guarded 0041 to 0042 B2 bandwidth migration")
+    parser.add_argument("--postflight", action="store_true", help="run read-only 0042 postflight checks")
     parser.add_argument(
         "--acknowledge-no-backup",
         action="store_true",
         help="allow the interactive no-backup risk acknowledgment instead of backup verification",
     )
     args = parser.parse_args(argv)
+    if args.postflight and not args.transfer_0042:
+        parser.error("--postflight requires --transfer-0042")
+    if args.postflight and args.upgrade:
+        parser.error("--postflight cannot be combined with --upgrade")
     if not sys.stdin.isatty():
         print("BLOCKED: launcher requires an interactive terminal", file=sys.stderr)
         return 1
     try:
-        env, database_url = _environment()
-        _verify_backup(acknowledge_no_backup=args.acknowledge_no_backup)
+        selected_runner = transfer_runner if args.transfer_0042 else runner
+        env, database_url = _environment(selected_runner)
+        if not args.postflight:
+            _verify_backup(acknowledge_no_backup=args.acknowledge_no_backup)
         if _ask("Confirm API, upload, cleanup, scheduled, and ingestion writers are stopped (type WRITERS-STOPPED): ") != "WRITERS-STOPPED":
             raise LauncherBlocked("All writers must be confirmed stopped")
-        if _ask("Type LOCAL-0040-0041 to continue: ") != "LOCAL-0040-0041":
+        phrase = "LOCAL-0041-0042" if args.transfer_0042 else "LOCAL-0040-0041"
+        if _ask(f"Type {phrase} to continue: ") != phrase:
             raise LauncherBlocked("Operation cancelled")
-        target = runner.core.load_target(env, allowed_start_revisions=(runner.START,))
+        target = selected_runner.core.load_target(env, allowed_start_revisions=(selected_runner.START,))
         if target.url.render_as_string(hide_password=False) != database_url:
             raise LauncherBlocked("Validated target changed during the operation")
-        runner.validate_chain()
-        if args.upgrade:
+        selected_runner.validate_chain()
+        if args.postflight:
+            selected_runner.run(target, operation="postflight")
+            print("0042 read-only postflight passed.")
+        elif args.upgrade:
             expiry = _ask("Fresh authorization expiry in UTC RFC3339 (YYYY-MM-DDTHH:MM:SSZ): ")
-            runner.run(target, upgrade=True, expires_at=expiry, writers_stopped=True)
-            _verify_postflight(env, database_url)
-            print("0041 upgrade and postflight passed. Keep all writers stopped until reviewed.")
+            if args.transfer_0042:
+                selected_runner.run(target, operation="upgrade", expires_at=expiry, writers_stopped=True)
+                _verify_postflight(env, database_url, selected_runner)
+            else:
+                selected_runner.run(target, upgrade=True, expires_at=expiry, writers_stopped=True)
+                _verify_postflight(env, database_url)
+            print(f"{selected_runner.TARGET} upgrade and postflight passed. Keep all writers stopped until reviewed.")
         else:
-            runner.run(target)
-            print("0040 preflight passed. No migration was applied; rerun with --upgrade when authorized.")
+            if args.transfer_0042:
+                selected_runner.run(target, operation="check")
+            else:
+                selected_runner.run(target)
+            print(f"{selected_runner.START} preflight passed. No migration was applied; rerun with --upgrade when authorized.")
         return 0
     except (EOFError, KeyboardInterrupt):
         print("\nStopped; no further migration step was started.", file=sys.stderr)
         return 130
-    except (LauncherBlocked, runner.core.MigrationBlocked) as exc:
+    except (LauncherBlocked, runner.core.MigrationBlocked, transfer_runner.core.MigrationBlocked) as exc:
         print(f"BLOCKED: {exc}", file=sys.stderr)
         return 1
     except Exception as exc:  # noqa: BLE001 - avoid leaking secrets or connection details

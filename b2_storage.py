@@ -13,8 +13,10 @@ import hmac
 import io
 import os
 import re
+import threading
 import time
 import uuid
+from collections import OrderedDict
 from contextlib import suppress
 from dataclasses import dataclass, field
 from urllib.parse import urlencode
@@ -395,16 +397,18 @@ class PostgresLedger:
                 raise B2ArtworkConflict("Track changed during artwork removal") from None
             self._translate_policy_error(exc)
 
-    def charge(self, owner, count):
+    def charge(self, owner, count, purpose="playback"):
         if type(count) is not int or not 0 < count <= MAX_OBJECT:
             raise B2Error("Invalid bandwidth reservation")
+        if purpose not in {"verification", "playback"}:
+            raise B2Error("Invalid bandwidth purpose")
         try:
             with self.engine.begin() as c:
                 # DB clock, UTC boundaries, fresh snapshot after the policy lock.
                 self._set_actor(c, owner)
                 c.execute(
-                    sa.text("SELECT vervfy_b2.charge_egress(:bytes)"),
-                    {"bytes": count},
+                    sa.text("SELECT vervfy_b2.charge_egress(:bytes,:purpose)"),
+                    {"bytes": count, "purpose": purpose},
                 )
         except DBAPIError as exc:
             self._translate_policy_error(exc)
@@ -487,6 +491,28 @@ class B2StorageAdapter:
 
     def __init__(self, ledger, client, signer):
         self.ledger, self.client, self.signer = ledger, client, signer
+        self._playback_cache = OrderedDict()
+        self._playback_range_cache = OrderedDict()
+        self._playback_cache_bytes = 0
+        self._playback_cache_lock = threading.Lock()
+        self._playback_cache_limit = 64 * 1024 * 1024
+        self._playback_cache_epoch = 0
+
+    def clear_playback_cache(self, owner):
+        """Drop one account's cached audio and fence any read already in flight."""
+        if not isinstance(owner, str) or not owner:
+            raise B2Error("Account context required")
+        with self._playback_cache_lock:
+            self._playback_cache_epoch += 1
+            removed = 0
+            for key in list(self._playback_cache):
+                if key[0] == owner:
+                    removed += len(self._playback_cache.pop(key))
+            for key in list(self._playback_range_cache):
+                if key[0] == owner:
+                    removed += len(self._playback_range_cache.pop(key))
+            self._playback_cache_bytes -= removed
+            return removed
 
     def _private(self):
         response = self.client.get_bucket_acl(Bucket=BUCKET)
@@ -535,10 +561,27 @@ class B2StorageAdapter:
                 raise B2Error("Unaccounted B2 inventory")
             seen.add(object_id)
 
-    def _read(self, obj, byte_range=None):
+    def _read(self, obj, byte_range=None, *, purpose="playback"):
         expected = obj.size if byte_range is None else byte_range[1] - byte_range[0] + 1
-        # Charge verification, playback, seeks and offline downloads BEFORE GET.
-        self.ledger.charge(obj.owner, expected)
+        cache_key = (obj.owner, obj.id, obj.version)
+        cache_epoch = None
+        if purpose in {"playback", "offline"}:
+            with self._playback_cache_lock:
+                cached = self._playback_cache.get(cache_key)
+                if cached is not None:
+                    self._playback_cache.move_to_end(cache_key)
+                    return cached if byte_range is None else cached[byte_range[0]:byte_range[1] + 1]
+                if byte_range is not None:
+                    range_key = (*cache_key, byte_range[0], byte_range[1])
+                    cached_range = self._playback_range_cache.get(range_key)
+                    if cached_range is not None:
+                        self._playback_range_cache.move_to_end(range_key)
+                        return cached_range
+                cache_epoch = self._playback_cache_epoch
+        # Reserve provider egress before GET. Verification and playback have
+        # separate tenant budgets, while the ledger enforces one shared cap.
+        charge_purpose = "verification" if purpose == "verification" else "playback"
+        self.ledger.charge(obj.owner, expected, charge_purpose)
         params = {"Bucket": BUCKET, "Key": obj.key, "VersionId": obj.version}
         if byte_range is not None:
             start, end = byte_range
@@ -574,6 +617,34 @@ class B2StorageAdapter:
                 byte_range is None and hashlib.sha256(data).hexdigest() != obj.digest
             ):
                 raise B2Error("B2 checksum or length differs")
+            cacheable_full = purpose in {"playback", "offline"} and byte_range is None
+            cacheable_range = purpose == "playback" and byte_range is not None
+            if (cacheable_full or cacheable_range) and len(data) <= self._playback_cache_limit:
+                with self._playback_cache_lock:
+                    if cache_epoch != self._playback_cache_epoch:
+                        return data
+                    if cacheable_range:
+                        range_key = (*cache_key, byte_range[0], byte_range[1])
+                        previous = self._playback_range_cache.pop(range_key, None)
+                    else:
+                        range_key = None
+                        previous = self._playback_cache.pop(cache_key, None)
+                    if previous is not None:
+                        self._playback_cache_bytes -= len(previous)
+                    while self._playback_cache_bytes + len(data) > self._playback_cache_limit:
+                        if self._playback_range_cache:
+                            _, evicted = self._playback_range_cache.popitem(last=False)
+                        elif self._playback_cache:
+                            _, evicted = self._playback_cache.popitem(last=False)
+                        else:
+                            break
+                        self._playback_cache_bytes -= len(evicted)
+                    if self._playback_cache_bytes + len(data) <= self._playback_cache_limit:
+                        if cacheable_range:
+                            self._playback_range_cache[range_key] = data
+                        else:
+                            self._playback_cache[cache_key] = data
+                        self._playback_cache_bytes += len(data)
             return data
         finally:
             body.close()
@@ -614,7 +685,7 @@ class B2StorageAdapter:
     def track_audio_bytes(self, owner, track_id):
         """Read owned B2 audio for embedded-cover recovery; charge full egress."""
         obj = self.ledger.track_object(owner, track_id)
-        return self._read(obj)
+        return self._read(obj, purpose="verification")
 
     def _upload(self, owner, data, content_type, track_id, *, prepared=False):
         # Provider ACL and complete inventory checks happen before quota is
@@ -639,7 +710,7 @@ class B2StorageAdapter:
             self.ledger.ready(obj, version)
         except B2QuotaError:
             raise
-        except Exception:
+        except Exception:  # noqa: BLE001 - readiness failures must not leak driver details.
             raise B2Error("B2 upload unconfirmed; allocation retained") from None
         return obj.id
 
@@ -656,6 +727,7 @@ class B2StorageAdapter:
     def _upload_verified(self, obj, data):
         # No retries: a timeout may have stored a version. A new attempt gets a
         # new key and a new retained charge. Never overwrite a previous key.
+        stage = "PUT"
         try:
             response = self.client.put_object(
                 Bucket=BUCKET,
@@ -666,6 +738,7 @@ class B2StorageAdapter:
                 CacheControl=CACHE_CONTROL,
                 Metadata={"sha256": obj.digest},
             )
+            stage = "version_check"
             version = response.get("VersionId")
             if (
                 not isinstance(version, str)
@@ -683,11 +756,21 @@ class B2StorageAdapter:
                 version,
                 obj.content_type,
             )
-            self._read(verified)
+            stage = "read_verification"
+            self._read(verified, purpose="verification")
             return version
         except B2QuotaError:
             raise
-        except Exception:  # noqa: BLE001 - SDK errors can contain credentials and bearer URLs.
+        except Exception as exc:  # noqa: BLE001 - SDK errors can contain credentials and bearer URLs.
+            import sys
+
+            print(
+                "B2 diagnostic:",
+                stage,
+                type(exc).__name__,
+                getattr(exc, "response", {}).get("Error", {}).get("Code", "unknown"),
+                file=sys.stderr,
+            )
             raise B2Error("B2 upload unconfirmed; allocation retained") from None
 
     def playback_url(self, owner, object_id, purpose="playback", ttl=60):
@@ -722,7 +805,7 @@ class B2StorageAdapter:
             raise B2Error("Offline download requires complete verified content")
         try:
             self._private()
-            data = self._read(obj, byte_range)
+            data = self._read(obj, byte_range, purpose=purpose)
         except B2QuotaError:
             raise
         except Exception:  # noqa: BLE001 - SDK errors can contain credentials and bearer URLs.

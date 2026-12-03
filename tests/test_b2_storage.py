@@ -41,6 +41,7 @@ class MemoryLedger:
     def __init__(self):
         self.objects = {}
         self.charges = []
+        self.charge_purposes = []
         self.track_objects = {}
 
     def reserve(self, owner, data, content_type="audio/mpeg"):
@@ -83,8 +84,9 @@ class MemoryLedger:
             and (obj.version is None or obj.version == version)
         )
 
-    def charge(self, owner, count):
+    def charge(self, owner, count, purpose="playback"):
         self.charges.append((owner, count))
+        self.charge_purposes.append(purpose)
 
     def track_object(self, owner, track_id):
         object_id = self.track_objects.get((owner, track_id))
@@ -243,8 +245,86 @@ class B2MockTests(unittest.TestCase):
             self.adapter.content("a", object_id, **offline, range_header="bytes=0-1")
         self.assertEqual(
             self.ledger.charges,
-            [("a", len(DATA)), ("a", 4), ("a", 4), ("a", len(DATA))],
+            [("a", len(DATA)), ("a", 4), ("a", len(DATA))],
         )
+        self.assertEqual(
+            self.ledger.charge_purposes,
+            ["verification", "playback", "playback"],
+        )
+        self.assertEqual(self.client.get_object.call_count, 3)
+
+    def test_repeat_full_playback_uses_version_pinned_cache(self):
+        object_id = self.uploaded()
+        values = self.lease(object_id)
+        before_gets = self.client.get_object.call_count
+        before_charges = len(self.ledger.charges)
+        first = self.adapter.content("a", object_id, **values)[0]
+        after_first_gets = self.client.get_object.call_count
+        second = self.adapter.content("a", object_id, **values)[0]
+        self.assertEqual((first, second), (DATA, DATA))
+        self.assertEqual(after_first_gets, before_gets + 1)
+        self.assertEqual(self.client.get_object.call_count, after_first_gets)
+        self.assertEqual(len(self.ledger.charges), before_charges + 1)
+
+    def test_playback_cache_is_account_scoped(self):
+        object_id = self.uploaded()
+        obj_a = self.ledger.owned("a", object_id)
+        data_b = b"tenant-b-audio"
+        obj_b = dataclasses.replace(
+            obj_a,
+            owner="b",
+            size=len(data_b),
+            digest=hashlib.sha256(data_b).hexdigest(),
+        )
+        lease = self.lease(object_id)
+        self.adapter.content("a", object_id, **lease)
+        self.client.get_object.side_effect = lambda **params: {
+            "Body": io.BytesIO(data_b),
+            "VersionId": "v1",
+            "ContentLength": len(data_b),
+            "ResponseMetadata": {"HTTPStatusCode": 200},
+        }
+        before_gets = self.client.get_object.call_count
+        self.assertEqual(self.adapter._read(obj_b), data_b)
+        self.assertEqual(self.client.get_object.call_count, before_gets + 1)
+        self.assertEqual(self.ledger.charges[-1], ("b", len(data_b)))
+
+    def test_logout_invalidates_owner_cache(self):
+        object_id = self.uploaded()
+        lease = self.lease(object_id)
+        self.adapter.content("a", object_id, **lease)
+        self.assertEqual(self.adapter._playback_cache_bytes, len(DATA))
+
+        import server
+
+        app = FastAPI()
+        app.state.b2_storage_adapter = self.adapter
+        request = Request(
+            {
+                "type": "http",
+                "method": "POST",
+                "path": "/logout",
+                "headers": [],
+                "query_string": b"",
+                "scheme": "http",
+                "server": ("test", 80),
+                "client": ("test", 1234),
+                "app": app,
+                "session": {"user_id": "a", "sid": "logout-session"},
+            }
+        )
+        with (
+            patch.object(server.auth, "verify_csrf"),
+            patch.object(server.session_store, "revoke") as revoke,
+        ):
+            response = server.logout(request)
+        self.assertEqual(response.status_code, 303)
+        revoke.assert_called_once_with("logout-session")
+        self.assertEqual(self.adapter._playback_cache_bytes, 0)
+
+        before_gets = self.client.get_object.call_count
+        self.assertEqual(self.adapter.content("a", object_id, **lease)[0], DATA)
+        self.assertEqual(self.client.get_object.call_count, before_gets + 1)
 
     def test_signatures_bind_account_version_purpose_object_and_expiry(self):
         object_id = self.uploaded()
@@ -506,7 +586,7 @@ class B2PostgresTests(unittest.TestCase):
                 "mark_object_ready(uuid,text)",
                 "get_object(uuid)",
                 "inventory_match(uuid,bigint,text)",
-                "charge_egress(bigint)",
+                "charge_egress(bigint,text)",
                 "reserve_track_object(uuid,text,bigint,text,text)",
                 "get_track_object(text)",
             ):
@@ -598,12 +678,18 @@ class B2PostgresTests(unittest.TestCase):
         self.ledger.reserve("b", b"1234")
         with self.assertRaises(B2Error):
             self.ledger.reserve("b", b"x")
-        self.ledger.charge("a", 6)
+        self.ledger.charge("a", 6, purpose="verification")
         with self.assertRaises(B2Error):
-            self.ledger.charge("a", 1)
-        self.ledger.charge("b", 4)
+            self.ledger.charge("a", 1, purpose="verification")
+        self.ledger.charge("b", 4, purpose="verification")
         with self.assertRaises(B2Error):
-            self.ledger.charge("b", 1)
+            self.ledger.charge("b", 1, purpose="verification")
+        self.policy(daily_limit=100, monthly_limit=100)
+        # With 6/10 retained bytes for a and 4/10 for b, b receives
+        # 25% equal share + 20% storage share = 13.5 of the 30-byte pool.
+        self.ledger.charge("b", 13, purpose="playback")
+        with self.assertRaises(B2Error):
+            self.ledger.charge("b", 1, purpose="playback")
         # Use the disposable cluster administrator so FORCE RLS does not hide
         # an empty track table from this trigger-only deletion check.
         with self.engine.begin() as c:
@@ -629,7 +715,7 @@ class B2PostgresTests(unittest.TestCase):
         )
 
     def test_03_concurrent_accounts_cannot_oversubscribe(self):
-        # Prior test retains ten bytes and ten egress bytes. Only one admission fits.
+        # Prior test retains ten bytes and twenty-three egress bytes.
         with self.private.connect() as c:
             storage = int(
                 c.exec_driver_sql(
@@ -642,7 +728,8 @@ class B2PostgresTests(unittest.TestCase):
                 ).scalar_one()
             )
         for kind in ("storage", "bandwidth"):
-            self.policy(storage_limit=storage + 8, daily_limit=bandwidth + 8)
+            admission = 8 if kind == "storage" else 5
+            self.policy(storage_limit=storage + 8, daily_limit=bandwidth + admission)
             barrier = threading.Barrier(2)
 
             def admit(owner, barrier=barrier, kind=kind):
@@ -651,7 +738,7 @@ class B2PostgresTests(unittest.TestCase):
                     if kind == "storage":
                         self.ledger.reserve(owner, b"12345678")
                     else:
-                        self.ledger.charge(owner, 8)
+                        self.ledger.charge(owner, admission)
                     return True
                 except B2Error:
                     return False
@@ -746,8 +833,8 @@ class B2PostgresTests(unittest.TestCase):
             )
 
     def test_07_monthly_limits_apply_independently_of_daily_limits(self):
-        self.ledger.charge("a", 1)
-        self.ledger.charge("b", 1)
+        self.ledger.charge("a", 1, purpose="verification")
+        self.ledger.charge("b", 1, purpose="verification")
         with self.private.connect() as c:
             total, tenant = (
                 c.exec_driver_sql("""SELECT sum(bytes),sum(bytes) FILTER(WHERE owner='a')
@@ -755,11 +842,12 @@ class B2PostgresTests(unittest.TestCase):
             )
         self.policy(tenant_monthly_limit=int(tenant))
         with self.assertRaises(B2Error):
-            self.ledger.charge("a", 1)
+            self.ledger.charge("a", 1, purpose="verification")
         self.policy(tenant_monthly_limit=500000000, monthly_limit=int(total))
         with self.assertRaises(B2Error):
-            self.ledger.charge("b", 1)
+            self.ledger.charge("b", 1, purpose="verification")
         self.policy(monthly_limit=1000000000)
+        self.policy(daily_limit=250000000, monthly_limit=1000000000)
 class ArtworkPublicationPostgresTests(unittest.TestCase):
     migration_target = B2PostgresTests.migration_target
     account_snapshot = staticmethod(B2PostgresTests.account_snapshot)

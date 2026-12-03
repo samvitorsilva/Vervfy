@@ -355,6 +355,93 @@ class CoverResolutionScheduleTests(unittest.TestCase):
 
 
 class ResolveCoverChainTests(unittest.TestCase):
+    def test_b2_migrated_track_recovers_embedded_art_into_b2_artwork(self) -> None:
+        track = MagicMock(
+            id="migrated-track",
+            title="Unforgettable",
+            artist="Artist",
+            album="Album",
+            cover_source="generated",
+            has_cover=False,
+            media_version="media-version-1",
+        )
+        library = MagicMock()
+        library.get.return_value = track
+        library.embedded_cover.return_value = _jpeg_bytes()
+        audio_adapter = object()
+        artwork_adapter = MagicMock()
+
+        async def call_inline(function, *args, **kwargs):
+            return function(*args, **kwargs)
+
+        with (
+            patch("library.Library", return_value=library),
+            patch.object(cover_art, "uploaded_cover", return_value=None),
+            patch.object(cover_art.asyncio, "to_thread", side_effect=call_inline),
+        ):
+            asyncio.run(
+                cover_art.resolve_cover(
+                    "user-1",
+                    "migrated-track",
+                    b2_adapter=audio_adapter,
+                    artwork_adapter=artwork_adapter,
+                    lookup_musicbrainz=AsyncMock(
+                        side_effect=AssertionError("provider lookup should not run")
+                    ),
+                    lookup_audiodb=MagicMock(
+                        side_effect=AssertionError("provider lookup should not run")
+                    ),
+                )
+            )
+
+        library.embedded_cover.assert_called_once_with(
+            "migrated-track", b2_adapter=audio_adapter
+        )
+        artwork_adapter.upload_artwork_for_track.assert_called_once_with(
+            "user-1",
+            "migrated-track",
+            library.embedded_cover.return_value,
+            expected_version="media-version-1",
+            source="embedded",
+        )
+        library.set_resolved_cover.assert_not_called()
+
+    def test_automatic_resolution_preserves_custom_cover(self) -> None:
+        track = MagicMock(
+            id="custom-track",
+            title="Song",
+            artist="Artist",
+            album="Album",
+            cover_source="user",
+            has_cover=True,
+        )
+        library = MagicMock()
+        library.get.return_value = track
+        artwork_adapter = MagicMock()
+
+        with (
+            patch("library.Library", return_value=library),
+            patch.object(cover_art, "uploaded_cover", return_value=None),
+        ):
+            asyncio.run(
+                cover_art.resolve_cover(
+                    "user-1",
+                    "custom-track",
+                    b2_adapter=object(),
+                    artwork_adapter=artwork_adapter,
+                    lookup_musicbrainz=AsyncMock(
+                        side_effect=AssertionError("provider lookup should not run")
+                    ),
+                    lookup_audiodb=MagicMock(
+                        side_effect=AssertionError("provider lookup should not run")
+                    ),
+                )
+            )
+
+        library.embedded_cover.assert_not_called()
+        artwork_adapter.upload_artwork_for_track.assert_not_called()
+        library.set_resolved_cover.assert_not_called()
+
     def test_programming_errors_in_provider_callback_are_not_swallowed(self) -> None:
         track = MagicMock(
             id="track-provider-error",
@@ -562,11 +649,15 @@ class ResolveCoverChainTests(unittest.TestCase):
             "TheAudioDB request failed", request=request, response=response
         )
 
+        async def call_inline(function, *args, **kwargs):
+            return function(*args, **kwargs)
+
         with (
             patch("library.Library", return_value=library),
             patch.object(cover_art, "uploaded_cover", return_value=None),
             patch.object(cover_art, "embedded_cover", return_value=None),
             patch.object(cover_art, "generated_cover", return_value=_jpeg_bytes()),
+            patch.object(cover_art.asyncio, "to_thread", side_effect=call_inline),
             self.assertLogs("vervfy.cover_art", level="WARNING") as logs,
         ):
             asyncio.run(

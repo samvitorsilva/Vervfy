@@ -15,6 +15,16 @@ class InteractiveB2MigrationTests(unittest.TestCase):
             self.assertEqual(interactive.main(["--quota-0041", "--upgrade"]), 7)
         quota.assert_called_once_with(["--upgrade"])
 
+    def test_quota_0042_dispatches_guarded_check_upgrade_and_postflight(self):
+        for args, expected in (([], ["--transfer-0042"]),
+                               (["--upgrade"], ["--upgrade", "--transfer-0042"]),
+                               (["--postflight"], ["--transfer-0042", "--postflight"])):
+            with self.subTest(args=args), patch(
+                "scripts.interactive_quota_migration.main", return_value=9
+            ) as quota:
+                self.assertEqual(interactive.main(["--quota-0042", *args]), 9)
+            quota.assert_called_once_with(expected)
+
     def test_no_backup_flag_is_forwarded_for_check_and_upgrade(self):
         for upgrade in ([], ["--upgrade"]):
             with self.subTest(upgrade=upgrade), patch(

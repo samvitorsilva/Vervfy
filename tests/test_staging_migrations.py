@@ -23,7 +23,7 @@ from sqlalchemy.exc import DBAPIError
 from alembic import command
 
 ROOT = Path(__file__).resolve().parents[1]
-HEAD = "0041_user_storage_quota"
+HEAD = "0042_b2_transfer_budgets"
 POSTGRES_TEST_PORT = 55432
 PRE_ACCOUNT_MIGRATION_HEAD = "0020_playlist_last_played"
 ACCOUNT_TABLES = {
@@ -53,7 +53,7 @@ class MigrationChainTests(unittest.TestCase):
         script = ScriptDirectory.from_config(Config(str(ROOT / "alembic.ini")))
         self.assertEqual(script.get_heads(), [HEAD])
         chain = list(script.walk_revisions())
-        self.assertEqual(len(chain), 41)
+        self.assertEqual(len(chain), 42)
         for newer, older in itertools.pairwise(chain):
             self.assertEqual(newer.down_revision, older.revision)
         self.assertIsNone(chain[-1].down_revision)
@@ -101,6 +101,7 @@ class MigrationChainTests(unittest.TestCase):
             "0039_b2_artwork_mappings.py",
             "0040_atomic_artwork_tombstones.py",
             "0041_user_storage_quota.py",
+            "0042_b2_transfer_budgets.py",
         ):
             with self.assertRaisesRegex(RuntimeError, "forward-only"):
                 migration(name).downgrade()

@@ -193,6 +193,17 @@ def close_b2_adapter(application: FastAPI = app) -> None:
             log.warning("B2 client shutdown failed; details omitted")
 
 
+def clear_user_b2_playback_cache(request: Request, user_id: str) -> None:
+    """Clear local B2 media cache after account logout or deletion."""
+    adapter = getattr(request.app.state, "b2_storage_adapter", None)
+    clear = getattr(adapter, "clear_playback_cache", None)
+    if callable(clear):
+        try:
+            clear(user_id)
+        except Exception:  # noqa: BLE001 - cache cleanup must not block auth revocation
+            log.warning("B2 playback cache invalidation failed; details omitted")
+
+
 # Provisional until startup reads the DB; must exist so /register never AttributeErrors
 # if a request somehow arrives before the startup hook finishes.
 app.state.is_first_account = True
@@ -2419,6 +2430,7 @@ def logout(request: Request, csrf_token: str | None = Form(None)) -> Response:
     # CSRF protection before revoking any active session.
     if request.session.get("sid"):
         auth.verify_csrf(request, submitted_token)
+    user_id = request.session.get("user_id")
     session_id = request.session.get("sid")
     if isinstance(session_id, str) and session_id:
         try:
@@ -2428,6 +2440,8 @@ def logout(request: Request, csrf_token: str | None = Form(None)) -> Response:
                 status_code=503,
                 detail="Logout could not be completed; please retry",
             ) from exc
+    if isinstance(user_id, str) and user_id:
+        clear_user_b2_playback_cache(request, user_id)
     request.session.clear()
     return RedirectResponse("/login", status_code=303)
 
@@ -3935,6 +3949,7 @@ def logout_all(
         raise HTTPException(
             status_code=503, detail="Could not revoke all account sessions"
         ) from exc
+    clear_user_b2_playback_cache(request, user["id"])
     request.session.clear()
     return {"ok": True}
 
@@ -4031,6 +4046,7 @@ def delete_account(
             ),
         ) from exc
     _libraries.pop(user["id"], None)
+    clear_user_b2_playback_cache(request, user["id"])
     request.session.clear()
     try:
         request.app.state.is_first_account = user_store.count() == 0

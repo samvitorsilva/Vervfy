@@ -499,7 +499,6 @@ class Library:
                 audio_store.guess_content_type(safe),
                 _prepared=True,
             )
-            has_cover = False
         elif audio_store.enabled():
             extension=os.path.splitext(safe)[1].lower().lstrip('.')
             storage_path=storage_lifecycle.upload_file(self.user_id,'audio',path,audio_store.guess_content_type(safe),extension)
@@ -508,7 +507,9 @@ class Library:
         if object_id is None and not storage_path and legacy_data is None:
             with open(path, "rb") as audio_file:
                 legacy_data = audio_file.read()
-        row=TrackRecord(id=track_id,user_id=self.user_id,filename=safe,title=title,artist=artist,album=album,duration=duration,has_cover=has_cover,cover_source="embedded" if has_cover else "generated",cover_url=None,audio_data=None if storage_path else legacy_data,storage_path=storage_path,size_bytes=size_bytes,cover_data=None if cover_path or object_id else output.getvalue(),cover_path=cover_path)
+        # B2 audio does not replace the account's independently stored artwork.
+        # Keep the extracted, normalized cover with the track for both providers.
+        row=TrackRecord(id=track_id,user_id=self.user_id,filename=safe,title=title,artist=artist,album=album,duration=duration,has_cover=has_cover,cover_source="embedded" if has_cover else "generated",cover_url=None,audio_data=None if storage_path or object_id else legacy_data,storage_path=storage_path,size_bytes=size_bytes,cover_data=None if cover_path else output.getvalue(),cover_path=cover_path)
         with tenant_session(self.user_id) as s:
             storage_lifecycle.bound_transaction(s)
             owner=s.get(User,self.user_id,with_for_update=True)
