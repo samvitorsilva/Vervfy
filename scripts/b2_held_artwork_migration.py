@@ -4,13 +4,15 @@ from __future__ import annotations
 
 import os
 import sys
+from itertools import pairwise
 from pathlib import Path
 from unittest.mock import patch
 
-from alembic import command
 from alembic.config import Config
 from alembic.script import ScriptDirectory
 from sqlalchemy import text
+
+from alembic import command
 
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -40,7 +42,7 @@ def validate_chain():
     by_revision = {revision.revision: revision.down_revision for revision in chain}
     if by_revision.get(TARGET) != START or any(
         newer.down_revision != older.revision
-        for newer, older in zip(chain, chain[1:])
+        for newer, older in pairwise(chain)
     ):
         raise core.MigrationBlocked("Local migration history is not the approved linear chain")
 
@@ -97,8 +99,17 @@ def verify_postflight(connection):
     if direct_access:
         raise core.MigrationBlocked("app_runtime has direct B2 table access")
     connection.exec_driver_sql(f"SET LOCAL ROLE {OWNER}")
-    can_read_mapping = connection.exec_driver_sql(
-        "SELECT has_table_privilege(current_user,'vervfy_b2.artwork_objects','SELECT')"
+    can_read_mapping = connection.execute(
+        text(
+            """
+            SELECT has_column_privilege(current_user,'vervfy_b2.artwork_objects',
+                                        'owner','SELECT')
+               AND has_column_privilege(current_user,'vervfy_b2.artwork_objects',
+                                        'track_id','SELECT')
+               AND has_column_privilege(current_user,'vervfy_b2.artwork_objects',
+                                        'object_id','SELECT')
+            """
+        )
     ).scalar_one()
     connection.exec_driver_sql("RESET ROLE")
     if not can_read_mapping:

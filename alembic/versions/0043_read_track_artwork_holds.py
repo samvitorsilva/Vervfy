@@ -1,7 +1,5 @@
 """Expose a tenant-scoped, read-only held-artwork check."""
 
-import sqlalchemy as sa
-
 from alembic import op
 
 revision = "0043_read_track_artwork_holds"
@@ -19,6 +17,13 @@ def upgrade():
         return
 
     op.execute("GRANT CREATE ON SCHEMA vervfy_b2 TO " + OWNER)
+    # Keep the lifecycle owner column-scoped; linked_at and table-wide DML
+    # remain private while the held-artwork API reads only these identities.
+    op.execute(
+        "GRANT SELECT(owner,track_id,object_id) ON "
+        "vervfy_b2.artwork_objects TO "
+        + OWNER
+    )
     op.execute("SET LOCAL ROLE " + OWNER)
     op.execute("""CREATE FUNCTION vervfy_b2.has_held_track_artwork(p_track text)
         RETURNS boolean
