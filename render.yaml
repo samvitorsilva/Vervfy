@@ -22,15 +22,9 @@ services:
       - key: VERVFY_HTTPS_ONLY
         value: "1"
       - key: VERVFY_B2_ENABLED
-        value: "1"
+        value: "0"
       - key: VERVFY_B2_ARTWORK_ENABLED
-        value: "1"
-      - key: VERVFY_B2_KEY_ID
-        sync: false
-      - key: VERVFY_B2_APPLICATION_KEY
-        sync: false
-      - key: VERVFY_B2_PLAYBACK_SIGNING_KEY_B64
-        sync: false
+        value: "0"
       - key: VERVFY_COOKIE_SAME_SITE
         value: lax
       - key: VERVFY_TRUSTED_PROXY_HOPS

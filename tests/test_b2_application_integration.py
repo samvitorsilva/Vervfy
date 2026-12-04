@@ -89,13 +89,13 @@ class B2ApplicationIntegrationTests(unittest.TestCase):
     def tearDown(self):
         server.audio_store.set_supabase_storage_available(True)
 
-    def test_artwork_is_enabled_without_account_allowlist_or_separate_switch(self):
+    def test_artwork_stays_disabled_when_only_audio_switch_is_enabled(self):
         with patch.dict(
             "os.environ",
             {"VERVFY_B2_ENABLED": "1", "VERVFY_B2_ACCOUNT_ALLOWLIST": "account1"},
             clear=False,
         ):
-            self.assertTrue(artwork_account_enabled("new-account"))
+            self.assertFalse(artwork_account_enabled("account1"))
             self.assertTrue(artwork_account_enabled("account1", "1"))
 
     def test_artwork_upload_is_resized_and_encoded_as_webp(self):
@@ -374,11 +374,11 @@ class B2ApplicationIntegrationTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIn(b"/storage/v1/object/sign/test", response.body)
 
-    def test_b2_eligibility_is_global_and_ignores_legacy_allowlist(self):
+    def test_b2_account_allowlist_is_default_off_and_exact_match(self):
         from b2_routes import account_enabled
 
         self.assertFalse(account_enabled("a", enabled="0", accounts="a"))
-        self.assertTrue(account_enabled("new-account", enabled="1", accounts="ab"))
+        self.assertFalse(account_enabled("a", enabled="1", accounts="ab"))
         self.assertTrue(account_enabled("a", enabled="1", accounts="b, a"))
 
 
@@ -430,9 +430,8 @@ class B2ApplicationIntegrationTests(unittest.TestCase):
                 self.assertEqual(failed.exception.status_code, 503)
             fallback.assert_not_called()
 
-    def test_account_without_allowlist_uses_b2_playback(self):
-        track_id = hashlib.sha256(DATA).hexdigest()
-        self.adapter.upload_for_track("a", track_id, DATA, "audio/mpeg")
+    def test_disallowed_account_keeps_supabase_fallback(self):
+        track_id = "synthetic-track"
         library = SimpleNamespace(audio_info=lambda _track: SimpleNamespace(storage_path="supabase/path"))
         app = FastAPI()
         app.state.b2_storage_adapter = self.adapter
@@ -442,7 +441,7 @@ class B2ApplicationIntegrationTests(unittest.TestCase):
             "os.environ", {"VERVFY_B2_ENABLED": "1", "VERVFY_B2_ACCOUNT_ALLOWLIST": "someone-else"}
         ):
             response = server.track_playback_lease(track_id, self.request(app, {"sid": "sid"}), {"id": "a"})
-        self.assertIn(b'"provider": "b2"', response.body)
+        self.assertIn(b"/supabase", response.body)
 
     def test_b2_canary_routes_ready_held_supabase_only_and_b2_only_tracks(self):
         ready = hashlib.sha256(DATA).hexdigest()
@@ -649,18 +648,17 @@ class B2ApplicationIntegrationTests(unittest.TestCase):
             )
         self.assertEqual(result.exception.status_code, 413)
 
-    def test_new_account_upload_routes_to_b2_even_during_supabase_outage(self):
+    def test_library_upload_falls_back_to_supabase_after_b2_provider_failure(self):
         from fastapi import BackgroundTasks
 
         track = SimpleNamespace(
             id="fallback-track", title="Song", artist="Artist", album="Album",
-            duration=1, custom_lyrics=None, has_cover=True,
-            cover_source="embedded", cover_url=None, media_version=uuid.uuid4(),
+            duration=1, custom_lyrics=None, has_cover=False,
+            cover_source="generated", cover_url=None, media_version=uuid.uuid4(),
         )
         library = SimpleNamespace(
-            add_upload_file=Mock(return_value=track), get=Mock(return_value=track)
+            add_upload_file=Mock(side_effect=[B2UploadNotStarted("provider unavailable"), track])
         )
-        self.adapter.upload_artwork_for_track = Mock(return_value=uuid.uuid4())
         request = self.request(FastAPI())
         with (
             patch.object(server, "get_library", return_value=library),
@@ -668,24 +666,19 @@ class B2ApplicationIntegrationTests(unittest.TestCase):
             patch.object(server, "_upload_preflight", return_value=("fallback-track", 0, 0, False)),
             patch.object(server, "async_uploads", False),
             patch.object(server, "schedule_cover_resolution"),
-            patch("cover_art.embedded_cover", return_value=b"synthetic-embedded-art"),
             patch.dict("os.environ", {
-                "VERVFY_B2_ENABLED": "1", "VERVFY_B2_ACCOUNT_ALLOWLIST": "some-other-account",
+                "VERVFY_B2_ENABLED": "1", "VERVFY_B2_ACCOUNT_ALLOWLIST": "a",
             }),
         ):
             request.app.state.b2_storage_adapter = self.adapter
-            server.audio_store.set_supabase_storage_available(False)
             result = asyncio.run(server.upload_track(
                 request, BackgroundTasks(), SyntheticUploadFile(DATA), {"id": "a"}, None
             ))
 
         self.assertEqual(result["id"], "fallback-track")
-        self.assertEqual(library.add_upload_file.call_count, 1)
+        self.assertEqual(library.add_upload_file.call_count, 2)
         self.assertIs(library.add_upload_file.call_args_list[0].kwargs["b2_adapter"], self.adapter)
-        self.adapter.upload_artwork_for_track.assert_called_once_with(
-            "a", "fallback-track", b"synthetic-embedded-art",
-            expected_version=track.media_version, source="embedded",
-        )
+        self.assertNotIn("b2_adapter", library.add_upload_file.call_args_list[1].kwargs)
 
     def test_library_upload_does_not_fallback_around_b2_quota(self):
         from fastapi import BackgroundTasks

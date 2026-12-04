@@ -1,4 +1,4 @@
-"""Backblaze B2 S3 adapter for account-scoped music objects.
+"""Dormant B2 S3 adapter. Never constructed or injected by the app by default.
 
 Only explicit injected clients/ledgers are accepted. No credential discovery,
 network connection, bootstrap or provider switch occurs on import.
@@ -824,17 +824,25 @@ class B2StorageAdapter:
 
 
 def configured_adapter():
-    """Build the adapter from explicit secrets only when enabled.
+    """Build the optional adapter from explicit secrets only when enabled.
 
     The default path does not import the SDK, inspect credentials, connect to
-    PostgreSQL, or contact B2 when disabled. Eligibility is global and does
-    not depend on the legacy account allowlist.
+    PostgreSQL, or contact B2. A single-account allowlist is required whenever
+    the capability is enabled.
     """
-    enabled = os.environ.get("VERVFY_B2_ENABLED", "1")
+    enabled = os.environ.get("VERVFY_B2_ENABLED", "0")
     if enabled == "0":
         return None
     if enabled != "1":
         raise B2Error("VERVFY_B2_ENABLED must be 0 or 1")
+
+    accounts = [
+        value.strip()
+        for value in os.environ.get("VERVFY_B2_ACCOUNT_ALLOWLIST", "").split(",")
+        if value.strip()
+    ]
+    if len(accounts) != 1 or re.fullmatch(r"[A-Za-z0-9_-]{1,32}", accounts[0]) is None:
+        raise B2Error("B2 requires exactly one valid account in the allowlist")
 
     key_id = os.environ.get("VERVFY_B2_KEY_ID", "")
     application_key = os.environ.get("VERVFY_B2_APPLICATION_KEY", "")

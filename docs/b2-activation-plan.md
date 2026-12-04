@@ -1,14 +1,12 @@
 # B2 activation and migration plan
 
-New music uploads and embedded track artwork use B2 for all accounts once the
-explicit credentials are configured and the database policy is enabled. The
-legacy account allowlist and separate artwork switch are ignored. Migration
-0037 defaults `vervfy_b2.policy.enabled` to false; keep this global database
-gate disabled during migrations and validation. The deployment sets
-`VERVFY_B2_ENABLED=1`, while `VERVFY_B2_ENABLED=0` remains the global emergency
-off switch. Invalid settings leave the adapter unavailable and preserve
-existing Supabase-backed playback. See [the global-default rollout](b2-global-default-rollout.md)
-for production prerequisites and activation steps.
+Current revisions are additive and keep the provider dormant. Production storage
+stays Supabase. Migration 0037 defaults `vervfy_b2.policy.enabled` to false.
+Startup constructs a B2 adapter only when `VERVFY_B2_ENABLED=1`, exactly one
+valid account is allowlisted, and all explicit credentials are valid. The
+deployment default remains `VERVFY_B2_ENABLED=0`; invalid settings leave B2
+unavailable and preserve Supabase playback. The database policy remains a
+separate required gate.
 
 The B2 transport accepts only `VERVFY_B2_KEY_ID` and
 `VERVFY_B2_APPLICATION_KEY`; it does not use the AWS credential chain, instance
