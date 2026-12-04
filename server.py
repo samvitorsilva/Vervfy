@@ -605,7 +605,7 @@ logging.getLogger("uvicorn.access").addFilter(google_oauth.OAuthAccessLogFilter(
 
 
 def configure_b2_adapter() -> None:
-    """Install B2 only when startup configuration opts in successfully."""
+    """Install B2 from validated startup configuration."""
     close_b2_adapter(app)
     try:
         app.state.b2_storage_adapter = configured_b2_adapter()
@@ -4554,11 +4554,9 @@ async def upload_track(
         if not total_bytes:
             raise HTTPException(status_code=400, detail="Empty upload")
         library = get_library(user["id"])
-        adapter = None
-        if b2_account_enabled(user["id"]):
-            adapter = getattr(request.app.state, "b2_storage_adapter", None)
-            if adapter is not None:
-                log.info("Library upload routed to B2")
+        adapter = _b2_audio_adapter(request, user["id"])
+        if adapter is not None:
+            log.info("Library upload routed to B2")
         if async_uploads and adapter is None:
             # Use the same content parser as synchronous uploads before any
             # untrusted bytes enter durable staging storage.
@@ -4599,10 +4597,12 @@ async def upload_track(
                 # later failures may have stored an object and must not retry.
                 if adapter is None:
                     raise
+                # A Supabase outage must not veto or redirect a B2 attempt.
+                # Fall back only when Supabase Storage is currently available.
                 try:
                     audio_store.require_supabase_storage_available()
                 except audio_store.StorageError:
-                    raise HTTPException(503, "Audio storage unavailable") from None
+                    raise B2Error("B2 upload could not be started") from None
                 log.warning("B2 upload failed; retrying through Supabase")
                 track = await run_in_threadpool(
                     library.add_upload_file,
@@ -4642,9 +4642,8 @@ async def upload_track(
                 status_code=400, detail="Could not read uploaded audio file"
             )
         if adapter is not None and not existing:
-            # B2 audio rows intentionally keep no cover bytes in Postgres. Save
-            # embedded artwork to the explicitly enabled provider, or to the
-            # existing Supabase fallback while B2 artwork remains disabled.
+            # B2 audio rows intentionally keep no cover bytes in Postgres.
+            # Save embedded artwork to B2 through the account-scoped ledger.
             from cover_art import embedded_cover
 
             try:
@@ -4653,21 +4652,7 @@ async def upload_track(
                 embedded = None
             if embedded is not None:
                 artwork_adapter = _b2_artwork_adapter(request, user["id"])
-                if artwork_adapter is None:
-                    try:
-                        retained_track = await run_in_threadpool(
-                            library.set_track_cover,
-                            track.id,
-                            embedded,
-                            source="embedded",
-                            require_managed=True,
-                            expected_version=track.media_version,
-                        )
-                        if retained_track is not None:
-                            track = retained_track
-                    except audio_store.StorageError:
-                        log.warning("Embedded cover fallback could not be stored")
-                else:
+                if artwork_adapter is not None:
                     try:
                         await run_in_threadpool(
                             artwork_adapter.upload_artwork_for_track,
@@ -4679,19 +4664,7 @@ async def upload_track(
                         # not route around the B2 ceiling through Supabase.
                         pass
                     except B2Error:
-                        try:
-                            retained_track = await run_in_threadpool(
-                                library.set_track_cover,
-                                track.id,
-                                embedded,
-                                source="embedded",
-                                require_managed=True,
-                                expected_version=track.media_version,
-                            )
-                            if retained_track is not None:
-                                track = retained_track
-                        except audio_store.StorageError:
-                            log.warning("Embedded cover fallback could not be stored")
+                        log.warning("Embedded cover could not be stored in B2")
                     else:
                         retained_track = await run_in_threadpool(library.get, track.id)
                         if retained_track is not None:
@@ -5195,8 +5168,8 @@ def track_playback_lease(
     info = library.audio_info(track_id)
     if info is None:
         raise HTTPException(status_code=404, detail="Track not found")
-    # B2 is dormant unless a separately reviewed activation injects this
-    # capability. Existing Supabase tracks and lease behavior remain the default.
+    # New B2 mappings use the B2 lease; existing Supabase mappings retain their
+    # existing lease behavior.
     b2_adapter = getattr(request.app.state, "b2_storage_adapter", None)
     if b2_adapter is not None and b2_account_enabled(user["id"]):
         if purpose not in ("playback", "offline"):

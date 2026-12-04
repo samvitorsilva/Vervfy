@@ -1,9 +1,8 @@
 from b2_storage import B2TrackUnmapped
-"""Fail-closed B2 HTTP integration; no adapter is created or injected by default.
+"""Fail-closed B2 HTTP integration with an explicitly configured adapter.
 
 Callers must supply the existing current-session user resolver. The application
-mounts these routes with no adapter so B2 stays unavailable until a separate,
-reviewed activation explicitly injects one.
+only mounts provider capabilities created from validated explicit credentials.
 """
 
 import hashlib
@@ -39,21 +38,22 @@ from b2_storage import (
 
 
 def account_enabled(user_id, enabled=None, accounts=None):
-    """Fail closed unless B2 is enabled and the account is explicitly allowed."""
+    """Apply the global B2 switch; eligibility is not account-scoped."""
     if enabled is None:
-        enabled = os.environ.get("VERVFY_B2_ENABLED", "0")
+        enabled = os.environ.get("VERVFY_B2_ENABLED", "1")
     if accounts is None:
         accounts = os.environ.get("VERVFY_B2_ACCOUNT_ALLOWLIST", "")
     if enabled != "1" or not isinstance(user_id, str) or not user_id:
         return False
-    return user_id in {item.strip() for item in accounts.split(",") if item.strip()}
+    # Keep the argument for compatibility; legacy allowlists no longer gate B2.
+    return True
 
 
 def artwork_account_enabled(user_id, artwork_enabled=None):
-    """Artwork needs its own explicit switch in addition to B2 account access."""
+    """Track artwork shares the global B2 capability."""
     if artwork_enabled is None:
-        artwork_enabled = os.environ.get("VERVFY_B2_ARTWORK_ENABLED", "0")
-    return artwork_enabled == "1" and account_enabled(user_id)
+        artwork_enabled = os.environ.get("VERVFY_B2_ARTWORK_ENABLED", "1")
+    return account_enabled(user_id)
 
 
 def _require_user(require_user):
@@ -65,8 +65,8 @@ def _require_user(require_user):
 
 
 def _get_adapter(request, injected):
-    # Production leaves this unset. There is deliberately no environment-based
-    # construction path: a reviewed activation change must inject a capability.
+    # Credentials are never discovered here; startup injects the validated
+    # adapter capability.
     adapter = injected or getattr(request.app.state, "b2_storage_adapter", None)
     if adapter is None:
         raise HTTPException(404, "B2 storage is disabled")

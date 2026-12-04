@@ -40,9 +40,19 @@ def validate_b2_migration_chain() -> None:
     heads = script.get_heads()
     # Later additive revisions may follow the B2 rollout target while this
     # runner still validates the exact 0039 -> 0040 rollout segment.
-    if heads == ["0041_user_storage_quota"] and chain and chain[0].down_revision == B2_TARGET_REVISION:
+    later_revisions = (
+        "0044_b2_multi_account_inventory",
+        "0043_read_track_artwork_holds",
+        "0042_b2_transfer_budgets",
+        "0041_user_storage_quota",
+    )
+    while (
+        heads != [B2_TARGET_REVISION]
+        and chain
+        and chain[0].revision in later_revisions
+    ):
         chain = chain[1:]
-        heads = [B2_TARGET_REVISION]
+        heads = [chain[0].revision] if chain else []
     expected = (
         (B2_TARGET_REVISION, "0039_b2_artwork_mappings"),
         ("0039_b2_artwork_mappings", "0038_b2_direct_upload"),

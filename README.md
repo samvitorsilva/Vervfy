@@ -78,7 +78,7 @@ vervfy/
 
 ## Persistent data and deployment
 
-Vervfy uses PostgreSQL to store user accounts, bcrypt password hashes for password-based accounts, linked authentication identities, profile photos, track metadata, custom lyrics, favorites, playlists, and storage references. Audio files and some artwork are stored in a private Supabase Storage bucket, while legacy artwork may remain in PostgreSQL. Audio playback uses temporary, one-hour signed URLs, allowing clients to stream directly from Supabase Storage without FastAPI proxying the audio bytes.
+Vervfy uses PostgreSQL to store user accounts, bcrypt password hashes for password-based accounts, linked authentication identities, profile photos, track metadata, custom lyrics, favorites, playlists, and storage references. New music uploads and embedded track artwork use the private Backblaze B2 bucket for all accounts when B2 is configured and its database policy is enabled. Existing Supabase object mappings remain in place and continue to play through their original provider. Supabase Storage remains available for pre-I/O fallback and other managed files. Audio playback uses temporary, account-scoped signed URLs and preserves the existing offline playback path.
 
 ### Production domain configuration
 

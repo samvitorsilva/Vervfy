@@ -70,6 +70,11 @@ def inventory_connection(
     b2_direct_upload=False,
     runtime_direct_table=False,
 ):
+    held_artwork_api = revision in (
+        "0043_read_track_artwork_holds",
+        "0044_b2_multi_account_inventory",
+    )
+    multi_account_inventory = revision == "0044_b2_multi_account_inventory"
     rows = [
         acl(OWNER, "SCHEMA", "vervfy_storage", "USAGE"),
         acl(OWNER, "SCHEMA", "public", "USAGE"),
@@ -127,11 +132,58 @@ def inventory_connection(
         "mark_object_ready(p_id uuid, p_version text)",
         "get_object(p_id uuid)",
         "inventory_match(p_id uuid, p_size bigint, p_version text)",
-        "charge_egress(p_bytes bigint)",
+        *(
+            ("charge_egress(p_bytes bigint, p_purpose text)",)
+            if revision
+            in (
+                "0042_b2_transfer_budgets",
+                "0043_read_track_artwork_holds",
+                "0044_b2_multi_account_inventory",
+            )
+            else ("charge_egress(p_bytes bigint)",)
+        ),
         "reserve_track_object(p_id uuid, p_track text, p_size bigint, p_digest text, p_content_type text)",
         "get_track_object(p_track text)",
     )
-    if b2_direct_upload:
+    if multi_account_inventory:
+        b2_functions += (
+            "inventory_matches(p_ids uuid[], p_sizes bigint[], p_versions text[])",
+        )
+    if held_artwork_api:
+        b2_functions += ("has_held_track_artwork(p_track text)",)
+    if revision in (
+        "0039_b2_artwork_mappings",
+        "0040_atomic_artwork_tombstones",
+        "0041_user_storage_quota",
+        "0042_b2_transfer_budgets",
+        "0043_read_track_artwork_holds",
+        "0044_b2_multi_account_inventory",
+    ):
+        b2_functions += (
+            "reserve_track_artwork(p_id uuid, p_track text, p_size bigint, p_digest text, p_content_type text)",
+            "get_track_artwork(p_track text)",
+            "reset_track_artwork(p_track text)",
+            "guard_artwork_link()",
+        )
+    if revision in (
+        "0040_atomic_artwork_tombstones",
+        "0041_user_storage_quota",
+        "0042_b2_transfer_budgets",
+        "0043_read_track_artwork_holds",
+        "0044_b2_multi_account_inventory",
+    ):
+        b2_functions += (
+            "reset_track_artwork_if_version(p_track text, p_version uuid)",
+        )
+    if b2_direct_upload or revision in (
+        "0038_b2_direct_upload",
+        "0039_b2_artwork_mappings",
+        "0040_atomic_artwork_tombstones",
+        "0041_user_storage_quota",
+        "0042_b2_transfer_budgets",
+        "0043_read_track_artwork_holds",
+        "0044_b2_multi_account_inventory",
+    ):
         b2_functions += ("link_ready_track(track text, obj uuid)",)
     if b2_runtime_api:
         ownership.extend(
@@ -161,7 +213,9 @@ def inventory_connection(
     )
     runtime_functions = MagicMock()
     runtime_functions.scalars.return_value.all.return_value = [
-        "vervfy_b2." + name for name in b2_functions[3:]
+        "vervfy_b2." + name
+        for name in b2_functions[3:]
+        if name != "guard_artwork_link()"
     ]
     runtime_schema = MagicMock()
     runtime_schema.scalar_one.return_value = True
@@ -190,6 +244,17 @@ def inventory_connection(
     ]
     if b2_runtime_api:
         calls[6:6] = [runtime_functions, runtime_schema, runtime_direct]
+        if revision in (
+            "0039_b2_artwork_mappings",
+            "0040_atomic_artwork_tombstones",
+            "0041_user_storage_quota",
+            "0042_b2_transfer_budgets",
+            "0043_read_track_artwork_holds",
+            "0044_b2_multi_account_inventory",
+        ):
+            artwork_direct = MagicMock()
+            artwork_direct.scalar_one.return_value = False
+            calls.insert(9, artwork_direct)
     connection.execute.side_effect = calls
     return connection
 
@@ -278,6 +343,14 @@ class StorageAclInventoryTests(unittest.TestCase):
 
 
 class QuotaAclInventoryTests(unittest.TestCase):
+    def test_accepts_exact_multi_account_inventory_capability(self):
+        check(
+            inventory_connection(
+                revision="0044_b2_multi_account_inventory",
+                b2_runtime_api=True,
+            )
+        )
+
     def test_accepts_exact_disabled_b2_track_runtime_capability(self):
         check(
             inventory_connection(

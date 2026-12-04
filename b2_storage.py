@@ -1,4 +1,4 @@
-"""Dormant B2 S3 adapter. Never constructed or injected by the app by default.
+"""Backblaze B2 S3 adapter for account-scoped music objects.
 
 Only explicit injected clients/ledgers are accepted. No credential discovery,
 network connection, bootstrap or provider switch occurs on import.
@@ -264,6 +264,23 @@ class PostgresLedger:
         except DBAPIError as exc:
             self._translate_policy_error(exc)
 
+    def inventory_matches(self, owner, object_ids, sizes, versions):
+        try:
+            with self.engine.begin() as c:
+                self._set_actor(c, owner)
+                return c.execute(
+                    sa.text("""
+                        SELECT vervfy_b2.inventory_matches(
+                            CAST(:ids AS uuid[]),
+                            CAST(:sizes AS bigint[]),
+                            CAST(:versions AS text[])
+                        )
+                    """),
+                    {"ids": object_ids, "sizes": sizes, "versions": versions},
+                ).scalar_one()
+        except DBAPIError as exc:
+            self._translate_policy_error(exc)
+
     def track_object(self, owner, track_id):
         try:
             with self.engine.begin() as c:
@@ -333,6 +350,35 @@ class PostgresLedger:
                 WHERE user_id=:owner AND id=:track AND media_version=:expected
                 RETURNING id
             """), {"owner": obj.owner, "track": track_id, "source": source,
+                   "expected": expected_version, "new_version": uuid.uuid4()})
+            if updated.scalar_one_or_none() is None:
+                return False
+            c.execute(sa.text("SELECT vervfy_b2.mark_object_ready(:id,:version)"),
+                      {"id": obj.id, "version": version})
+            visible = c.execute(sa.text(
+                "SELECT id FROM vervfy_b2.get_track_artwork(:track)"
+            ), {"track": track_id}).scalar_one_or_none()
+            if visible != obj.id:
+                raise B2ArtworkConflict("Artwork was superseded")
+        return True
+
+    def publish_artwork_copy(self, obj, version, track_id, expected_version):
+        """Attach a verified B2 copy without changing the track's cover fields.
+
+        Recovery must preserve Supabase references and user-selected metadata.
+        Bumping media_version is still required so concurrent track edits win.
+        """
+        import storage_lifecycle
+
+        storage_lifecycle.require_storage_writes_enabled()
+        with self.engine.begin() as c:
+            self._set_actor(c, obj.owner)
+            storage_lifecycle.bound_transaction(c)
+            updated = c.execute(sa.text("""
+                UPDATE public.tracks SET media_version=:new_version
+                WHERE user_id=:owner AND id=:track AND media_version=:expected
+                RETURNING id
+            """), {"owner": obj.owner, "track": track_id,
                    "expected": expected_version, "new_version": uuid.uuid4()})
             if updated.scalar_one_or_none() is None:
                 return False
@@ -541,6 +587,7 @@ class B2StorageAdapter:
         ):
             raise B2Error("B2 inventory needs reconciliation")
         seen = set()
+        object_ids, sizes, versions = [], [], []
         for row in response.get("Versions", []):
             key = row.get("Key")
             version = row.get("VersionId")
@@ -554,12 +601,16 @@ class B2StorageAdapter:
                 or not isinstance(version, str)
                 or not 0 < len(version) <= 1024
                 or version == "null"
-                or not self.ledger.inventory_match(
-                    owner, object_id, row.get("Size"), version
-                )
+                or type(row.get("Size")) is not int
+                or row["Size"] <= 0
             ):
                 raise B2Error("Unaccounted B2 inventory")
             seen.add(object_id)
+            object_ids.append(object_id)
+            sizes.append(row["Size"])
+            versions.append(version)
+        if not self.ledger.inventory_matches(owner, object_ids, sizes, versions):
+            raise B2Error("Unaccounted B2 inventory")
 
     def _read(self, obj, byte_range=None, *, purpose="playback"):
         expected = obj.size if byte_range is None else byte_range[1] - byte_range[0] + 1
@@ -676,6 +727,18 @@ class B2StorageAdapter:
             raise B2ArtworkConflict("Track changed during artwork publication")
         return obj.id
 
+    def copy_artwork_for_track(self, owner, track_id, data, *, expected_version):
+        """Store an embedded cover as a B2 sidecar while preserving track fields."""
+        data = encode_artwork(data)
+        self.prepare_upload(owner)
+        obj = self.ledger.reserve_track_artwork(owner, track_id, data)
+        version = self._upload_verified(obj, data)
+        if not self.ledger.publish_artwork_copy(
+            obj, version, track_id, expected_version
+        ):
+            raise B2ArtworkConflict("Track changed during artwork publication")
+        return obj.id
+
     def reset_track_artwork(self, owner, track_id):
         self.ledger.reset_track_artwork(owner, track_id)
 
@@ -764,11 +827,22 @@ class B2StorageAdapter:
         except Exception as exc:  # noqa: BLE001 - SDK errors can contain credentials and bearer URLs.
             import sys
 
+            provider_response = getattr(exc, "response", None)
+            provider_error = (
+                provider_response.get("Error")
+                if isinstance(provider_response, dict)
+                else None
+            )
+            provider_code = (
+                provider_error.get("Code", "unknown")
+                if isinstance(provider_error, dict)
+                else "unknown"
+            )
             print(
                 "B2 diagnostic:",
                 stage,
                 type(exc).__name__,
-                getattr(exc, "response", {}).get("Error", {}).get("Code", "unknown"),
+                provider_code,
                 file=sys.stderr,
             )
             raise B2Error("B2 upload unconfirmed; allocation retained") from None
@@ -824,25 +898,17 @@ class B2StorageAdapter:
 
 
 def configured_adapter():
-    """Build the optional adapter from explicit secrets only when enabled.
+    """Build the adapter from explicit secrets only when enabled.
 
     The default path does not import the SDK, inspect credentials, connect to
-    PostgreSQL, or contact B2. A single-account allowlist is required whenever
-    the capability is enabled.
+    PostgreSQL, or contact B2 when disabled. Eligibility is global and does
+    not depend on the legacy account allowlist.
     """
-    enabled = os.environ.get("VERVFY_B2_ENABLED", "0")
+    enabled = os.environ.get("VERVFY_B2_ENABLED", "1")
     if enabled == "0":
         return None
     if enabled != "1":
         raise B2Error("VERVFY_B2_ENABLED must be 0 or 1")
-
-    accounts = [
-        value.strip()
-        for value in os.environ.get("VERVFY_B2_ACCOUNT_ALLOWLIST", "").split(",")
-        if value.strip()
-    ]
-    if len(accounts) != 1 or re.fullmatch(r"[A-Za-z0-9_-]{1,32}", accounts[0]) is None:
-        raise B2Error("B2 requires exactly one valid account in the allowlist")
 
     key_id = os.environ.get("VERVFY_B2_KEY_ID", "")
     application_key = os.environ.get("VERVFY_B2_APPLICATION_KEY", "")

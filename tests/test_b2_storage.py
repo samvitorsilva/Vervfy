@@ -84,6 +84,14 @@ class MemoryLedger:
             and (obj.version is None or obj.version == version)
         )
 
+    def inventory_matches(self, owner, object_ids, sizes, versions):
+        return len(object_ids) == len(sizes) == len(versions) and all(
+            (obj := self.objects.get(object_id)) is not None
+            and obj.size == size
+            and (obj.version is None or obj.version == version)
+            for object_id, size, version in zip(object_ids, sizes, versions)
+        )
+
     def charge(self, owner, count, purpose="playback"):
         self.charges.append((owner, count))
         self.charge_purposes.append(purpose)
@@ -208,6 +216,18 @@ class B2MockTests(unittest.TestCase):
         self.assertTrue(all(o.state == "held" for o in self.ledger.objects.values()))
         self.client.delete_object.assert_not_called()
 
+    def test_upload_error_with_null_provider_response_retains_allocation(self):
+        error = RuntimeError("private provider detail")
+        error.response = None
+        self.client.put_object.side_effect = error
+        with self.assertRaisesRegex(B2Error, "allocation retained") as result:
+            self.uploaded()
+        self.assertNotIn("private provider detail", str(result.exception))
+        self.assertEqual(self.client.put_object.call_count, 1)
+        self.assertEqual(len(self.ledger.objects), 1)
+        self.assertTrue(all(o.state == "held" for o in self.ledger.objects.values()))
+        self.client.delete_object.assert_not_called()
+
     def test_public_acl_and_unaccounted_versions_block_put(self):
         self.client.get_bucket_acl.return_value["Grants"].append(
             {"Grantee": {"Type": "Group", "URI": "all-users"}}
@@ -229,6 +249,50 @@ class B2MockTests(unittest.TestCase):
             with self.assertRaises(B2Error):
                 self.uploaded()
         self.client.put_object.assert_not_called()
+
+    def test_inventory_accepts_other_accounts_without_loosening_object_access(self):
+        obj = self.ledger.reserve("b", DATA)
+        self.ledger.ready(obj, "account-b-version")
+        obj = self.ledger.objects[obj.id]
+        self.client.list_object_versions.return_value["Versions"] = [
+            {"Key": obj.key, "VersionId": obj.version, "Size": obj.size}
+        ]
+
+        self.adapter._inventory("a")
+
+        with self.assertRaises(B2Error):
+            self.ledger.owned("a", obj.id)
+        self.client.list_object_versions.return_value["Versions"][0]["Size"] += 1
+        with self.assertRaises(B2Error):
+            self.adapter._inventory("a")
+
+    def test_account_upload_and_playback_with_shared_bucket_inventory(self):
+        other_account = self.ledger.reserve("b", DATA)
+        self.ledger.ready(other_account, "account-b-version")
+        other_account = self.ledger.objects[other_account.id]
+        self.client.list_object_versions.return_value["Versions"] = [
+            {
+                "Key": other_account.key,
+                "VersionId": other_account.version,
+                "Size": other_account.size,
+            }
+        ]
+
+        uploaded_id = self.adapter.upload("a", DATA)
+        self.assertEqual(self.ledger.owned("a", uploaded_id).version, "v1")
+
+        with self.assertRaises(B2Error):
+            self.adapter.playback_url("a", other_account.id)
+        lease = self.lease(other_account.id, owner="b")
+        self.client.get_object.side_effect = lambda **params: {
+            "Body": io.BytesIO(DATA),
+            "VersionId": params["VersionId"],
+            "ContentLength": len(DATA),
+            "ResponseMetadata": {"HTTPStatusCode": 200},
+        }
+        self.assertEqual(
+            self.adapter.content("b", other_account.id, **lease)[0], DATA
+        )
 
     def test_range_replays_each_charge_and_offline_is_full_verified_download(self):
         object_id = self.uploaded()
@@ -586,6 +650,7 @@ class B2PostgresTests(unittest.TestCase):
                 "mark_object_ready(uuid,text)",
                 "get_object(uuid)",
                 "inventory_match(uuid,bigint,text)",
+                "inventory_matches(uuid[],bigint[],text[])",
                 "charge_egress(bigint,text)",
                 "reserve_track_object(uuid,text,bigint,text,text)",
                 "get_track_object(text)",
@@ -794,6 +859,36 @@ class B2PostgresTests(unittest.TestCase):
         self.assertTrue(self.ledger.inventory_match("a", obj.id, obj.size, "inventory-v1"))
         self.assertFalse(self.ledger.inventory_match("b", obj.id, obj.size, "inventory-v1"))
 
+    def test_04c_shared_inventory_validation_preserves_object_isolation(self):
+        account_a = self.ledger.reserve("a", DATA)
+        account_b = self.ledger.reserve("b", DATA)
+        self.ledger.ready(account_a, "account-a-version")
+        self.ledger.ready(account_b, "account-b-version")
+
+        self.assertTrue(
+            self.ledger.inventory_matches(
+                "a",
+                [account_a.id, account_b.id],
+                [account_a.size, account_b.size],
+                ["account-a-version", "account-b-version"],
+            )
+        )
+        self.assertFalse(
+            self.ledger.inventory_matches(
+                "a",
+                [account_b.id],
+                [account_b.size + 1],
+                ["account-b-version"],
+            )
+        )
+        self.assertFalse(
+            self.ledger.inventory_match(
+                "a", account_b.id, account_b.size, "account-b-version"
+            )
+        )
+        with self.assertRaises(B2Error):
+            self.ledger.owned("a", account_b.id)
+
     def test_05_invalid_accounts_and_isolation_fail_closed(self):
         for owner in ("missing", "bad/owner", ""):
             with self.assertRaises(B2Error):
@@ -853,6 +948,40 @@ class ArtworkPublicationPostgresTests(unittest.TestCase):
     account_snapshot = staticmethod(B2PostgresTests.account_snapshot)
     setUpClass = classmethod(B2PostgresTests.setUpClass.__func__)
     setUp = B2PostgresTests.setUp
+
+    def test_b2_artwork_sidecar_preserves_supabase_cover_references(self):
+        owner, track = "a", "embedded"
+        cover_data = b"supabase-inline-cover-reference"
+        cover_path = None
+        cover_url = "https://storage.example.invalid/original-cover"
+        with self.engine.begin() as c:
+            c.execute(sa.text("""
+                INSERT INTO vervfy_storage.namespaces
+                VALUES (1,:id,'disposable-test','https://vervfy.invalid','synthetic',false)
+            """), {"id": uuid.uuid4()})
+            c.execute(sa.text("SELECT set_config('app.current_user_id',:owner,true)"),
+                      {"owner": owner})
+            c.execute(sa.text("""
+                UPDATE tracks SET cover_source='embedded', has_cover=true,
+                    cover_data=:data, cover_path=:path, cover_url=:url
+                WHERE user_id=:owner AND id=:track
+            """), {"data": cover_data, "path": cover_path, "url": cover_url,
+                   "owner": owner, "track": track})
+        with self.engine.connect() as c:
+            version = c.exec_driver_sql(
+                "SELECT media_version FROM tracks WHERE user_id='a' AND id='embedded'"
+            ).scalar_one()
+        obj = self.ledger.reserve_track_artwork(owner, track, b"verified-sidecar")
+        self.assertTrue(self.ledger.publish_artwork_copy(
+            obj, "verified-sidecar-v", track, version
+        ))
+        with self.engine.connect() as c:
+            fields = c.execute(sa.text("""
+                SELECT cover_source,has_cover,cover_data,cover_path,cover_url
+                FROM tracks WHERE user_id=:owner AND id=:track
+            """), {"owner": owner, "track": track}).one()
+        self.assertEqual(fields, ("embedded", True, cover_data, cover_path, cover_url))
+        self.assertEqual(self.ledger.track_artwork(owner, track).id, obj.id)
 
     def test_concurrent_cover_publication_keeps_selected_cover_and_charges(self):
         owner, track = "a", "placeholder"

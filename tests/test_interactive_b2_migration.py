@@ -25,6 +25,32 @@ class InteractiveB2MigrationTests(unittest.TestCase):
                 self.assertEqual(interactive.main(["--quota-0042", *args]), 9)
             quota.assert_called_once_with(expected)
 
+    def test_held_artwork_0043_dispatches_guarded_check_upgrade_and_postflight(self):
+        for args, expected in (([], ["--held-artwork-0043"]),
+                               (["--upgrade"], ["--upgrade", "--held-artwork-0043"]),
+                               (["--postflight"], ["--held-artwork-0043", "--postflight"])):
+            with self.subTest(args=args), patch(
+                "scripts.interactive_quota_migration.main", return_value=9
+            ) as quota:
+                self.assertEqual(
+                    interactive.main(["--held-artwork-0043", *args]), 9
+                )
+            quota.assert_called_once_with(expected)
+
+    def test_multi_account_inventory_0044_dispatches_guarded_operations(self):
+        for args, expected in (
+            ([], ["--multi-account-inventory-0044"]),
+            (["--upgrade"], ["--upgrade", "--multi-account-inventory-0044"]),
+            (["--postflight"], ["--multi-account-inventory-0044", "--postflight"]),
+        ):
+            with self.subTest(args=args), patch(
+                "scripts.interactive_quota_migration.main", return_value=9
+            ) as quota:
+                self.assertEqual(
+                    interactive.main(["--multi-account-inventory-0044", *args]), 9
+                )
+            quota.assert_called_once_with(expected)
+
     def test_no_backup_flag_is_forwarded_for_check_and_upgrade(self):
         for upgrade in ([], ["--upgrade"]):
             with self.subTest(upgrade=upgrade), patch(

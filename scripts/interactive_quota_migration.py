@@ -14,6 +14,8 @@ from sqlalchemy.engine import URL
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from scripts import b2_held_artwork_migration as held_artwork_runner
+from scripts import b2_multi_account_inventory_migration as inventory_runner
 from scripts import b2_transfer_migration as transfer_runner
 from scripts import storage_quota_migration as runner
 
@@ -107,6 +109,12 @@ def _verify_postflight(env: dict[str, str], database_url: str, selected_runner=r
             if selected_runner is transfer_runner:
                 transfer_runner.verify_postflight(conn)
                 return
+            if selected_runner is held_artwork_runner:
+                held_artwork_runner.verify_postflight(conn)
+                return
+            if selected_runner is inventory_runner:
+                inventory_runner.verify_postflight(conn)
+                return
             owner = runner.OWNER
             conn.exec_driver_sql(f"SET LOCAL ROLE {owner}")
             shared = conn.exec_driver_sql(
@@ -132,6 +140,8 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--upgrade", action="store_true", help="apply after all gates pass")
     parser.add_argument("--transfer-0042", action="store_true", help="prepare or apply the guarded 0041 to 0042 B2 bandwidth migration")
+    parser.add_argument("--held-artwork-0043", action="store_true", help="prepare or apply the guarded 0042 to 0043 tenant-safe held-artwork API migration")
+    parser.add_argument("--multi-account-inventory-0044", action="store_true", help="prepare or apply the guarded 0043 to 0044 account-safe inventory migration")
     parser.add_argument("--postflight", action="store_true", help="run read-only 0042 postflight checks")
     parser.add_argument(
         "--acknowledge-no-backup",
@@ -139,21 +149,40 @@ def main(argv=None) -> int:
         help="allow the interactive no-backup risk acknowledgment instead of backup verification",
     )
     args = parser.parse_args(argv)
-    if args.postflight and not args.transfer_0042:
-        parser.error("--postflight requires --transfer-0042")
+    selected_count = sum((
+        args.transfer_0042,
+        args.held_artwork_0043,
+        args.multi_account_inventory_0044,
+    ))
+    if selected_count > 1:
+        parser.error("Choose only one 0042/0043/0044 migration")
+    if args.postflight and not (
+        args.transfer_0042 or args.held_artwork_0043 or args.multi_account_inventory_0044
+    ):
+        parser.error("--postflight requires a selected 0042, 0043, or 0044 migration")
     if args.postflight and args.upgrade:
         parser.error("--postflight cannot be combined with --upgrade")
     if not sys.stdin.isatty():
         print("BLOCKED: launcher requires an interactive terminal", file=sys.stderr)
         return 1
     try:
-        selected_runner = transfer_runner if args.transfer_0042 else runner
+        selected_runner = (
+            inventory_runner if args.multi_account_inventory_0044
+            else held_artwork_runner if args.held_artwork_0043
+            else transfer_runner if args.transfer_0042
+            else runner
+        )
         env, database_url = _environment(selected_runner)
         if not args.postflight:
             _verify_backup(acknowledge_no_backup=args.acknowledge_no_backup)
         if _ask("Confirm API, upload, cleanup, scheduled, and ingestion writers are stopped (type WRITERS-STOPPED): ") != "WRITERS-STOPPED":
             raise LauncherBlocked("All writers must be confirmed stopped")
-        phrase = "LOCAL-0041-0042" if args.transfer_0042 else "LOCAL-0040-0041"
+        phrase = (
+            "LOCAL-0042-0043" if args.held_artwork_0043
+            else "LOCAL-0043-0044" if args.multi_account_inventory_0044
+            else "LOCAL-0041-0042" if args.transfer_0042
+            else "LOCAL-0040-0041"
+        )
         if _ask(f"Type {phrase} to continue: ") != phrase:
             raise LauncherBlocked("Operation cancelled")
         target = selected_runner.core.load_target(env, allowed_start_revisions=(selected_runner.START,))
@@ -162,10 +191,10 @@ def main(argv=None) -> int:
         selected_runner.validate_chain()
         if args.postflight:
             selected_runner.run(target, operation="postflight")
-            print("0042 read-only postflight passed.")
+            print(f"{selected_runner.TARGET} read-only postflight passed.")
         elif args.upgrade:
             expiry = _ask("Fresh authorization expiry in UTC RFC3339 (YYYY-MM-DDTHH:MM:SSZ): ")
-            if args.transfer_0042:
+            if selected_runner in (transfer_runner, held_artwork_runner, inventory_runner):
                 selected_runner.run(target, operation="upgrade", expires_at=expiry, writers_stopped=True)
                 _verify_postflight(env, database_url, selected_runner)
             else:
@@ -173,7 +202,7 @@ def main(argv=None) -> int:
                 _verify_postflight(env, database_url)
             print(f"{selected_runner.TARGET} upgrade and postflight passed. Keep all writers stopped until reviewed.")
         else:
-            if args.transfer_0042:
+            if selected_runner in (transfer_runner, held_artwork_runner, inventory_runner):
                 selected_runner.run(target, operation="check")
             else:
                 selected_runner.run(target)

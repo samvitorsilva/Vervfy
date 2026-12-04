@@ -327,6 +327,16 @@ def main(argv=()) -> int:
         action="store_true",
         help="launch the guarded 0041 to 0042 B2 transfer-budget migration",
     )
+    parser.add_argument(
+        "--held-artwork-0043",
+        action="store_true",
+        help="launch the guarded 0042 to 0043 tenant-safe held-artwork API migration",
+    )
+    parser.add_argument(
+        "--multi-account-inventory-0044",
+        action="store_true",
+        help="launch the guarded 0043 to 0044 account-safe inventory migration",
+    )
     parser.add_argument("--upgrade", action="store_true", help="apply 0041 after all gates pass")
     parser.add_argument("--postflight", action="store_true", help="run read-only postflight for 0042")
     parser.add_argument(
@@ -335,31 +345,40 @@ def main(argv=()) -> int:
         help="with --quota-0041, require PROCEED-WITHOUT-BACKUP instead of backup verification",
     )
     args = parser.parse_args(argv)
-    if args.quota_0041 and args.quota_0042:
-        parser.error("Choose only one quota migration")
-    if args.rollout and (args.quota_0041 or args.quota_0042 or args.upgrade or args.postflight):
+    if sum((
+        args.quota_0041,
+        args.quota_0042,
+        args.held_artwork_0043,
+        args.multi_account_inventory_0044,
+    )) > 1:
+        parser.error("Choose only one quota/B2 API migration")
+    if args.rollout and (args.quota_0041 or args.quota_0042 or args.held_artwork_0043 or args.multi_account_inventory_0044 or args.upgrade or args.postflight):
         parser.error("--rollout cannot be combined with a quota migration")
-    if args.acknowledge_no_backup and not (args.quota_0041 or args.quota_0042):
+    if args.acknowledge_no_backup and not (args.quota_0041 or args.quota_0042 or args.held_artwork_0043 or args.multi_account_inventory_0044):
         parser.error("--acknowledge-no-backup requires a quota migration")
-    if args.postflight and not args.quota_0042:
-        parser.error("--postflight requires --quota-0042")
+    if args.postflight and not (args.quota_0042 or args.held_artwork_0043 or args.multi_account_inventory_0044):
+        parser.error("--postflight requires a selected 0042, 0043, or 0044 migration")
     if args.postflight and args.upgrade:
         parser.error("--postflight cannot be combined with --upgrade")
     if args.postflight and args.acknowledge_no_backup:
         parser.error("--acknowledge-no-backup is only for preflight or upgrade")
-    if args.quota_0041 or args.quota_0042:
+    if args.quota_0041 or args.quota_0042 or args.held_artwork_0043 or args.multi_account_inventory_0044:
         from scripts import interactive_quota_migration
 
         quota_args = ["--upgrade"] if args.upgrade else []
         if args.quota_0042:
             quota_args.append("--transfer-0042")
+        if args.held_artwork_0043:
+            quota_args.append("--held-artwork-0043")
+        if args.multi_account_inventory_0044:
+            quota_args.append("--multi-account-inventory-0044")
         if args.postflight:
             quota_args.append("--postflight")
         if args.acknowledge_no_backup:
             quota_args.append("--acknowledge-no-backup")
         return interactive_quota_migration.main(quota_args)
     if args.upgrade:
-        parser.error("--upgrade requires --quota-0041 or --quota-0042")
+        parser.error("--upgrade requires a migration selection")
     try:
         if args.rollout:
             if not sys.stdin.isatty():

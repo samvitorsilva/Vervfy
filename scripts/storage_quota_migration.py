@@ -40,10 +40,17 @@ B2_TABLES = ("objects", "egress", "track_objects", "artwork_objects")
 
 def validate_chain():
     script = ScriptDirectory.from_config(Config(str(core.ROOT / "alembic.ini")))
-    if (
-        script.get_heads() != [TARGET]
-        or script.get_revision(TARGET).down_revision != START
-    ):
+    chain = list(script.walk_revisions())
+    heads = script.get_heads()
+    later_revisions = {
+        "0042_b2_transfer_budgets",
+        "0043_read_track_artwork_holds",
+        "0044_b2_multi_account_inventory",
+    }
+    while heads != [TARGET] and chain and chain[0].revision in later_revisions:
+        chain.pop(0)
+        heads = [chain[0].revision] if chain else []
+    if heads != [TARGET] or script.get_revision(TARGET).down_revision != START:
         raise core.MigrationBlocked("Expected exact 0040 to 0041 migration boundary")
     core.validate_migration_chain()
 

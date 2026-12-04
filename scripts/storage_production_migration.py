@@ -40,6 +40,9 @@ AUTH_SESSIONS_PRESENT_REVISIONS = (
     # 0041 only raises quotas and adds recording claims; it leaves the
     # auth_sessions table and its 0032/0033 grants intact.
     "0041_user_storage_quota",
+    "0042_b2_transfer_budgets",
+    "0043_read_track_artwork_holds",
+    "0044_b2_multi_account_inventory",
 )
 AUTHORIZATION = f"{START_REVISION}..{TARGET_REVISION}"
 AUTHORIZATION_TTL = timedelta(minutes=15)
@@ -74,6 +77,33 @@ FORBIDDEN_PG_ENV = (
     "PGSSLROOTCERT",
 )
 MIGRATION_LOCK_ID = 0x564552564659
+QUOTA_REVISIONS = (
+    ["0041_user_storage_quota"],
+    ["0042_b2_transfer_budgets"],
+    ["0043_read_track_artwork_holds"],
+    ["0044_b2_multi_account_inventory"],
+)
+B2_RUNTIME_REVISIONS = (
+    ["0037_b2_track_runtime_api"],
+    ["0038_b2_direct_upload"],
+    ["0039_b2_artwork_mappings"],
+    ["0040_atomic_artwork_tombstones"],
+    *QUOTA_REVISIONS,
+)
+ARTWORK_REVISIONS = (
+    ["0039_b2_artwork_mappings"],
+    ["0040_atomic_artwork_tombstones"],
+    *QUOTA_REVISIONS,
+)
+ARTWORK_VERSION_REVISIONS = (
+    ["0040_atomic_artwork_tombstones"],
+    *QUOTA_REVISIONS,
+)
+TRANSFER_REVISIONS = (
+    ["0042_b2_transfer_budgets"],
+    ["0043_read_track_artwork_holds"],
+    ["0044_b2_multi_account_inventory"],
+)
 
 
 class MigrationBlocked(RuntimeError):
@@ -222,6 +252,15 @@ def validate_migration_chain() -> None:
     heads = script.get_heads()
     # Recognize only the reviewed additive source revisions. This runner still
     # upgrades explicitly to 0034; database pre/postflight rejects 0035 and later.
+    if heads == ["0044_b2_multi_account_inventory"] and chain and chain[0].down_revision == "0043_read_track_artwork_holds":
+        chain = chain[1:]
+        heads = ["0043_read_track_artwork_holds"]
+    if heads == ["0043_read_track_artwork_holds"] and chain and chain[0].down_revision == "0042_b2_transfer_budgets":
+        chain = chain[1:]
+        heads = ["0042_b2_transfer_budgets"]
+    if heads == ["0042_b2_transfer_budgets"] and chain and chain[0].down_revision == "0041_user_storage_quota":
+        chain = chain[1:]
+        heads = ["0041_user_storage_quota"]
     if heads == ["0041_user_storage_quota"] and chain and chain[0].down_revision == "0040_atomic_artwork_tombstones":
         chain = chain[1:]
         heads = ["0040_atomic_artwork_tombstones"]
@@ -772,11 +811,7 @@ def _check_storage_acl_inventory(
     provider_aware = installed_revision in (
         ["0035_storage_providers"],
         ["0036_b2_disabled"],
-        ["0037_b2_track_runtime_api"],
-        ["0038_b2_direct_upload"],
-        ["0039_b2_artwork_mappings"],
-        ["0040_atomic_artwork_tombstones"],
-        ["0041_user_storage_quota"],
+        *B2_RUNTIME_REVISIONS,
     )
     quota_aware = provider_aware or installed_revision == [
         "0034_storage_byte_reservations"
@@ -806,7 +841,7 @@ def _check_storage_acl_inventory(
         for privilege in privileges:
             allowed.add((owner, "TABLE", table, privilege, False))
 
-    if installed_revision == ["0041_user_storage_quota"]:
+    if installed_revision in QUOTA_REVISIONS:
         allowed.add((owner, "FUNCTION", "vervfy_storage.claim_recording(p_content text, p_title text, p_artist text, p_duration double precision)", "EXECUTE", False))
         for privilege in ("SELECT", "INSERT"):
             allowed.add((owner, "TABLE", "vervfy_storage.recording_claims", privilege, False))
@@ -819,19 +854,9 @@ def _check_storage_acl_inventory(
 
     combined_quota = installed_revision in (
         ["0036_b2_disabled"],
-        ["0037_b2_track_runtime_api"],
-        ["0038_b2_direct_upload"],
-        ["0039_b2_artwork_mappings"],
-        ["0040_atomic_artwork_tombstones"],
-        ["0041_user_storage_quota"],
+        *B2_RUNTIME_REVISIONS,
     )
-    b2_runtime_api = installed_revision in (
-        ["0037_b2_track_runtime_api"],
-        ["0038_b2_direct_upload"],
-        ["0039_b2_artwork_mappings"],
-        ["0040_atomic_artwork_tombstones"],
-        ["0041_user_storage_quota"],
-    )
+    b2_runtime_api = installed_revision in B2_RUNTIME_REVISIONS
     if combined_quota:
         allowed.add((owner, "SCHEMA", "vervfy_b2", "USAGE", False))
         for column in ("owner", "size"):
@@ -849,7 +874,7 @@ def _check_storage_acl_inventory(
         }.items():
             for privilege in privileges:
                 allowed.add((owner, "TABLE", table, privilege, False))
-        if installed_revision in (["0039_b2_artwork_mappings"], ["0040_atomic_artwork_tombstones"], ["0041_user_storage_quota"]):
+        if installed_revision in ARTWORK_REVISIONS:
             allowed.add((owner, "COLUMN", "vervfy_b2.artwork_objects.revision", "SELECT", False))
             # The SECURITY DEFINER procedures read and insert only these
             # identity columns; linked_at and table-wide DML stay private.
@@ -956,7 +981,7 @@ def _check_storage_acl_inventory(
     ).all()
 
     effective_allowed = set()
-    if installed_revision == ["0041_user_storage_quota"]:
+    if installed_revision in QUOTA_REVISIONS:
         for privilege in ("SELECT", "INSERT"):
             effective_allowed.add((owner, "vervfy_storage.recording_claims", privilege))
     for table, privileges in {
@@ -1119,35 +1144,55 @@ def _check_storage_acl_inventory(
                 "get_object(p_id uuid)",
                 "inventory_match(p_id uuid, p_size bigint, p_version text)",
                 "charge_egress(p_bytes bigint)",
+                *(("inventory_matches(p_ids uuid[], p_sizes bigint[], p_versions text[])",)
+                  if installed_revision == ["0044_b2_multi_account_inventory"] else ()),
+                *(("charge_egress(p_bytes bigint, p_purpose text)",)
+                  if installed_revision in TRANSFER_REVISIONS
+                  else ("charge_egress(p_bytes bigint)",)),
                 "reserve_track_object(p_id uuid, p_track text, p_size bigint, p_digest text, p_content_type text)",
                 "get_track_object(p_track text)",
                 *(('reserve_track_artwork(p_id uuid, p_track text, p_size bigint, p_digest text, p_content_type text)',
                    'get_track_artwork(p_track text)', 'reset_track_artwork(p_track text)',
                    'guard_artwork_link()')
-                  if installed_revision in (["0039_b2_artwork_mappings"], ["0040_atomic_artwork_tombstones"], ["0041_user_storage_quota"]) else ()),
+                  if installed_revision in ARTWORK_REVISIONS else ()),
             )
         )
-    if installed_revision in (["0038_b2_direct_upload"], ["0039_b2_artwork_mappings"], ["0040_atomic_artwork_tombstones"], ["0041_user_storage_quota"]):
+        if installed_revision == ["0044_b2_multi_account_inventory"]:
+            expected_function_access.add(
+                (
+                    "app_runtime",
+                    "vervfy_b2.inventory_matches(p_ids uuid[], p_sizes bigint[], p_versions text[])",
+                )
+            )
+    if installed_revision in (
+        ["0043_read_track_artwork_holds"],
+        ["0044_b2_multi_account_inventory"],
+    ):
+        for role in (owner, "app_runtime"):
+            expected_function_access.add(
+                (role, "vervfy_b2.has_held_track_artwork(p_track text)")
+            )
+    if installed_revision in (["0038_b2_direct_upload"], *ARTWORK_REVISIONS):
         expected_function_access.add(
             (owner, "vervfy_b2.link_ready_track(track text, obj uuid)")
         )
         expected_function_access.add(
             ("app_runtime", "vervfy_b2.link_ready_track(track text, obj uuid)")
         )
-    if installed_revision in (["0039_b2_artwork_mappings"], ["0040_atomic_artwork_tombstones"], ["0041_user_storage_quota"]):
+    if installed_revision in ARTWORK_REVISIONS:
         artwork_signatures = [
             "reserve_track_artwork(p_id uuid, p_track text, p_size bigint, p_digest text, p_content_type text)",
             "get_track_artwork(p_track text)",
             "reset_track_artwork(p_track text)",
         ]
-        if installed_revision in (["0040_atomic_artwork_tombstones"], ["0041_user_storage_quota"]):
+        if installed_revision in ARTWORK_VERSION_REVISIONS:
             artwork_signatures.append(
                 "reset_track_artwork_if_version(p_track text, p_version uuid)"
             )
         for signature in artwork_signatures:
             expected_function_access.add((owner, "vervfy_b2." + signature))
             expected_function_access.add(("app_runtime", "vervfy_b2." + signature))
-    if installed_revision == ["0041_user_storage_quota"]:
+    if installed_revision in QUOTA_REVISIONS:
         for role in (owner, "app_runtime"):
             expected_function_access.add((role, "vervfy_storage.claim_recording(p_content text, p_title text, p_artist text, p_duration double precision)"))
     actual_function_access = {
@@ -1185,19 +1230,34 @@ def _check_storage_acl_inventory(
                 "mark_object_ready(p_id uuid, p_version text)",
                 "get_object(p_id uuid)",
                 "inventory_match(p_id uuid, p_size bigint, p_version text)",
-                "charge_egress(p_bytes bigint)",
+                *(("inventory_matches(p_ids uuid[], p_sizes bigint[], p_versions text[])",)
+                  if installed_revision == ["0044_b2_multi_account_inventory"] else ()),
+                *(("charge_egress(p_bytes bigint, p_purpose text)",)
+                  if installed_revision in TRANSFER_REVISIONS
+                  else ("charge_egress(p_bytes bigint)",)),
                 "reserve_track_object(p_id uuid, p_track text, p_size bigint, p_digest text, p_content_type text)",
                 "get_track_object(p_track text)",
             )
         }
-        if installed_revision in (["0038_b2_direct_upload"], ["0039_b2_artwork_mappings"], ["0040_atomic_artwork_tombstones"], ["0041_user_storage_quota"]):
-            if installed_revision in (["0039_b2_artwork_mappings"], ["0040_atomic_artwork_tombstones"], ["0041_user_storage_quota"]):
+        if installed_revision == ["0044_b2_multi_account_inventory"]:
+            expected_runtime_functions.add(
+                "vervfy_b2.inventory_matches(p_ids uuid[], p_sizes bigint[], p_versions text[])"
+            )
+        if installed_revision in (
+            ["0043_read_track_artwork_holds"],
+            ["0044_b2_multi_account_inventory"],
+        ):
+            expected_runtime_functions.add(
+                "vervfy_b2.has_held_track_artwork(p_track text)"
+            )
+        if installed_revision in (["0038_b2_direct_upload"], *ARTWORK_REVISIONS):
+            if installed_revision in ARTWORK_REVISIONS:
                 expected_runtime_functions.add(
                     "vervfy_b2.reserve_track_artwork(p_id uuid, p_track text, p_size bigint, p_digest text, p_content_type text)"
                 )
                 expected_runtime_functions.add("vervfy_b2.get_track_artwork(p_track text)")
                 expected_runtime_functions.add("vervfy_b2.reset_track_artwork(p_track text)")
-                if installed_revision in (["0040_atomic_artwork_tombstones"], ["0041_user_storage_quota"]):
+                if installed_revision in ARTWORK_VERSION_REVISIONS:
                     expected_runtime_functions.add("vervfy_b2.reset_track_artwork_if_version(p_track text, p_version uuid)")
             expected_runtime_functions.add("vervfy_b2.link_ready_track(track text, obj uuid)")
         if set(runtime_functions) != expected_runtime_functions:
@@ -1220,7 +1280,7 @@ def _check_storage_acl_inventory(
         ).scalar_one()
         if direct_table_access:
             raise RuntimeError("B2 runtime has direct table access")
-        if installed_revision in (["0039_b2_artwork_mappings"], ["0040_atomic_artwork_tombstones"]) and connection.execute(
+        if installed_revision in ARTWORK_REVISIONS and connection.execute(
             text("""
                 SELECT pg_catalog.has_table_privilege(
                     'app_runtime','vervfy_b2.artwork_objects',
@@ -1302,21 +1362,33 @@ def _check_storage_acl_inventory(
                 "get_object(p_id uuid)",
                 "inventory_match(p_id uuid, p_size bigint, p_version text)",
                 "charge_egress(p_bytes bigint)",
+                *(("inventory_matches(p_ids uuid[], p_sizes bigint[], p_versions text[])",)
+                  if installed_revision == ["0044_b2_multi_account_inventory"] else ()),
+                *(("charge_egress(p_bytes bigint, p_purpose text)",)
+                  if installed_revision in TRANSFER_REVISIONS
+                  else ("charge_egress(p_bytes bigint)",)),
                 "reserve_track_object(p_id uuid, p_track text, p_size bigint, p_digest text, p_content_type text)",
                 "get_track_object(p_track text)",
                 *(('link_ready_track(track text, obj uuid)',)
-                  if installed_revision in (["0038_b2_direct_upload"], ["0039_b2_artwork_mappings"], ["0040_atomic_artwork_tombstones"], ["0041_user_storage_quota"]) else ()),
+                  if installed_revision in (["0038_b2_direct_upload"], *ARTWORK_REVISIONS) else ()),
                 *(('reserve_track_artwork(p_id uuid, p_track text, p_size bigint, p_digest text, p_content_type text)',
                    'get_track_artwork(p_track text)', 'reset_track_artwork(p_track text)',
                    'guard_artwork_link()')
-                  if installed_revision in (["0039_b2_artwork_mappings"], ["0040_atomic_artwork_tombstones"], ["0041_user_storage_quota"]) else ()),
+                  if installed_revision in ARTWORK_REVISIONS else ()),
             )
         )
-    if installed_revision in (["0040_atomic_artwork_tombstones"], ["0041_user_storage_quota"]):
+    if installed_revision in (
+        ["0043_read_track_artwork_holds"],
+        ["0044_b2_multi_account_inventory"],
+    ):
+        expected_owned_functions.add(
+            "vervfy_b2.has_held_track_artwork(p_track text)"
+        )
+    if installed_revision in ARTWORK_VERSION_REVISIONS:
         expected_owned_functions.add(
             "vervfy_b2.reset_track_artwork_if_version(p_track text, p_version uuid)"
         )
-    if installed_revision == ["0041_user_storage_quota"]:
+    if installed_revision in QUOTA_REVISIONS:
         expected_owned_functions.add("vervfy_storage.claim_recording(p_content text, p_title text, p_artist text, p_duration double precision)")
     unexpected_ownership = [
         (row.role_name, row.object_type, row.object_name)
