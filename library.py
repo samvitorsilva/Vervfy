@@ -509,7 +509,7 @@ class Library:
                 legacy_data = audio_file.read()
         # B2 audio does not replace the account's independently stored artwork.
         # Keep the extracted, normalized cover with the track for both providers.
-        row=TrackRecord(id=track_id,user_id=self.user_id,filename=safe,title=title,artist=artist,album=album,duration=duration,has_cover=has_cover,cover_source="embedded" if has_cover else "generated",cover_url=None,audio_data=None if storage_path or object_id else legacy_data,storage_path=storage_path,size_bytes=size_bytes,cover_data=None if cover_path else output.getvalue(),cover_path=cover_path)
+        row=TrackRecord(id=track_id,user_id=self.user_id,filename=safe,title=title,artist=artist,album=album,duration=duration,has_cover=has_cover,cover_source="embedded" if has_cover else "generated",cover_url=None,audio_data=None if storage_path or object_id else legacy_data,storage_path=storage_path,size_bytes=size_bytes,cover_data=None if cover_path or object_id else output.getvalue(),cover_path=cover_path)
         with tenant_session(self.user_id) as s:
             storage_lifecycle.bound_transaction(s)
             owner=s.get(User,self.user_id,with_for_update=True)
