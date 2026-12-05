@@ -13,7 +13,7 @@ export default function FeaturesPage() {
     <div className="homepage-page features-page">
       <div className="homepage-content">
         <header className="homepage-header">
-          <Link className="homepage-brand" href="/" aria-label="Vervfy">
+          <Link className="homepage-brand" href="/" aria-label={t("Vervfy")}>
             <Image src="/gemini-svg.svg" alt="" width={32} height={32} />
             <span>Vervfy</span>
           </Link>

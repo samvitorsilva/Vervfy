@@ -28,7 +28,7 @@ export function websiteMetadata(title: string, description: string, path: string
     url: new URL("/opengraph-image", siteUrl).href,
     width: 1200,
     height: 630,
-    alt: "Vervfy — your personal music library",
+    alt: "Vervfy",
   };
   return {
     title,

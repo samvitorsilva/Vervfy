@@ -1252,15 +1252,15 @@ export default function AccountSettings({
                     setPhotoMessage("");
                   }}
                 >
-                  {photoRemoved ? "Keep current photo" : "Remove photo"}
+                  {photoRemoved ? t("Keep current photo") : t("Remove photo")}
                 </button>
               ) : null}
               <button className="btn btn-primary" type="button" disabled={photoSaving || (!photoRemoved && !photoImageLoaded)} onClick={() => void savePhoto()}>
-                {photoSaving ? "Saving…" : "Save"}
+                {photoSaving ? t("Saving…") : t("Save")}
               </button>
             </div>
             <div className={`acct-form-msg${photoMessage && !photoMessage.includes("Saving") && !photoMessage.includes("Removing") ? " error" : ""}`} role="status">
-              {photoMessage || "JPEG, PNG, WebP, or GIF up to 5 MB."}
+              {photoMessage || t("JPEG, PNG, WebP, or GIF up to 5 MB.")}
             </div>
           </section>
         </div>

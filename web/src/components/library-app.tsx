@@ -3597,7 +3597,7 @@ export default function LibraryApp() {
                         </span>
                         <span className="pl-card-info">
                           <span className="pl-name">{playlist.name}</span>
-                          <span className="pl-count">{playlist.trackIds.length} {playlist.trackIds.length === 1 ? "song" : "songs"}</span>
+                          <span className="pl-count">{playlist.trackIds.length} {t(playlist.trackIds.length === 1 ? "song" : "songs")}</span>
                         </span>
                         <span className="pl-card-arrow" aria-hidden="true"><Icon name="next" /></span>
                       </button>
@@ -3924,7 +3924,7 @@ export default function LibraryApp() {
           >
             <Icon name="offline" />
           </button>
-          <button className={`icon-btn player-control-mute${muted ? " on" : ""}`} type="button" title={muted ? "Unmute" : "Mute"} aria-label={muted ? "Unmute" : "Mute"} aria-pressed={muted} onClick={() => {
+          <button className={`icon-btn player-control-mute${muted ? " on" : ""}`} type="button" title={t(muted ? "Unmute" : "Mute")} aria-label={t(muted ? "Unmute" : "Mute")} aria-pressed={muted} onClick={() => {
           const audio = usePlayerStore.getState().audioElement;
           if (!audio) return;
           const nextMuted = !muted;
