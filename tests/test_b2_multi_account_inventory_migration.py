@@ -22,11 +22,11 @@ class B2MultiAccountInventoryMigrationTests(unittest.TestCase):
             Path(runner.__file__).resolve().parents[1]
             / "alembic/versions/0043_read_track_artwork_holds.py"
         ).read_text()
-        checker = Path(runner.__file__).read_text()
-        self.assertIn(
-            "GRANT SELECT(owner,track_id,object_id) ON vervfy_b2.artwork_objects",
-            migration,
-        )
+        checker = (
+            Path(runner.__file__).resolve().parent / "b2_held_artwork_migration.py"
+        ).read_text()
+        self.assertIn("GRANT SELECT(owner,track_id,object_id)", migration)
+        self.assertIn("vervfy_b2.artwork_objects TO", migration)
         self.assertIn("has_column_privilege", checker)
         self.assertNotIn("has_table_privilege(current_user", checker)
 

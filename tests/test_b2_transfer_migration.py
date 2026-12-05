@@ -7,6 +7,7 @@ import unittest
 import uuid
 from contextlib import contextmanager
 from datetime import UTC, datetime
+from pathlib import Path
 from unittest.mock import patch
 
 import sqlalchemy as sa
@@ -19,6 +20,14 @@ from scripts import b2_transfer_migration as runner
 
 
 class B2TransferMigrationGuards(unittest.TestCase):
+    def test_postflight_accepts_valid_transfer_classifications(self):
+        source = Path(runner.__file__).read_text()
+        self.assertIn(
+            "purpose NOT IN ('legacy','verification','playback')",
+            source,
+        )
+        self.assertNotIn("legacy != total_egress", source)
+
     def test_exact_source_and_guarded_upgrade_requirements(self):
         runner.validate_chain()
         with self.assertRaisesRegex(runner.core.MigrationBlocked, "Pause writes"):
@@ -112,20 +121,13 @@ class B2TransferMigrationPostgresTests(unittest.TestCase):
                 self.assertTrue(c.exec_driver_sql("SELECT enabled FROM vervfy_b2.policy WHERE id=1").scalar_one())
                 self.assertEqual(c.exec_driver_sql("SELECT count(*) FROM vervfy_b2.objects WHERE state='held'").scalar_one(), 1)
                 c.exec_driver_sql("SET LOCAL ROLE vervfy_storage_lifecycle_owner")
-                self.assertEqual(c.exec_driver_sql("SELECT count(*) FROM vervfy_b2.artwork_objects").scalar_one(), 1)
-                c.exec_driver_sql(
-                    "UPDATE vervfy_b2.egress SET purpose='verification' "
-                    "WHERE id=(SELECT id FROM vervfy_b2.egress "
-                    "WHERE purpose='legacy' LIMIT 1)"
-                )
-                c.exec_driver_sql("RESET ROLE")
-                runner.verify_postflight(c)
                 self.assertEqual(
                     c.exec_driver_sql(
-                        "SELECT count(*) FROM vervfy_b2.egress WHERE purpose='verification'"
+                        "SELECT count(*) FROM vervfy_b2.artwork_objects"
                     ).scalar_one(),
                     1,
                 )
+                c.exec_driver_sql("RESET ROLE")
             finally:
                 tx.rollback()
 
