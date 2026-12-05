@@ -49,3 +49,38 @@ class ConnectRegistry:
         binding = self._binding(session_id)
         identity = json.dumps([device_id, binding], separators=(",", ":"))
         return bool(self.redis.eval(_CLAIM, 2, key, owner, binding, identity, 30))
+
+    def heartbeat(self, account_id, session_id, device_id):
+        key, owner = self._keys(account_id, device_id)
+        binding = self._binding(session_id)
+        identity = json.dumps([device_id, binding], separators=(",", ":"))
+        return bool(self.redis.eval(
+            "if redis.call('GET',KEYS[1])~=ARGV[1] then return 0 end; "
+            "redis.call('EXPIRE',KEYS[1],60); "
+            "if redis.call('GET',KEYS[2])==ARGV[2] then "
+            "redis.call('EXPIRE',KEYS[2],30) end; return 1",
+            2, key, owner, binding, identity,
+        ))
+
+    def disconnect(self, account_id, session_id, device_id):
+        key, owner = self._keys(account_id, device_id)
+        binding = self._binding(session_id)
+        identity = json.dumps([device_id, binding], separators=(",", ":"))
+        return bool(self.redis.eval(
+            "if redis.call('GET',KEYS[1])~=ARGV[1] then return 0 end; "
+            "if redis.call('GET',KEYS[2])==ARGV[2] then "
+            "redis.call('DEL',KEYS[2]) end; "
+            "redis.call('DEL',KEYS[1]); return 1",
+            2, key, owner, binding, identity,
+        ))
+
+    def release(self, account_id, session_id, device_id):
+        key, owner = self._keys(account_id, device_id)
+        binding = self._binding(session_id)
+        identity = json.dumps([device_id, binding], separators=(",", ":"))
+        return bool(self.redis.eval(
+            "if redis.call('GET',KEYS[1])~=ARGV[1] then return 0 end; "
+            "if redis.call('GET',KEYS[2])~=ARGV[2] then return 0 end; "
+            "return redis.call('DEL',KEYS[2])",
+            2, key, owner, binding, identity,
+        ))
