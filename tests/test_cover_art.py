@@ -355,6 +355,18 @@ class CoverResolutionScheduleTests(unittest.TestCase):
 
 
 class ResolveCoverChainTests(unittest.TestCase):
+    def setUp(self) -> None:
+        async def call_inline(function, *args, **kwargs):
+            return function(*args, **kwargs)
+
+        self.to_thread_patch = patch.object(
+            cover_art.asyncio, "to_thread", side_effect=call_inline
+        )
+        self.to_thread_patch.start()
+
+    def tearDown(self) -> None:
+        self.to_thread_patch.stop()
+
     def test_b2_migrated_track_recovers_embedded_art_into_b2_artwork(self) -> None:
         track = MagicMock(
             id="migrated-track",
@@ -709,6 +721,51 @@ class ResolveCoverChainTests(unittest.TestCase):
             jpeg,
             None,
         )
+
+    def test_generated_fallback_uses_managed_artwork_adapter(self) -> None:
+        track = MagicMock(
+            id="track-b2",
+            title="Song",
+            artist="Artist",
+            album="Album",
+            cover_source=None,
+            has_cover=False,
+            media_version="version-1",
+        )
+        library = MagicMock()
+        library.get.return_value = track
+        adapter = MagicMock()
+        jpeg = _jpeg_bytes()
+
+        async def call_inline(function, *args, **kwargs):
+            return function(*args, **kwargs)
+
+        with (
+            patch("library.Library", return_value=library),
+            patch.object(cover_art, "uploaded_cover", return_value=None),
+            patch.object(cover_art, "embedded_cover", return_value=None),
+            patch.object(cover_art, "generated_cover", return_value=jpeg),
+            patch.object(cover_art.asyncio, "to_thread", side_effect=call_inline),
+        ):
+            asyncio.run(
+                cover_art.resolve_cover(
+                    "user-1",
+                    "track-b2",
+                    audio_path="/tmp/missing.mp3",
+                    lookup_musicbrainz=AsyncMock(return_value=None),
+                    lookup_audiodb=lambda *args: None,
+                    artwork_adapter=adapter,
+                )
+            )
+
+        adapter.upload_artwork_for_track.assert_called_once_with(
+            "user-1",
+            "track-b2",
+            jpeg,
+            expected_version="version-1",
+            source="generated",
+        )
+        library.set_resolved_cover.assert_not_called()
 
 
 if __name__ == "__main__":

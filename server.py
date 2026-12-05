@@ -4669,9 +4669,15 @@ async def upload_track(
                         retained_track = await run_in_threadpool(library.get, track.id)
                         if retained_track is not None:
                             track = retained_track
-        if adapter is None:
-            schedule_cover_resolution(background_tasks, user["id"], track.id,
-                                      lookup_audiodb=audiodb_queue.lookup_track_cover, prefer_audiodb=True)
+        schedule_cover_resolution(
+            background_tasks,
+            user["id"],
+            track.id,
+            b2_adapter=adapter,
+            artwork_adapter=_b2_artwork_adapter(request, user["id"]),
+            lookup_audiodb=audiodb_queue.lookup_track_cover,
+            prefer_audiodb=True,
+        )
         return _track_payload(track, user_id=user["id"])
     finally:
         await file.close()

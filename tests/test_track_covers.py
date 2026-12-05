@@ -528,6 +528,35 @@ class TrackCoverApiTests(unittest.TestCase):
         self.assertEqual(schedule.call_args.args[1:], ("user-a", "owned-track"))
         self.assertIn("lookup_audiodb", schedule.call_args.kwargs)
 
+    def test_b2_upload_also_schedules_automatic_cover_lookup(self) -> None:
+        audio_adapter = object()
+        artwork_adapter = object()
+        with (
+            patch.object(server, "async_uploads", False),
+            patch.object(
+                server,
+                "_upload_preflight",
+                return_value=("owned-track", 0, 0, True),
+            ),
+            patch.object(server, "_b2_audio_adapter", return_value=audio_adapter),
+            patch.object(server, "_b2_artwork_adapter", return_value=artwork_adapter),
+            patch.object(server, "schedule_cover_resolution") as schedule,
+            patch.dict(os.environ, {
+                "VERVFY_B2_ENABLED": "1",
+                "VERVFY_B2_ACCOUNT_ALLOWLIST": "user-a",
+                "VERVFY_B2_ARTWORK_ENABLED": "1",
+            }),
+        ):
+            response = self.client.post(
+                "/api/library/upload",
+                files={"file": ("owned-track.wav", b"audio-data", "audio/wav")},
+            )
+
+        self.assertEqual(response.status_code, 200, response.text)
+        schedule.assert_called_once()
+        self.assertIs(schedule.call_args.kwargs["b2_adapter"], audio_adapter)
+        self.assertIs(schedule.call_args.kwargs["artwork_adapter"], artwork_adapter)
+
     def test_retry_endpoint_schedules_chain_for_owned_track_only(self) -> None:
         with patch.object(server, "schedule_cover_resolution") as schedule:
             response = self.client.post("/api/tracks/owned-track/cover/retry")

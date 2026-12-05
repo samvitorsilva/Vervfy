@@ -303,6 +303,16 @@ async def resolve_cover(
         return
 
     async def persist(source: str, image: bytes | None = None, url: str | None = None) -> None:
+        if artwork_adapter is not None and image is not None:
+            await asyncio.to_thread(
+                artwork_adapter.upload_artwork_for_track,
+                user_id,
+                track_id,
+                image,
+                expected_version=track.media_version,
+                source=source,
+            )
+            return
         await asyncio.to_thread(library.set_resolved_cover, track_id, source, image, url)
 
     try:
