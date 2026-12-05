@@ -1,9 +1,9 @@
 # Render / Supabase database credential rotation
 
 Prepared 2026-12-05. This is a value-free cutover guide; no credential or
-service configuration has been changed. Plan a maintenance window because
-same-role password replacement can interrupt new database connections. Keep
-physical deletion disabled and do not run migrations as part of rotation.
+service configuration has been changed for rotation. The user has deferred
+precautionary rotation. Keep physical deletion disabled and do not run migrations
+as part of rotation.
 
 ## Current observed state
 
@@ -13,10 +13,12 @@ physical deletion disabled and do not run migrations as part of rotation.
   group variables are not available to this review.
 - The connected Supabase project reports `ACTIVE_HEALTHY`. Its database password
   was not read or changed.
-- The live Render service is on commit `890d730`, with automatic deploys off.
-  It is not configured with a confirmed replacement credential. Do not deploy
-  until the user confirms the Supabase password and Render configuration are
-  updated.
+- Render deployed commit `581f910`; automatic deploys are off. The new database
+  credential is not configured.
+- Exposure remains unconfirmed: source/history and local logs contained only
+  test/example values, while the Render log search failed and could not inspect
+  historical production logs. The user chose to defer precautionary rotation.
+  No database password was changed.
 
 ## Coordinated cutover
 
@@ -47,16 +49,16 @@ physical deletion disabled and do not run migrations as part of rotation.
    Choose **Save only** so the value is stored without deploying. Do not paste
    the value into chat or ask the agent to echo it. Verify the variable names
    and new value privately in the Dashboard.
-6. Once both Supabase and Render show the new credential is configured, tell
-   the reviewer that rotation is confirmed. Do not send the secret itself.
-   Deployment remains paused until this confirmation. A same-role change may
-   interrupt new connections before the staged Render configuration is active;
-   have the maintenance window ready to continue the cutover promptly.
-7. After confirmation, deploy the reviewed commit and verify fresh database
-   connections, readiness, login, upload, playback/range, artwork, offline
-   playback, and two-account isolation. Check sanitized errors and logs. If a
-   check fails, stop and use the rollback plan below; do not run migrations or
-   enable physical deletion.
+6. After both Supabase and Render show the replacement is configured, tell the
+   reviewer that rotation is confirmed. Do not send the secret itself. A
+   same-role change may interrupt new connections before the staged Render
+   configuration is active, so schedule a maintenance window and be ready to
+   activate the saved Render configuration promptly.
+7. When rotation is later resumed, deploy the reviewed configuration and verify
+   fresh database connections, readiness, login, upload, playback/range, artwork,
+   offline playback, and two-account isolation. Check sanitized errors and logs.
+   If a check fails, stop and use the rollback plan below; do not run migrations
+   or enable physical deletion.
 
 ## Cutover choices
 

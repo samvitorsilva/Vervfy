@@ -83,16 +83,24 @@ used.
 
 ## Production and rotation status
 
-At review time, the Render API service was live on commit `890d730`; `/healthz`
-and `/api/csrf` returned HTTP 200. The live API response still carries
-`Content-Security-Policy-Report-Only`; the enforced CSP in the working tree has
-not reached production. Supabase reported `ACTIVE_HEALTHY`.
+Render deployed commit `581f910` and reports it live. Production `/healthz` and
+`/api/csrf` returned HTTP 200. The API response now includes an enforced
+`Content-Security-Policy` with the expected self, Supabase media, and object
+restrictions; it no longer sends the report-only policy. Unauthenticated
+`/api/me`, upload, and stream requests each returned HTTP 401. These checks
+confirm the auth gate; successful production login, upload, and playback were
+not verified because no isolated production test account was available. No
+production data was written by these checks.
 
-No credentials were rotated, no service was deployed, and no persistent/shared
-or production database migrations were applied. PostgreSQL tests create and
-migrate disposable local test clusters as fixtures, then clean them up. Physical
-provider deletion remains disabled. Production configuration values were not
-read or changed.
+Credential exposure is **unconfirmed**. Searches of repository source/history,
+local reports, and the local Vervfy log found no real database URL with
+credentials; matches were test/example values. The Render log search failed, so
+historical production logs could not be checked. The user directed that
+precautionary rotation be deferred. No credentials were rotated and no
+production secret values were read or changed.
 
-See `credential-rotation-procedure.md` for the value-free coordinated cutover
-steps. Deployment remains gated on confirmed credential rotation.
+No persistent/shared or production database migrations were applied. PostgreSQL
+tests create and migrate disposable local test clusters as fixtures, then clean
+them up. Physical provider deletion remains disabled. See
+`credential-rotation-procedure.md` for the value-free rotation steps if later
+resumed.
