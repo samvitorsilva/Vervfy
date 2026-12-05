@@ -28,6 +28,7 @@ BUCKET = "vervfy-aiudio"
 REGION = "us-east-005"
 ENDPOINT = "https://s3.us-east-005.backblazeb2.com"
 PREFIX = "media/"
+FOLDER_MARKER = ".bzEmpty"
 STORAGE_CEILING = 9_000_000_000  # decimal GB, including all retained attempts
 MAX_OBJECT = 64 * 1024 * 1024
 AUDIO_TYPES = {
@@ -590,6 +591,17 @@ class B2StorageAdapter:
         object_ids, sizes, versions = [], [], []
         for row in response.get("Versions", []):
             key = row.get("Key")
+            # Backblaze's web console represents an empty folder with a
+            # zero-byte .bzEmpty object. It is not media and must not enter
+            # the application ledger, but it is harmless to ignore narrowly.
+            if (
+                isinstance(key, str)
+                and key.startswith(PREFIX)
+                and key.endswith("/" + FOLDER_MARKER)
+                and type(row.get("Size")) is int
+                and row["Size"] == 0
+            ):
+                continue
             version = row.get("VersionId")
             try:
                 object_id = uuid.UUID(key.removeprefix(PREFIX))
