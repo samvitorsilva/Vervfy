@@ -84,3 +84,30 @@ class ConnectRegistry:
             "return redis.call('DEL',KEYS[2])",
             2, key, owner, binding, identity,
         ))
+
+    def discover(self, account_id, *, cursor=0):
+        """Return one bounded scan page; callers must verify live sessions."""
+        key, owner = self._keys(account_id, "placeholder")
+        prefix = key.rsplit(":", 1)[0] + ":"
+        next_cursor, keys = self.redis.scan(
+            cursor=cursor, match=prefix + "*", count=32,
+        )
+        active = self.redis.get(owner)
+        if isinstance(active, bytes):
+            active = active.decode("utf-8")
+        devices = []
+        for raw in keys:
+            name = raw.decode("utf-8") if isinstance(raw, bytes) else raw
+            if not name.startswith(prefix):
+                continue
+            device = name[len(prefix):]
+            if not _ID.fullmatch(device):
+                continue
+            binding = self.redis.get(name)
+            if not binding:
+                continue
+            if isinstance(binding, bytes):
+                binding = binding.decode("utf-8")
+            identity = json.dumps([device, binding], separators=(",", ":"))
+            devices.append({"device_id": device, "active": identity == active})
+        return {"cursor": next_cursor, "devices": devices}
