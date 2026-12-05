@@ -1,8 +1,8 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" role="img" aria-labelledby="title desc">
-<title id="title">Vervfy official logo</title><desc id="desc">Mint angular V with three ascending audio bars on a dark rounded square</desc>
-<defs><linearGradient id="mint" x2="1" y2="1"><stop stop-color="#08E7BE"/><stop offset="1" stop-color="#02DFB6"/></linearGradient><linearGradient id="fold" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#08E7BE"/><stop offset="1" stop-color="#087C78"/></linearGradient></defs>
-<rect width="1024" height="1024" rx="250" fill="#030B12"/>
-<path fill="url(#mint)" d="M160 276 H355 Q392 276 414 315 L553 587 L793 468 L521 875 Z"/>
+<title id="title">Vervfy official logo</title><desc id="desc">Dark folded angular V with three ascending audio bars on a mint rounded square</desc>
+<defs><linearGradient id="mint" x2="1" y2="1"><stop stop-color="#08E7BE"/><stop offset="1" stop-color="#02DFB6"/></linearGradient><linearGradient id="fold" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#030B12"/><stop offset="1" stop-color="#163C40"/></linearGradient></defs>
+<rect width="1024" height="1024" rx="250" fill="url(#mint)"/>
+<path fill="#030B12" d="M160 276 H355 Q392 276 414 315 L553 587 L793 468 L521 875 Z"/>
 <path fill="url(#fold)" d="M229 386 L553 587 L421 744 Z"/>
-<path fill="url(#mint)" d="M616 345 L665 313 V444 L616 500 Z M701 285 L750 253 V394 L701 451 Z M786 226 L836 193 V367 L786 440 Z"/>
+<path fill="#030B12" d="M616 345 L665 313 V444 L616 500 Z M701 285 L750 253 V394 L701 451 Z M786 226 L836 193 V367 L786 440 Z"/>
 </svg>
