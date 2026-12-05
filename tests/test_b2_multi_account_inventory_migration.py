@@ -4,9 +4,19 @@ import unittest
 from pathlib import Path
 
 from scripts import b2_multi_account_inventory_migration as runner
+from storage_internal_acl import ACL_CHECK_REVISIONS
 
 
 class B2MultiAccountInventoryMigrationTests(unittest.TestCase):
+    def test_public_acl_checker_covers_both_target_revisions(self):
+        self.assertTrue(
+            {
+                "0043_read_track_artwork_holds",
+                "0044_b2_multi_account_inventory",
+            }
+            <= ACL_CHECK_REVISIONS
+        )
+
     def test_artwork_acl_is_column_scoped(self):
         migration = (
             Path(runner.__file__).resolve().parents[1]

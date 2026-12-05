@@ -23,6 +23,8 @@ ACL_CHECK_REVISIONS = SUPPORTED_REVISIONS | {
     "0040_atomic_artwork_tombstones",
     "0041_user_storage_quota",
     "0042_b2_transfer_budgets",
+    "0043_read_track_artwork_holds",
+    "0044_b2_multi_account_inventory",
 }
 TARGETS = {
     "alembic_version": (),
