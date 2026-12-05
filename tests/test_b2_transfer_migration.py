@@ -113,7 +113,19 @@ class B2TransferMigrationPostgresTests(unittest.TestCase):
                 self.assertEqual(c.exec_driver_sql("SELECT count(*) FROM vervfy_b2.objects WHERE state='held'").scalar_one(), 1)
                 c.exec_driver_sql("SET LOCAL ROLE vervfy_storage_lifecycle_owner")
                 self.assertEqual(c.exec_driver_sql("SELECT count(*) FROM vervfy_b2.artwork_objects").scalar_one(), 1)
+                c.exec_driver_sql(
+                    "UPDATE vervfy_b2.egress SET purpose='verification' "
+                    "WHERE id=(SELECT id FROM vervfy_b2.egress "
+                    "WHERE purpose='legacy' LIMIT 1)"
+                )
                 c.exec_driver_sql("RESET ROLE")
+                runner.verify_postflight(c)
+                self.assertEqual(
+                    c.exec_driver_sql(
+                        "SELECT count(*) FROM vervfy_b2.egress WHERE purpose='verification'"
+                    ).scalar_one(),
+                    1,
+                )
             finally:
                 tx.rollback()
 

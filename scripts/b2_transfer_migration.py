@@ -202,11 +202,19 @@ def verify_postflight(connection, *, expected_revision=TARGET):
     if old_entry:
         raise core.MigrationBlocked("Postflight legacy charge function remains executable")
     connection.exec_driver_sql(f"SET LOCAL ROLE {OWNER}")
-    legacy = connection.execute(text("SELECT count(*) FROM vervfy_b2.egress WHERE purpose='legacy'")).scalar_one()
-    total_egress = connection.execute(text("SELECT count(*) FROM vervfy_b2.egress")).scalar_one()
+    invalid = connection.execute(
+        text(
+            """
+            SELECT count(*)
+            FROM vervfy_b2.egress
+            WHERE purpose IS NULL
+               OR purpose NOT IN ('legacy','verification','playback')
+            """
+        )
+    ).scalar_one()
     connection.exec_driver_sql("RESET ROLE")
-    if legacy != total_egress:
-        raise core.MigrationBlocked("Existing transfer rows were not preserved as legacy")
+    if invalid:
+        raise core.MigrationBlocked("Existing transfer rows contain an invalid purpose")
 
 
 def apply_upgrade(connection):
