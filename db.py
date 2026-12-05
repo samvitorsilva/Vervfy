@@ -40,6 +40,9 @@ from sqlalchemy.orm import (
 )
 
 from runtime_environment import runtime_environment
+from credential_redaction import install_database_log_redaction
+
+install_database_log_redaction()
 
 
 def normalize_database_url(value: str) -> str:
@@ -57,8 +60,13 @@ def database_url() -> str:
     if not value:
         raise RuntimeError("DATABASE_URL must be set (use your Supabase PostgreSQL connection string).")
     value = normalize_database_url(value)
-    if runtime_environment() == "production":
+    try:
         parsed_url = make_url(value)
+        # Validate ports here too: SQLAlchemy otherwise exposes invalid text.
+        parsed_url.port
+    except Exception:
+        raise RuntimeError("Invalid DATABASE_URL configuration") from None
+    if runtime_environment() == "production":
         if parsed_url.get_backend_name() == "postgresql":
             # Explicit parameters override libpq environment defaults. The system
             # trust store is used unless a deployment supplies its reviewed CA.
@@ -77,11 +85,15 @@ def engine_connect_args(url: str) -> dict:
     return {"prepare_threshold": None} if url.startswith("postgresql+psycopg://") else {}
 
 
-engine = create_engine(
-    DATABASE_URL,
-    pool_pre_ping=True,
-    connect_args=engine_connect_args(DATABASE_URL),
-)
+try:
+    engine = create_engine(
+        DATABASE_URL,
+        pool_pre_ping=True,
+        hide_parameters=True,
+        connect_args=engine_connect_args(DATABASE_URL),
+    )
+except Exception:
+    raise RuntimeError("Database engine configuration failed") from None
 SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
 
 

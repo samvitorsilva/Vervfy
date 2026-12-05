@@ -1,4 +1,5 @@
 fastapi>=0.115.0
+starlette>=1.3.1,<1.4
 uvicorn[standard]>=0.32.0
 python-multipart>=0.0.12
 mutagen>=1.47.0
@@ -11,7 +12,7 @@ SQLAlchemy>=2.0.36
 psycopg[binary]>=3.2.3
 alembic>=1.14.0
 redis>=5.0.0
-anyio>=4.13,<4.14
+anyio>=4.14.2,<4.15
 Authlib>=1.9.2,<2
 httpx2>=2,<3
 

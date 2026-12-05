@@ -237,7 +237,7 @@ class TrackCoverApiTests(unittest.TestCase):
         self.assertEqual(fetched.status_code, 200)
         self.assertEqual(fetched.content, b"supabase-fallback")
 
-    def test_b2_audio_embedded_cover_recovery_requires_managed_fallback(self) -> None:
+    def test_b2_audio_embedded_cover_ignores_retired_artwork_flag(self) -> None:
         server.app.state.b2_storage_adapter = FakeB2ArtworkAdapter(self.library)
         with patch.dict("os.environ", {
             "VERVFY_B2_ENABLED": "1",
@@ -248,8 +248,9 @@ class TrackCoverApiTests(unittest.TestCase):
                 "/api/tracks/owned-track/cover/recover"
             )
         self.assertEqual(recovered.status_code, 200, recovered.text)
-        self.assertEqual(recovered.json()["provider"], "supabase")
-        self.assertTrue(self.library.require_managed_cover)
+        # Global B2 rollout retires the per-artwork flag; the global switch
+        # remains authoritative (docs/b2-global-default-rollout.md).
+        self.assertEqual(recovered.json()["provider"], "b2")
 
     def test_retry_and_recovery_use_owned_b2_audio_during_supabase_402(self):
         from mutagen.id3 import APIC, ID3
@@ -472,7 +473,7 @@ class TrackCoverApiTests(unittest.TestCase):
             "https://project.supabase.co/storage/v1/object/sign/song.jpg",
         )
         create_signed_url.assert_called_once_with(
-            "covers/user-a/owned-track.jpg", expires_in=7 * 24 * 60 * 60
+            "covers/user-a/owned-track.jpg", expires_in=3600
         )
         self.assertEqual(response.headers["cache-control"], "private, no-store")
 

@@ -8,12 +8,16 @@ from __future__ import annotations
 import os
 import sys
 import tempfile
+import argparse
 from pathlib import Path
 
 import uvicorn
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--port", type=int, default=8101)
+    port = parser.parse_args().port
     with tempfile.TemporaryDirectory(prefix="vervfy-readiness-") as directory:
         for key in ("REDIS_URL", "SUPABASE_URL", "SUPABASE_SERVICE_KEY", "AURALIS_HTTPS_ONLY"):
             os.environ.pop(key, None)
@@ -25,6 +29,10 @@ def main() -> None:
             "VERVFY_COOKIE_SAME_SITE": "lax",
             "VERVFY_SECRET_KEY": "synthetic-local-audit-session-secret",
             "VERVFY_ASYNC_UPLOADS": "0",
+            # Exercise the authenticated legacy Range endpoint in this
+            # SQLite-only fixture. Managed object storage is intentionally
+            # unavailable here, so uploads remain in the temporary DB.
+            "VERVFY_AUDIO_SECURITY_HARDENING": "1",
         })
         sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
         import server
@@ -35,12 +43,13 @@ def main() -> None:
 
         server.startup = startup
         server.schedule_cover_resolution = lambda *args, **kwargs: None
+        server.google_oauth.enabled = lambda: False
+        server.google_oauth.status = lambda: {"enabled": False}
         server.audio_store.enabled = lambda: False
         server.audio_store.upload = lambda *args, **kwargs: None
         server.audio_store.delete = lambda *args, **kwargs: None
         server.audio_store.delete_many = lambda *args, **kwargs: None
-        server.audio_store.create_signed_url = lambda *args, **kwargs: "https://storage.example.test/synthetic-audio"
-        uvicorn.run(server.app, host="127.0.0.1", port=8101, access_log=False)
+        uvicorn.run(server.app, host="127.0.0.1", port=port, access_log=False)
 
 
 if __name__ == "__main__":

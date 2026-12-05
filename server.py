@@ -165,6 +165,13 @@ app = FastAPI(
 )
 
 
+@app.exception_handler(SQLAlchemyError)
+async def database_error_response(request: Request, exc: SQLAlchemyError):
+    # Driver text can contain connection details; never return it to a client.
+    logging.getLogger("vervfy").error("Database request failed (%s)", type(exc).__name__)
+    return JSONResponse({"detail": "Database temporarily unavailable"}, status_code=503)
+
+
 def require_storage_writes_enabled() -> None:
     try:
         storage_lifecycle.require_storage_writes_enabled()
@@ -195,7 +202,8 @@ def close_b2_adapter(application: FastAPI = app) -> None:
 
 def clear_user_b2_playback_cache(request: Request, user_id: str) -> None:
     """Clear local B2 media cache after account logout or deletion."""
-    adapter = getattr(request.app.state, "b2_storage_adapter", None)
+    application = getattr(request, "app", None)
+    adapter = getattr(getattr(application, "state", None), "b2_storage_adapter", None)
     clear = getattr(adapter, "clear_playback_cache", None)
     if callable(clear):
         try:
@@ -396,7 +404,7 @@ async def add_security_headers(request: Request, call_next):
     response.headers.setdefault(
         "Permissions-Policy", "camera=(), microphone=(), geolocation=()"
     )
-    response.headers.setdefault("Content-Security-Policy-Report-Only", CSP_REPORT_ONLY)
+    response.headers.setdefault("Content-Security-Policy", CSP)
     if request.method == "GET" and request.url.path.startswith("/api/"):
         response.headers["Cache-Control"] = "private, no-store"
     if https_only:
@@ -639,16 +647,19 @@ STATIC_IMAGE_UPLOAD_FORMATS = {
 MAX_ARTIST_PHOTO_BYTES = 5 * 1024 * 1024
 MAX_ARTIST_PHOTO_DIMENSION = 800
 MAX_ARTIST_PROFILE_CACHE_ENTRIES = 1024
-CSP_REPORT_ONLY = (
-        "default-src 'self'; "
-        "script-src 'self' 'unsafe-inline'; "
-        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
-        "font-src 'self' https://fonts.gstatic.com data:; "
-        "img-src 'self' data: blob: https://*.theaudiodb.com https://theaudiodb.com "
-        "https://coverartarchive.org https://*.archive.org https://archive.org https://*.supabase.co; "
-        "media-src 'self' blob: https://*.supabase.co; "
-        "connect-src 'self' https://*.supabase.co; "
-        "frame-ancestors 'none'"
+CSP = (
+    "default-src 'self'; "
+    "base-uri 'self'; "
+    "object-src 'none'; "
+    "frame-ancestors 'none'; "
+    "form-action 'self'; "
+    "script-src 'self'; "
+    "style-src 'self' https://fonts.googleapis.com; "
+    "font-src 'self' https://fonts.gstatic.com data:; "
+    "img-src 'self' data: blob: https://*.theaudiodb.com https://theaudiodb.com "
+    "https://coverartarchive.org https://*.archive.org https://archive.org https://*.supabase.co; "
+    "media-src 'self' blob: https://*.supabase.co; "
+    "connect-src 'self' https://*.supabase.co"
 )
 
 _libraries: dict[str, Library] = {}
@@ -4314,7 +4325,7 @@ def artist_photo(
     if isinstance(storage_path, str) and storage_path:
         try:
             signed_url = audio_store.create_signed_url(
-                storage_path, expires_in=7 * 24 * 60 * 60
+                storage_path, expires_in=3600
             )
         except audio_store.StorageError as exc:
             log.error("Could not create artist image URL: %s", exc)
@@ -4325,7 +4336,7 @@ def artist_photo(
         return RedirectResponse(
             signed_url,
             status_code=307,
-            headers={"Cache-Control": "private, max-age=86400"},
+            headers={"Cache-Control": "private, max-age=3600"},
         )
     data = photo.get("jpeg_data")
     if not isinstance(data, bytes):
@@ -4812,7 +4823,7 @@ def track_cover(
     if storage_path:
         try:
             signed_url = audio_store.create_signed_url(
-                storage_path, expires_in=7 * 24 * 60 * 60
+                storage_path, expires_in=3600
             )
         except audio_store.SupabaseStorageUnavailable:
             return Response(
@@ -4828,7 +4839,7 @@ def track_cover(
         return RedirectResponse(
             signed_url,
             status_code=307,
-            headers={"Cache-Control": "private, max-age=86400"},
+            headers={"Cache-Control": "private, max-age=3600"},
         )
     payload = library.cover_jpeg(track_id, size)
     return Response(

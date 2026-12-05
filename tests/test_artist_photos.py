@@ -118,7 +118,7 @@ class ArtistPhotoApiTests(unittest.TestCase):
         self.assertEqual(response.headers["cache-control"], "private, no-store")
         create_signed_url.assert_called_once_with(
             "artist-photos/artist-user-a/vervfytestartist.jpg",
-            expires_in=7 * 24 * 60 * 60,
+            expires_in=3600,
         )
 
     def test_upload_rejects_invalid_format_oversize_and_excessive_pixels(self) -> None:
