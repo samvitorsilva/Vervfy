@@ -235,6 +235,7 @@ class B2MockTests(unittest.TestCase):
         with self.assertRaises(B2Error):
             self.uploaded()
         self.client.put_object.assert_not_called()
+
         self.setUp()
         for inventory in (
             {"IsTruncated": True},
@@ -249,6 +250,20 @@ class B2MockTests(unittest.TestCase):
             with self.assertRaises(B2Error):
                 self.uploaded()
         self.client.put_object.assert_not_called()
+
+    def test_inventory_ignores_zero_byte_b2_folder_markers(self):
+        self.client.list_object_versions.return_value["Versions"] = [
+            {"Key": "media/.bzEmpty", "VersionId": "folder-v1", "Size": 0},
+            {"Key": "media/nested/.bzEmpty", "VersionId": "nested-v1", "Size": 0},
+        ]
+
+        self.adapter._inventory("a")
+
+        self.client.list_object_versions.return_value["Versions"].append(
+            {"Key": "media/not-a-marker", "VersionId": "bad-v1", "Size": 0}
+        )
+        with self.assertRaises(B2Error):
+            self.adapter._inventory("a")
 
     def test_inventory_accepts_other_accounts_without_loosening_object_access(self):
         obj = self.ledger.reserve("b", DATA)
