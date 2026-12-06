@@ -2229,7 +2229,7 @@ span.artist-photo{
 }
 @media (max-width:480px){
   /* Keep lyrics, offline download, cover info, and mute available on narrow phones; hide queue and sleep timer to save width. */
-  .now-extra .icon-btn:not(.player-control-cover-info):not(.player-control-lyrics):not(.player-control-offline):not(.player-control-mute){ display:none; }
+  .now-extra .icon-btn:not(.player-control-cover-info):not(.player-control-lyrics):not(.player-control-offline):not(.player-control-mute):not(.connect-device-trigger){ display:none; }
   .now-track{ width:min(44%, 150px); }
   .view-count{ display:none; }
   .artist-info, .artist-hero{ padding-inline:16px; }
