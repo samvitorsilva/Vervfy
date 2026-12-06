@@ -1225,6 +1225,8 @@ span.artist-photo{
 /* flex:1 so the title shrinks with ellipsis instead of shoving .now-fav out of the track slot */
 .now-meta{ flex:1 1 auto; min-width:0; }
 .now-title{ display:block; color:var(--text); font-size:13.5px; font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; letter-spacing:-0.01em; }
+.now-remote-status{ display:block; color:var(--accent); font-size:10px; line-height:1.1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.connect-inline-seek{ display:block; width:100%; min-width:36px; height:18px; margin:0; accent-color:var(--accent); }
 .cover-info-popover{
   position:fixed;
   z-index:1200;
@@ -2139,6 +2141,9 @@ span.artist-photo{
   .time{ width:32px; font-size:10px; }
   .now-extra{ flex:0 0 auto; gap:0; width:auto; }
   .now-artist{ display:none; }
+  .nowbar.remote-playing .now-remote-status{ display:block; font-size:9px; }
+  .nowbar.remote-playing .transport-btns .tbtn:first-child,
+  .nowbar.remote-playing .transport-btns .tbtn:last-child{ display:grid; }
   /* Keep lyrics, queue, offline download, and mute reachable; hide viz and sleep timer to save width.
      Mute lives inside .vol-wrap, which tablet styles hide entirely. Restore a mute-only control. */
   .vol-wrap{ display:flex; width:auto; gap:0; }

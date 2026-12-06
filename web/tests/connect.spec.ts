@@ -62,12 +62,20 @@ test("localized selector discovers devices and transfers playback over its socke
   await page.reload();
   const card = page.locator(".card").filter({ hasText: "Connect test track" });
   await expect(card).toBeVisible();
-  await card.click();
   const nowbar = page.locator("#nowbar");
   await expect(nowbar).not.toHaveClass(/hidden/);
-  const playButton = nowbar.locator(".tbtn-play");
-  await expect(playButton).toHaveAttribute("aria-label", "Pausar");
-  await playButton.click();
+  await expect(nowbar).toHaveClass(/remote-playing/);
+  await expect(nowbar.getByText("Connect test track")).toBeVisible();
+  await expect(nowbar.getByText("Reproduzindo no seu celular")).toBeVisible();
+  await expect(nowbar.getByRole("button", { name: "Pausar" })).toBeVisible();
+  const nowbarRepeat = nowbar.getByRole("button", { name: "Repetir: tudo" });
+  await expect(nowbarRepeat).toHaveAttribute("aria-pressed", "true");
+  await nowbarRepeat.evaluate((button) => (button as HTMLButtonElement).click());
+  await expect.poll(() => messages.some((message) => {
+    if (message.type !== "command" || typeof message.command !== "object" || !message.command) return false;
+    const command = message.command as Record<string, unknown>;
+    return command.action === "repeat" && command.repeat === "one";
+  })).toBe(true);
 
   const selector = nowbar.getByRole("button", { name: "Conectar dispositivos" });
   await selector.click();
@@ -77,14 +85,7 @@ test("localized selector discovers devices and transfers playback over its socke
   await expect(dialog.getByText("Connect test track")).toBeVisible();
   await expect(dialog.getByText("Reproduzindo no seu celular")).toBeVisible();
   await expect(dialog.getByRole("button", { name: "Pausar" })).toBeVisible();
-  const repeat = dialog.getByRole("button", { name: "Repetir: tudo" });
-  await expect(repeat).toHaveAttribute("aria-pressed", "true");
-  await repeat.evaluate((button) => (button as HTMLButtonElement).click());
-  await expect.poll(() => messages.some((message) => {
-    if (message.type !== "command" || typeof message.command !== "object" || !message.command) return false;
-    const command = message.command as Record<string, unknown>;
-    return command.action === "repeat" && command.repeat === "one";
-  })).toBe(true);
+  await expect(dialog.getByRole("button", { name: "Repetir: tudo" })).toHaveAttribute("aria-pressed", "true");
   const transfer = dialog.locator(".connect-transfer");
   await expect(transfer).toHaveCount(1);
   await transfer.evaluate((button) => (button as HTMLButtonElement).click());

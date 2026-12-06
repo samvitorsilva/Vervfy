@@ -35,6 +35,7 @@ import VisualizerOverlay from "@/components/visualizer-overlay";
 import { useLanguage } from "@/lib/i18n";
 import { getPlaybackController } from "@/lib/playback-controller";
 import ConnectDeviceSelector from "@/components/connect-device-selector";
+import { sendActiveConnectCommand, useConnectState } from "@/lib/connect-client";
 import {
   usePlayerStore,
   type CachedLyrics,
@@ -1051,6 +1052,7 @@ function TrackMenuPortal({
 
 export default function LibraryApp() {
   const { t, language, translateError } = useLanguage();
+  const connectState = useConnectState();
   const audioElement = usePlayerStore((state) => state.audioElement);
   const tracks = usePlayerStore((state) => state.tracks);
   const playlists = usePlayerStore((state) => state.playlists);
@@ -1152,6 +1154,7 @@ export default function LibraryApp() {
   const [lyricsLookupFailedTrackId, setLyricsLookupFailedTrackId] = useState<string | null>(null);
   const [previewLineState, setPreviewLineState] = useState<{ trackId: string; index: number } | null>(null);
   const [duration, setDuration] = useState(0);
+  const [connectSeekDraft, setConnectSeekDraft] = useState<number | null>(null);
   const [volume, setVolume] = useState(0.7);
   const [muted, setMuted] = useState(false);
   const [uploadStatus, setUploadStatus] = useState("");
@@ -1291,6 +1294,25 @@ export default function LibraryApp() {
 
   const activeTrackId = queueIndex >= 0 ? queue[queueIndex] ?? null : null;
   const currentTrack = tracks.find((track) => track.id === activeTrackId) ?? null;
+  const isRemotePlayback = Boolean(
+    connectState.enabled && connectState.deviceId && connectState.ownerDeviceId &&
+    connectState.ownerDeviceId !== connectState.deviceId && connectState.trackId,
+  );
+  const remoteTrack = isRemotePlayback && connectState.trackId
+    ? tracks.find((track) => track.id === connectState.trackId) ?? null
+    : null;
+  const playerTrack = isRemotePlayback ? remoteTrack : currentTrack;
+  const remoteOwnerDevice = isRemotePlayback
+    ? connectState.devices.find((device) => device.device_id === connectState.ownerDeviceId)
+    : null;
+  const remoteStatusKey = connectState.playing ? "Playing on another device" : "Paused on another device";
+  const remotePlaybackLabel = remoteOwnerDevice
+    ? t(`${connectState.playing ? "Playing" : "Paused"} on your ${remoteOwnerDevice.device_type}`)
+    : t(remoteStatusKey);
+  const playerIsPlaying = isRemotePlayback ? connectState.playing : isPlaying;
+  const playerRepeat = isRemotePlayback ? connectState.repeat : repeat;
+  const playerPosition = isRemotePlayback ? connectState.positionSeconds : currentTime;
+  const playerDuration = playerTrack?.duration ?? duration;
   const coverInfoOpen =
     coverInfoTrackId === currentTrack?.id && currentTrack?.coverSource === "musicbrainz";
   useEffect(() => {
@@ -1311,15 +1333,15 @@ export default function LibraryApp() {
     document.addEventListener("pointerdown", onPointerDown);
     return () => document.removeEventListener("pointerdown", onPointerDown);
   }, [coverInfoOpen]);
-  const cachedLyrics = currentTrack ? lyricsByTrack[currentTrack.id] : undefined;
-  const previewLyrics = currentTrack?.customLyrics
-    ? parseLyricsText(currentTrack.customLyrics, "custom")
+  const cachedLyrics = playerTrack ? lyricsByTrack[playerTrack.id] : undefined;
+  const previewLyrics = playerTrack?.customLyrics
+    ? parseLyricsText(playerTrack.customLyrics, "custom")
     : cachedLyrics;
   const previewLines = previewLyrics?.lines;
-  const previewLineIndex = currentTrack && previewLines
-    ? previewLineState?.trackId === currentTrack.id
+  const previewLineIndex = playerTrack && previewLines
+    ? previewLineState?.trackId === playerTrack.id
       ? previewLineState.index
-      : activePreviewLine(previewLines, currentTime * 1000)
+      : activePreviewLine(previewLines, playerPosition * 1000)
     : -1;
   const previewCurrentLineIndex = previewLines?.length
     ? Math.max(0, Math.min(previewLineIndex < 0 ? 0 : previewLineIndex, previewLines.length - 1))
@@ -1329,15 +1351,15 @@ export default function LibraryApp() {
   useEffect(() => {
     if (
       !expandedPlayerOpen ||
-      !currentTrack ||
+      !playerTrack ||
       (cachedLyrics && cachedLyrics.source !== "online-plain") ||
-      currentTrack.customLyrics
+      playerTrack.customLyrics
     ) return;
 
     let cancelled = false;
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 6000);
-    void lookupLyrics(currentTrack, controller.signal, {
+    void lookupLyrics(playerTrack, controller.signal, {
       forceRefresh: cachedLyrics?.source === "online-plain",
     })
       .then((lyrics) => {
@@ -1346,11 +1368,11 @@ export default function LibraryApp() {
           lyrics.source !== "none" &&
           !(lyrics.source === "online-plain" && cachedLyrics?.source === "online-plain")
         ) {
-          setCachedLyrics(currentTrack.id, lyrics);
+          setCachedLyrics(playerTrack.id, lyrics);
         }
       })
       .catch(() => {
-        if (!cancelled) setLyricsLookupFailedTrackId(currentTrack.id);
+        if (!cancelled) setLyricsLookupFailedTrackId(playerTrack.id);
       })
       .finally(() => clearTimeout(timeout));
 
@@ -1359,15 +1381,15 @@ export default function LibraryApp() {
       controller.abort();
       clearTimeout(timeout);
     };
-  }, [cachedLyrics, currentTrack, expandedPlayerOpen, setCachedLyrics]);
+  }, [cachedLyrics, playerTrack, expandedPlayerOpen, setCachedLyrics]);
 
   useEffect(() => {
-    if (!expandedPlayerOpen || !currentTrack || !previewLines?.length) return;
+    if (!expandedPlayerOpen || !playerTrack || !previewLines?.length) return;
 
     let frame = 0;
     const update = () => {
-      const time = audioElement?.currentTime ?? currentTime;
-      const next = { trackId: currentTrack.id, index: activePreviewLine(previewLines, time * 1000) };
+      const time = isRemotePlayback ? connectState.positionSeconds : audioElement?.currentTime ?? currentTime;
+      const next = { trackId: playerTrack.id, index: activePreviewLine(previewLines, time * 1000) };
       const previous = previewLineRef.current;
       if (previous?.trackId !== next.trackId || previous.index !== next.index) {
         previewLineRef.current = next;
@@ -1377,7 +1399,7 @@ export default function LibraryApp() {
     };
     frame = requestAnimationFrame(update);
     return () => cancelAnimationFrame(frame);
-  }, [audioElement, currentTime, currentTrack, expandedPlayerOpen, previewLines]);
+  }, [audioElement, connectState.positionSeconds, currentTime, expandedPlayerOpen, isRemotePlayback, playerTrack, previewLines]);
 
   const tracksById = useMemo(
     () => new Map(tracks.map((track) => [track.id, track])),
@@ -3108,7 +3130,7 @@ export default function LibraryApp() {
     window.dispatchEvent(new Event("vervfy:refresh"));
   };
 
-  const expandedPlayer = expandedPlayerOpen && currentTrack && typeof document !== "undefined"
+  const expandedPlayer = expandedPlayerOpen && playerTrack && typeof document !== "undefined"
     ? createPortal(
         <Modal open onDismiss={() => setExpandedPlayerOpen(false)}
           className="mobile-player open"
@@ -3125,7 +3147,7 @@ export default function LibraryApp() {
         >
           <div
             className="mobile-player-bg"
-            style={{ backgroundImage: `url("${currentTrack.coverUrl}")` }}
+            style={{ backgroundImage: `url("${playerTrack.coverUrl}")` }}
             aria-hidden="true"
           />
           <header className="mobile-player-head sheet-drag-handle" {...playerSwipe}>
@@ -3140,30 +3162,30 @@ export default function LibraryApp() {
             </button>
             <div className="mobile-player-context">
               <span>{t("PLAYING FROM")}</span>
-              <strong>{t(viewName(playingFromView ?? view, playlists))}</strong>
+              <strong>{isRemotePlayback ? remotePlaybackLabel : t(viewName(playingFromView ?? view, playlists))}</strong>
             </div>
             <button
               className="mobile-player-icon"
               type="button"
-              aria-label={`${t("More options for")} ${currentTrack.title}`}
+              aria-label={`${t("More options for")} ${playerTrack.title}`}
               aria-haspopup="menu"
               data-track-menu-trigger
               ref={mobilePlayerMenuButtonRef}
-              onClick={(event) => toggleTrackMenu(currentTrack, event)}
+              onClick={(event) => toggleTrackMenu(playerTrack, event)}
             >
               <Icon name="more" />
             </button>
           </header>
           <main className="mobile-player-scroll">
             <div className="mobile-player-art">
-              <TrackImage track={currentTrack} />
+              <TrackImage track={playerTrack} />
             </div>
             <section className="mobile-player-info">
               <div className="mobile-player-title-row">
                 <div>
-                  <h2>{currentTrack.title}</h2>
+                  <h2>{playerTrack.title}</h2>
                   <p>
-                    {artistNames(currentTrack).map((name, index) => (
+                    {artistNames(playerTrack).map((name, index) => (
                       <Fragment key={name}>
                         {index > 0 ? <span className="artist-sep">, </span> : null}
                         <button className="artist-link" type="button" onClick={() => openArtist(name)}>
@@ -3174,53 +3196,78 @@ export default function LibraryApp() {
                   </p>
                 </div>
                 <button
-                  className={`mobile-player-fav${currentTrack.favorite ? " on" : ""}`}
+                  className={`mobile-player-fav${playerTrack.favorite ? " on" : ""}`}
                   type="button"
-                  aria-label={t(currentTrack.favorite ? "Remove favorite" : "Favorite")}
-                  aria-pressed={currentTrack.favorite}
-                  onClick={() => toggleFavoriteFor(currentTrack)}
+                  aria-label={t(playerTrack.favorite ? "Remove favorite" : "Favorite")}
+                  aria-pressed={playerTrack.favorite}
+                  onClick={() => toggleFavoriteFor(playerTrack)}
                 >
                   <Icon name="heart" />
                 </button>
               </div>
-              <PlaybackSeek
-                audioElement={audioElement}
-                duration={duration}
-                onSeek={seekTo}
-                onResume={togglePlayback}
-                variant="mobile"
-              />
+              {isRemotePlayback ? (
+                <input
+                  className="connect-inline-seek"
+                  type="range"
+                  min={0}
+                  max={Math.max(1, Math.ceil(playerDuration || 1))}
+                  value={Math.min(connectSeekDraft ?? playerPosition, Math.max(1, Math.ceil(playerDuration || 1)))}
+                  aria-label={t("Seek")}
+                  onChange={(event) => setConnectSeekDraft(Number(event.currentTarget.value))}
+                  onPointerUp={() => {
+                    if (connectSeekDraft !== null && connectState.ownerDeviceId) sendActiveConnectCommand("seek", connectState.ownerDeviceId, connectSeekDraft);
+                    setConnectSeekDraft(null);
+                  }}
+                  onKeyUp={() => {
+                    if (connectSeekDraft !== null && connectState.ownerDeviceId) sendActiveConnectCommand("seek", connectState.ownerDeviceId, connectSeekDraft);
+                    setConnectSeekDraft(null);
+                  }}
+                  onBlur={() => setConnectSeekDraft(null)}
+                />
+              ) : (
+                <PlaybackSeek
+                  audioElement={audioElement}
+                  duration={duration}
+                  onSeek={seekTo}
+                  onResume={togglePlayback}
+                  variant="mobile"
+                />
+              )}
               <div className="mobile-transport">
-                <button
+                {!isRemotePlayback ? <button
                   className={`mobile-control${shuffle ? " on" : ""}`}
                   type="button"
                   aria-label={t("Shuffle")}
                   aria-pressed={shuffle}
                   onClick={toggleShuffle}
-                ><Icon name="shuffle" /></button>
-                <button className="mobile-control" type="button" aria-label={t("Previous track")} onClick={playPrevious}>
+                ><Icon name="shuffle" /></button> : null}
+                <button className="mobile-control" type="button" aria-label={t("Previous track")} onClick={() => isRemotePlayback && connectState.ownerDeviceId ? sendActiveConnectCommand("previous", connectState.ownerDeviceId) : playPrevious()}>
                   <Icon name="prev" />
                 </button>
                 <button
                   className="mobile-play"
                   type="button"
-                  aria-label={t(isPlaying ? "Pause" : "Play")}
+                  aria-label={t(playerIsPlaying ? "Pause" : "Play")}
                   aria-busy={playbackStatus === "buffering"}
                   title={playbackStatus === "failed" ? t("Playback failed. Press play to retry.") : undefined}
-                  onClick={togglePlayback}
+                  onClick={() => isRemotePlayback && connectState.ownerDeviceId ? sendActiveConnectCommand(playerIsPlaying ? "pause" : "play", connectState.ownerDeviceId) : togglePlayback()}
                 >
-                  <Icon name={isPlaying ? "pause" : "play"} />
+                  <Icon name={playerIsPlaying ? "pause" : "play"} />
                 </button>
-                <button className="mobile-control" type="button" aria-label={t("Next track")} onClick={() => playNext(false)}>
+                <button className="mobile-control" type="button" aria-label={t("Next track")} onClick={() => isRemotePlayback && connectState.ownerDeviceId ? sendActiveConnectCommand("next", connectState.ownerDeviceId) : playNext(false)}>
                   <Icon name="next" />
                 </button>
                 <button
-                  className={`mobile-control${repeat !== "off" ? " on" : ""}`}
+                  className={`mobile-control${playerRepeat !== "off" ? " on" : ""}`}
                   type="button"
-                  aria-label={t(`Repeat: ${repeat}`)}
-                  aria-pressed={repeat !== "off"}
-                  onClick={toggleRepeat}
-                ><Icon name="repeat" />{repeat === "one" ? <small>1</small> : null}</button>
+                  aria-label={t(`Repeat: ${playerRepeat}`)}
+                  aria-pressed={playerRepeat !== "off"}
+                  onClick={() => {
+                    if (!isRemotePlayback || !connectState.ownerDeviceId) { toggleRepeat(); return; }
+                    const next = playerRepeat === "off" ? "all" : playerRepeat === "all" ? "one" : "off";
+                    sendActiveConnectCommand("repeat", connectState.ownerDeviceId, undefined, next);
+                  }}
+                ><Icon name="repeat" />{playerRepeat === "one" ? <small>1</small> : null}</button>
               </div>
               <button
                 className="mobile-lyrics-preview"
@@ -3256,7 +3303,7 @@ export default function LibraryApp() {
                   <p>{previewLyrics.text.split(/\r?\n/).filter(Boolean).slice(0, 2).join("\n")}</p>
                 ) : (
                   <p>
-                    {lyricsLookupFailedTrackId === currentTrack.id
+                    {lyricsLookupFailedTrackId === playerTrack.id
                       ? t("Couldn't load lyrics. Tap to retry.")
                       : cachedLyrics?.source === "none"
                         ? t("No lyrics found for this track.")
@@ -3734,32 +3781,32 @@ export default function LibraryApp() {
         </div>
       </div>
 
-      <div id="nowbar" className={`nowbar${currentTrack ? "" : " hidden"}${lyricsOpen ? " lyrics-open" : ""}`} data-playback-status={playbackStatus} role="region" aria-label={t("Now playing")} aria-hidden={!currentTrack || lyricsOpen || expandedPlayerOpen} inert={!currentTrack || lyricsOpen || expandedPlayerOpen}
+      <div id="nowbar" className={`nowbar${currentTrack || isRemotePlayback ? "" : " hidden"}${isRemotePlayback ? " remote-playing" : ""}${lyricsOpen ? " lyrics-open" : ""}`} data-playback-status={isRemotePlayback ? connectState.playing ? "playing" : "paused" : playbackStatus} role="region" aria-label={t("Now playing")} aria-hidden={!(currentTrack || isRemotePlayback) || lyricsOpen || expandedPlayerOpen} inert={!(currentTrack || isRemotePlayback) || lyricsOpen || expandedPlayerOpen}
         onClick={(event) => {
-          if (event.target instanceof Element && event.target.closest("button, .seek")) return;
+          if (event.target instanceof Element && event.target.closest("button, .seek, input")) return;
           if (window.matchMedia("(max-width: 900px)").matches) {
             setExpandedPlayerOpen(true);
           }
         }}
       >
         <div className="now-track">
-          <span className="now-art-wrap"><span className="now-art">{currentTrack ? <TrackImage track={currentTrack} /> : <img src={FALLBACK_ART} alt="" />}</span></span>
+          <span className="now-art-wrap"><span className="now-art">{playerTrack ? <TrackImage track={playerTrack} /> : <img src={FALLBACK_ART} alt="" />}</span></span>
           <span className="now-meta">
             <button
               className="now-track-open"
               type="button"
-              aria-label={currentTrack ? `Open player for ${currentTrack.title}` : "Open player"}
+              aria-label={playerTrack ? `Open player for ${playerTrack.title}` : t("Now playing")}
               onClick={(event) => {
                 if (window.matchMedia("(max-width: 900px)").matches) {
                   openExpandedPlayer(event.currentTarget);
                 }
               }}
             >
-              <span className="now-title">{currentTrack?.title ?? "Not playing"}</span>
+              <span className="now-title">{playerTrack?.title ?? (isRemotePlayback ? t("Playing on another device") : t("Not playing"))}</span>
             </button>
             <span className="now-artist">
-              {currentTrack
-                ? artistNames(currentTrack).map((name, index) => (
+              {playerTrack
+                ? artistNames(playerTrack).map((name, index) => (
                     <Fragment key={name}>
                       {index > 0 ? <span className="artist-sep">, </span> : null}
                       <button className="artist-link" type="button" onClick={() => openArtist(name)}>
@@ -3767,33 +3814,59 @@ export default function LibraryApp() {
                       </button>
                     </Fragment>
                   ))
-                : "Not playing"}
+                : isRemotePlayback ? t("Playing on another device") : t("Not playing")}
             </span>
+            {isRemotePlayback ? <span className="now-remote-status">{remotePlaybackLabel}</span> : null}
           </span>
-          {currentTrack ? <button className={`now-fav${currentTrack.favorite ? " on" : ""}`} type="button" aria-label={t(currentTrack.favorite ? "Remove favorite" : "Favorite")} aria-pressed={currentTrack.favorite} onClick={() => toggleFavoriteFor(currentTrack)}><Icon name="heart" /></button> : null}
+          {playerTrack ? <button className={`now-fav${playerTrack.favorite ? " on" : ""}`} type="button" aria-label={t(playerTrack.favorite ? "Remove favorite" : "Favorite")} aria-pressed={playerTrack.favorite} onClick={() => toggleFavoriteFor(playerTrack)}><Icon name="heart" /></button> : null}
         </div>
         <div className="transport">
-          <div className="transport-btns">
-            <button className={`tbtn${shuffle ? " on" : ""}`} type="button" title={t("Shuffle")} aria-label={t("Shuffle")} aria-pressed={shuffle} onClick={toggleShuffle}><Icon name="shuffle" /></button>
-            <button className="tbtn" type="button" title={t("Previous track")} aria-label={t("Previous track")} onClick={playPrevious}><Icon name="prev" /></button>
+          <div className={`transport-btns${isRemotePlayback ? " remote-controls" : ""}`}>
+            {!isRemotePlayback ? <button className={`tbtn${shuffle ? " on" : ""}`} type="button" title={t("Shuffle")} aria-label={t("Shuffle")} aria-pressed={shuffle} onClick={toggleShuffle}><Icon name="shuffle" /></button> : null}
+            <button className="tbtn" type="button" title={t("Previous track")} aria-label={t("Previous track")} onClick={() => isRemotePlayback && connectState.ownerDeviceId ? sendActiveConnectCommand("previous", connectState.ownerDeviceId) : playPrevious()}><Icon name="prev" /></button>
             <button
               className="tbtn tbtn-play"
               type="button"
-              title={playbackStatus === "failed" ? t("Playback failed. Press play to retry.") : t("Play or pause")}
-              aria-label={t(isPlaying ? "Pause" : "Play")}
-              aria-busy={playbackStatus === "buffering"}
-              onClick={togglePlayback}
-            ><Icon name={isPlaying ? "pause" : "play"} /></button>
-            <button className="tbtn" type="button" title={t("Next track")} aria-label={t("Next track")} onClick={() => playNext(false)}><Icon name="next" /></button>
-            <button className={`tbtn${repeat !== "off" ? " on" : ""}`} type="button" title={t(`Repeat: ${repeat}`)} aria-label={t(`Repeat: ${repeat}`)} aria-pressed={repeat !== "off"} onClick={toggleRepeat}><Icon name="repeat" />{repeat === "one" ? <small>1</small> : null}</button>
+              title={!isRemotePlayback && playbackStatus === "failed" ? t("Playback failed. Press play to retry.") : t("Play or pause")}
+              aria-label={t(playerIsPlaying ? "Pause" : "Play")}
+              aria-busy={!isRemotePlayback && playbackStatus === "buffering"}
+              onClick={() => isRemotePlayback && connectState.ownerDeviceId ? sendActiveConnectCommand(playerIsPlaying ? "pause" : "play", connectState.ownerDeviceId) : togglePlayback()}
+            ><Icon name={playerIsPlaying ? "pause" : "play"} /></button>
+            <button className="tbtn" type="button" title={t("Next track")} aria-label={t("Next track")} onClick={() => isRemotePlayback && connectState.ownerDeviceId ? sendActiveConnectCommand("next", connectState.ownerDeviceId) : playNext(false)}><Icon name="next" /></button>
+            <button className={`tbtn${playerRepeat !== "off" ? " on" : ""}`} type="button" title={t(`Repeat: ${playerRepeat}`)} aria-label={t(`Repeat: ${playerRepeat}`)} aria-pressed={playerRepeat !== "off"} onClick={() => {
+              if (!isRemotePlayback || !connectState.ownerDeviceId) { toggleRepeat(); return; }
+              const next = playerRepeat === "off" ? "all" : playerRepeat === "all" ? "one" : "off";
+              sendActiveConnectCommand("repeat", connectState.ownerDeviceId, undefined, next);
+            }}><Icon name="repeat" />{playerRepeat === "one" ? <small>1</small> : null}</button>
           </div>
-          <PlaybackSeek
-            audioElement={audioElement}
-            duration={duration}
-            onSeek={seekTo}
-            onResume={togglePlayback}
-            variant="player"
-          />
+          {isRemotePlayback ? (
+            <input
+              className="connect-inline-seek"
+              type="range"
+              min={0}
+              max={Math.max(1, Math.ceil(playerDuration || 1))}
+              value={Math.min(connectSeekDraft ?? playerPosition, Math.max(1, Math.ceil(playerDuration || 1)))}
+              aria-label={t("Seek")}
+              onChange={(event) => setConnectSeekDraft(Number(event.currentTarget.value))}
+              onPointerUp={() => {
+                if (connectSeekDraft !== null && connectState.ownerDeviceId) sendActiveConnectCommand("seek", connectState.ownerDeviceId, connectSeekDraft);
+                setConnectSeekDraft(null);
+              }}
+              onKeyUp={() => {
+                if (connectSeekDraft !== null && connectState.ownerDeviceId) sendActiveConnectCommand("seek", connectState.ownerDeviceId, connectSeekDraft);
+                setConnectSeekDraft(null);
+              }}
+              onBlur={() => setConnectSeekDraft(null)}
+            />
+          ) : (
+            <PlaybackSeek
+              audioElement={audioElement}
+              duration={duration}
+              onSeek={seekTo}
+              onResume={togglePlayback}
+              variant="player"
+            />
+          )}
         </div>
         <div className="now-extra">
           <ConnectDeviceSelector />

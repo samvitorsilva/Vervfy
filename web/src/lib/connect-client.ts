@@ -4,6 +4,7 @@ import { ApiError, apiFetch, expectOk } from "@/lib/api/client";
 import { listenForSessionEnd } from "@/lib/session-events";
 import { getPlaybackController } from "@/lib/playback-controller";
 import { usePlayerStore, type RepeatMode } from "@/store/player-store";
+import { useSyncExternalStore } from "react";
 
 export type ConnectDevice = {
   device_id: string;
@@ -37,6 +38,36 @@ const EMPTY: ConnectState = {
   trackId: null,
   repeat: "off",
 };
+
+let sharedState: ConnectState = EMPTY;
+const sharedListeners = new Set<() => void>();
+let activeClient: ConnectClient | null = null;
+
+function subscribeSharedState(listener: () => void): () => void {
+  sharedListeners.add(listener);
+  return () => sharedListeners.delete(listener);
+}
+
+function getSharedState(): ConnectState {
+  return sharedState;
+}
+
+export function useConnectState(): ConnectState {
+  return useSyncExternalStore(subscribeSharedState, getSharedState, getSharedState);
+}
+
+export function setActiveConnectClient(client: ConnectClient | null): void {
+  activeClient = client;
+}
+
+export function sendActiveConnectCommand(
+  action: "play" | "pause" | "next" | "previous" | "seek" | "repeat",
+  target: string,
+  positionSeconds?: number,
+  repeat?: RepeatMode,
+): void {
+  activeClient?.sendCommand(action, target, positionSeconds, repeat);
+}
 
 function deviceType(): ConnectDevice["device_type"] {
   const ua = navigator.userAgent;
@@ -86,6 +117,8 @@ export class ConnectClient {
 
   private publish(patch: Partial<ConnectState>): void {
     this.state = { ...this.state, ...patch };
+    sharedState = this.state;
+    for (const listener of sharedListeners) listener();
     for (const listener of this.listeners) listener(this.state);
   }
 

@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { ArrowLeftRight, ChevronDown, Laptop, Monitor, Pause, Play, Repeat, Smartphone, Tablet, SkipBack, SkipForward } from "lucide-react";
-import { ConnectClient, type ConnectState } from "@/lib/connect-client";
+import { ConnectClient, setActiveConnectClient, type ConnectState } from "@/lib/connect-client";
 import { useLanguage } from "@/lib/i18n";
 import { usePlayerStore } from "@/store/player-store";
 
@@ -29,11 +29,13 @@ export default function ConnectDeviceSelector() {
   useEffect(() => {
     const client = new ConnectClient();
     clientRef.current = client;
+    setActiveConnectClient(client);
     const unsubscribe = client.subscribe(setState);
     void client.start();
     return () => {
       unsubscribe();
       client.stop();
+      setActiveConnectClient(null);
       if (clientRef.current === client) clientRef.current = null;
     };
   }, []);
