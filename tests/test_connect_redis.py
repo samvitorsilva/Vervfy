@@ -1,4 +1,5 @@
 """Redis-backed atomicity, replay, and lease tests for Connect."""
+import logging
 import socket
 import subprocess
 import threading
@@ -156,8 +157,9 @@ def test_command_replay_and_transfer(redis_client):
 
 
 @pytest.mark.parametrize(("repeat", "expected_repeat"), [(None, "off"), ("all", "all")])
-def test_authenticated_gateway_ticket_and_live_socket(redis_client, repeat, expected_repeat):
+def test_authenticated_gateway_ticket_and_live_socket(redis_client, repeat, expected_repeat, caplog):
     redis_client.flushdb()
+    caplog.set_level(logging.INFO, logger="vervfy.connect")
 
     class Users:
         def get_by_id(self, user_id):
@@ -209,6 +211,9 @@ def test_authenticated_gateway_ticket_and_live_socket(redis_client, repeat, expe
         websocket.send_json(claim)
         replies = [websocket.receive_json() for _ in range(3)]
         assert any(reply.get("type") == "claim_ack" and reply.get("revision") == 1 for reply in replies)
+    assert "Connect playback claim accepted" in caplog.text
+    assert "track-1" not in caplog.text
+    assert "laptop" not in caplog.text
     assert ConnectState(redis_client).owner("acct") == "laptop"
     assert ConnectState(redis_client).read("acct").repeat == expected_repeat
     tablet = client.post(
