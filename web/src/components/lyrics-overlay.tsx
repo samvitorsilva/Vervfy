@@ -583,6 +583,10 @@ export default function LyricsOverlay({
   onToggleRepeat,
   shuffle,
   repeat,
+  duration: remoteDuration,
+  isPlaying: remotePlaying,
+  remotePlayback = false,
+  onSeek,
 }: {
   track: TrackRecord;
   currentTime: number;
@@ -596,13 +600,18 @@ export default function LyricsOverlay({
   onToggleRepeat: () => void;
   shuffle: boolean;
   repeat: RepeatMode;
+  duration?: number;
+  isPlaying?: boolean;
+  remotePlayback?: boolean;
+  onSeek?: (time: number) => void;
 }) {
   const { t, translateError } = useLanguage();
   const setTrackLyrics = usePlayerStore((state) => state.setTrackLyrics);
   const setCachedLyrics = usePlayerStore((state) => state.setCachedLyrics);
   const clearCachedLyrics = usePlayerStore((state) => state.clearCachedLyrics);
-  const isPlaying = usePlayerStore((state) => state.isPlaying);
+  const localIsPlaying = usePlayerStore((state) => state.isPlaying);
   const audioElement = usePlayerStore((state) => state.audioElement);
+  const isPlaying = remotePlayback ? remotePlaying === true : localIsPlaying;
   const cachedLyrics = usePlayerStore((state) => state.lyricsByTrack[track.id]);
   const [lyrics, setLyrics] = useState<LyricsData | null>(() =>
     track.customLyrics
@@ -619,6 +628,7 @@ export default function LyricsOverlay({
   const [savePending, setSavePending] = useState(false);
   const [syncLines, setSyncLines] = useState<TimedLine[] | null>(null);
   const [syncText, setSyncText] = useState<string[]>([]);
+  const [remoteElapsed, setRemoteElapsed] = useState(0);
   const lyricsViewportRef = useRef<HTMLDivElement>(null);
   const lyricsTrackRef = useRef<HTMLDivElement>(null);
   const seekingPointerRef = useRef<{ pointerId: number; wasPlaying: boolean } | null>(null);
@@ -631,7 +641,7 @@ export default function LyricsOverlay({
   // sample the audio clock on animation frames so timed lyrics switch right on
   // their cue, including after a seek.
   useEffect(() => {
-    if (!audioElement || !isPlaying) return;
+    if (remotePlayback || !audioElement || !localIsPlaying) return;
     let frame = 0;
     let lastUiUpdate = 0;
     let previousLineIndex = lyrics?.lines
@@ -654,10 +664,20 @@ export default function LyricsOverlay({
     };
     frame = requestAnimationFrame(update);
     return () => cancelAnimationFrame(frame);
-  }, [audioElement, isPlaying, lyrics?.lines]);
+  }, [audioElement, localIsPlaying, lyrics?.lines, remotePlayback]);
 
-  const lyricCurrentTime = scrubbingTime ??
-    (audioElement && isPlaying ? smoothCurrentTime : currentTime);
+  useEffect(() => {
+    if (!remotePlayback || !isPlaying) return;
+    const startedAt = performance.now();
+    const interval = window.setInterval(() => {
+      setRemoteElapsed((performance.now() - startedAt) / 1000);
+    }, 100);
+    return () => window.clearInterval(interval);
+  }, [currentTime, isPlaying, remotePlayback]);
+
+  const lyricCurrentTime = scrubbingTime ?? (remotePlayback
+    ? currentTime + (isPlaying ? remoteElapsed : 0)
+    : audioElement && isPlaying ? smoothCurrentTime : currentTime);
 
   useEffect(() => {
     const currentTrack = track;
@@ -725,11 +745,11 @@ export default function LyricsOverlay({
     const offset = viewport.clientHeight / 2 - line.offsetTop - line.offsetHeight / 2;
     lyricTrack.style.transform = `translate3d(0, ${offset}px, 0)`;
   }, [lineIndex, lyrics]);
-  const duration = audioElement && Number.isFinite(audioElement.duration)
-    ? audioElement.duration
-    : 0;
-  const progress = duration > 0
-    ? Math.max(0, Math.min(100, (lyricCurrentTime / duration) * 100))
+  const playbackDuration = remotePlayback
+    ? remoteDuration ?? activeTrack.duration
+    : audioElement && Number.isFinite(audioElement.duration) ? audioElement.duration : 0;
+  const progress = playbackDuration > 0
+    ? Math.max(0, Math.min(100, (lyricCurrentTime / playbackDuration) * 100))
     : 0;
 
   function timeAtPosition(clientX: number, element: HTMLDivElement): number {
@@ -737,17 +757,17 @@ export default function LyricsOverlay({
     const ratio = bounds.width
       ? Math.max(0, Math.min(1, (clientX - bounds.left) / bounds.width))
       : 0;
-    return ratio * duration;
+    return ratio * playbackDuration;
   }
 
   function beginSeek(event: ReactPointerEvent<HTMLDivElement>) {
     const audio = usePlayerStore.getState().audioElement;
-    if (!audio || !duration || !event.isPrimary || event.button !== 0) return;
+    if ((!remotePlayback && !audio) || !playbackDuration || !event.isPrimary || event.button !== 0) return;
     event.preventDefault();
-    seekingPointerRef.current = { pointerId: event.pointerId, wasPlaying: !audio.paused };
+    seekingPointerRef.current = { pointerId: event.pointerId, wasPlaying: !remotePlayback && Boolean(audio && !audio.paused) };
     event.currentTarget.setPointerCapture(event.pointerId);
     setScrubbingTime(timeAtPosition(event.clientX, event.currentTarget));
-    if (!audio.paused) audio.pause();
+    if (!remotePlayback && audio && !audio.paused) audio.pause();
   }
 
   function continueSeek(event: ReactPointerEvent<HTMLDivElement>) {
@@ -758,8 +778,8 @@ export default function LyricsOverlay({
   function finishSeek(event: ReactPointerEvent<HTMLDivElement>) {
     const drag = seekingPointerRef.current;
     const audio = usePlayerStore.getState().audioElement;
-    if (!audio || !drag || drag.pointerId !== event.pointerId) return;
-    audio.currentTime = timeAtPosition(event.clientX, event.currentTarget);
+    if ((!remotePlayback && !audio) || !drag || drag.pointerId !== event.pointerId) return;
+    seekToTime(timeAtPosition(event.clientX, event.currentTarget));
     seekingPointerRef.current = null;
     setScrubbingTime(null);
     if (drag.wasPlaying) onTogglePlayback();
@@ -773,19 +793,28 @@ export default function LyricsOverlay({
     if (drag.wasPlaying) onTogglePlayback();
   }
 
+  function seekToTime(time: number) {
+    const nextTime = Math.max(0, Math.min(playbackDuration, time));
+    if (remotePlayback) onSeek?.(nextTime);
+    else {
+      const audio = usePlayerStore.getState().audioElement;
+      if (audio) audio.currentTime = nextTime;
+    }
+  }
+
   function seekByKeyboard(event: ReactKeyboardEvent<HTMLDivElement>) {
     const audio = usePlayerStore.getState().audioElement;
-    if (!audio || !duration) return;
+    if ((!remotePlayback && !audio) || !playbackDuration) return;
     const offsets: Record<string, number> = {
       ArrowLeft: -5,
       ArrowRight: 5,
-      Home: -duration,
-      End: duration,
+      Home: -playbackDuration,
+      End: playbackDuration,
     };
     const offset = offsets[event.key];
     if (offset === undefined) return;
     event.preventDefault();
-    audio.currentTime = Math.max(0, Math.min(duration, audio.currentTime + offset));
+    seekToTime(lyricCurrentTime + offset);
   }
 
   function retryLyricsLookup() {
@@ -831,6 +860,7 @@ export default function LyricsOverlay({
   }
 
   function beginSync() {
+    if (remotePlayback) return;
     const lines = lyrics?.lines?.length ? lyrics.lines : null;
     const text = lines
       ? lines.filter((line) => line.text.trim()).map((line) => line.text.trim())
@@ -962,12 +992,11 @@ export default function LyricsOverlay({
           ) : lyrics?.lines?.length ? (
             <div className="lyrics-track" ref={lyricsTrackRef}>
               {lyrics.lines.map((line, index) => <button className={`lyrics-line${index === lineIndex ? " active" : ""}${index < lineIndex ? " past" : ""}${startsNewVerse(lyrics.lines ?? [], index) ? " verse-start" : ""}`} type="button" key={`${line.time}-${index}`} onClick={() => {
-                const audio = usePlayerStore.getState().audioElement;
-                if (audio) audio.currentTime = line.time / 1000;
+                seekToTime(line.time / 1000);
               }}>{line.text || "\u00a0"}</button>)}
             </div>
           ) : lyrics?.text ? (
-            <div className="lyrics-plain"><p>{lyrics.text}</p>{lyrics.source === "online-plain" ? <button className="btn lyrics-sync-btn" type="button" onClick={retryLyricsLookup}>{t("Retry lyrics")}</button> : null}<button className="btn btn-primary lyrics-sync-btn" type="button" onClick={beginSync}>{t("Sync to audio")}</button><button className="btn lyrics-sync-btn" type="button" onClick={() => setEditorOpen(true)}>{t("Edit lyrics")}</button></div>
+            <div className="lyrics-plain"><p>{lyrics.text}</p>{lyrics.source === "online-plain" ? <button className="btn lyrics-sync-btn" type="button" onClick={retryLyricsLookup}>{t("Retry lyrics")}</button> : null}{!remotePlayback ? <button className="btn btn-primary lyrics-sync-btn" type="button" onClick={beginSync}>{t("Sync to audio")}</button> : null}<button className="btn lyrics-sync-btn" type="button" onClick={() => setEditorOpen(true)}>{t("Edit lyrics")}</button></div>
           ) : (
             <div className="lyrics-empty"><div className="empty-orb" /><h3>{lookupFailed ? t("Couldn't load lyrics. Tap to retry.") : t(lrclibDisabled ? "Lyrics lookup is disabled." : "No lyrics available")}</h3><p>{t(lrclibDisabled ? "Only your own pasted lyrics are shown." : lookupFailed ? "The lyrics service is temporarily unavailable. Please try again." : "Lyrics aren’t available from our provider yet. You can add your own.")}</p>{!lrclibDisabled ? <button className="btn lyrics-paste-btn" type="button" onClick={retryLyricsLookup}>{t("Retry lyrics")}</button> : null}<button className="btn btn-primary lyrics-paste-btn" type="button" onClick={() => { setDraft(activeTrack.customLyrics ?? ""); setEditorOpen(true); }}>{t("Paste lyrics")}</button></div>
           )}
@@ -983,12 +1012,12 @@ export default function LyricsOverlay({
           <div
             className="seek"
             role="slider"
-            tabIndex={duration ? 0 : -1}
+            tabIndex={playbackDuration ? 0 : -1}
             aria-label={t("Track progress")}
             aria-valuemin={0}
-            aria-valuemax={duration}
+            aria-valuemax={playbackDuration}
             aria-valuenow={lyricCurrentTime}
-            aria-valuetext={`${formatTime(lyricCurrentTime)} of ${formatTime(duration)}`}
+            aria-valuetext={`${formatTime(lyricCurrentTime)} of ${formatTime(playbackDuration)}`}
             onPointerDown={beginSeek}
             onPointerMove={continueSeek}
             onPointerUp={finishSeek}
@@ -998,12 +1027,12 @@ export default function LyricsOverlay({
             <div className="seek-track"><div className="seek-fill" style={{ width: `${progress}%` }} /></div>
             <div className="seek-thumb" style={{ left: `${progress}%` }} />
           </div>
-          <span className="lyrics-player-time right">{formatTime(duration)}</span>
+          <span className="lyrics-player-time right">{formatTime(playbackDuration)}</span>
         </div>
         <div className="lyrics-player-controls">
-          <button className={`tbtn lyrics-mode-button${shuffle ? " on" : ""}`} type="button" aria-label={t("Shuffle")} aria-pressed={shuffle} onClick={onToggleShuffle}><PlayerIcon name="shuffle" /></button>
+          {!remotePlayback ? <button className={`tbtn lyrics-mode-button${shuffle ? " on" : ""}`} type="button" aria-label={t("Shuffle")} aria-pressed={shuffle} onClick={onToggleShuffle}><PlayerIcon name="shuffle" /></button> : null}
           <button className="tbtn" type="button" aria-label={t("Previous track")} onClick={onPrevious}><PlayerIcon name="previous" /></button>
-          <button className="tbtn tbtn-play" type="button" aria-label={isPlaying ? "Pause" : "Play"} onClick={onTogglePlayback}><PlayerIcon name={isPlaying ? "pause" : "play"} /></button>
+          <button className="tbtn tbtn-play" type="button" aria-label={t(isPlaying ? "Pause" : "Play")} onClick={onTogglePlayback}><PlayerIcon name={isPlaying ? "pause" : "play"} /></button>
           <button className="tbtn" type="button" aria-label={t("Next track")} onClick={onNext}><PlayerIcon name="next" /></button>
           <button className={`tbtn lyrics-mode-button${repeat !== "off" ? " on" : ""}`} type="button" aria-label={t(`Repeat: ${repeat}`)} aria-pressed={repeat !== "off"} onClick={onToggleRepeat}><PlayerIcon name="repeat" />{repeat === "one" ? <small>1</small> : null}</button>
         </div>

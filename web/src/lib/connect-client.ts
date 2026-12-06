@@ -118,6 +118,7 @@ export class ConnectClient {
   private lastSyncAt = 0;
   private lastSnapshotKey = "";
   private cleanupSession: (() => void) | null = null;
+  private unsubscribePlayback: (() => void) | null = null;
 
   subscribe(listener: (state: ConnectState) => void): () => void {
     this.listeners.add(listener);
@@ -152,6 +153,17 @@ export class ConnectClient {
       this.id = deviceId();
       this.publish({ ...EMPTY, enabled: true, status: "connecting", deviceId: this.id });
       this.cleanupSession = listenForSessionEnd(() => this.stop());
+      this.unsubscribePlayback = usePlayerStore.subscribe((state, previousState) => {
+        const trackId = state.queue[state.queueIndex] ?? null;
+        const previousTrackId = previousState.queue[previousState.queueIndex] ?? null;
+        if (
+          state.isPlaying !== previousState.isPlaying ||
+          trackId !== previousTrackId ||
+          state.repeat !== previousState.repeat
+        ) {
+          this.syncPlayback(true);
+        }
+      });
       this.syncTimer = setInterval(() => this.syncPlayback(), 4000);
       this.connect(url.href);
     } catch (error) {
@@ -283,6 +295,7 @@ export class ConnectClient {
         claimStatus: value.type === "claim_ack" || this.owner === this.id ? "accepted" : this.state.claimStatus,
         lastError: null,
       });
+      if (value.type === "state_ack" || this.owner === this.id) this.syncPlayback();
       return;
     }
     if (value.type === "error") {
@@ -299,6 +312,8 @@ export class ConnectClient {
       this.owner = value.owner_device_id;
       const state = isRecord(value.state) ? value.state : null;
       if (state && typeof state.revision === "number") this.revision = state.revision;
+      const confirmedSelfOwnership = this.owner === this.id;
+      if (confirmedSelfOwnership) this.claimPending = false;
       this.publish({
         ownerDeviceId: this.owner,
         revision: this.revision,
@@ -306,6 +321,7 @@ export class ConnectClient {
         playing: state?.playing === true,
         positionSeconds: state && typeof state.position_seconds === "number" ? state.position_seconds : 0,
         repeat: state && ["off", "all", "one"].includes(String(state.repeat)) ? state.repeat as RepeatMode : "off",
+        ...(confirmedSelfOwnership ? { claimStatus: "accepted" as const, lastError: null } : {}),
       });
       if (this.owner === this.id && state && (state.repeat === "off" || state.repeat === "all" || state.repeat === "one")) {
         usePlayerStore.getState().setRepeat(state.repeat);
@@ -314,6 +330,7 @@ export class ConnectClient {
       else if (previousOwner !== this.id && state && typeof state.track_id === "string") {
         getPlaybackController()?.applyRemotePlayback(state.track_id, Number(state.position_seconds) || 0, state.playing === true);
       }
+      if (confirmedSelfOwnership) this.syncPlayback();
       return;
     }
     if (value.type === "snapshot" && value.owner_device_id === this.owner && isRecord(value.state)) {
@@ -398,6 +415,7 @@ export class ConnectClient {
       });
       if (this.claimPending) {
         this.publish({ claimStatus: "pending" });
+        this.lastSnapshotKey = key;
         this.lastSyncAt = Date.now();
       } else {
         this.publish({ claimStatus: "unconfirmed", lastError: "claim_not_sent" });
@@ -437,6 +455,8 @@ export class ConnectClient {
     this.stopped = true;
     this.cleanupSession?.();
     this.cleanupSession = null;
+    this.unsubscribePlayback?.();
+    this.unsubscribePlayback = null;
     if (this.retryTimer !== null) clearTimeout(this.retryTimer);
     if (this.syncTimer !== null) clearInterval(this.syncTimer);
     this.retryTimer = null;

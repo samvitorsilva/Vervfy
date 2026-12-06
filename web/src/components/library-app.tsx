@@ -34,7 +34,7 @@ import { useViewHistory } from "@/lib/ui/use-view-history";
 import VisualizerOverlay from "@/components/visualizer-overlay";
 import { useLanguage } from "@/lib/i18n";
 import { getPlaybackController } from "@/lib/playback-controller";
-import ConnectDeviceSelector from "@/components/connect-device-selector";
+import ConnectClientLifecycle from "@/components/connect-client-lifecycle";
 import { sendActiveConnectCommand, useConnectState } from "@/lib/connect-client";
 import {
   usePlayerStore,
@@ -417,6 +417,8 @@ function PlaybackSeek({
   onResume,
   className = "",
   variant,
+  currentTime: controlledTime,
+  isPlaying = false,
 }: {
   audioElement: HTMLAudioElement | null;
   duration: number;
@@ -424,15 +426,18 @@ function PlaybackSeek({
   onResume: () => void;
   className?: string;
   variant: "mobile" | "player";
+  currentTime?: number;
+  isPlaying?: boolean;
 }) {
   const { t } = useLanguage();
-  const [currentTime, setCurrentTime] = useState(0);
+  const [audioTime, setAudioTime] = useState(0);
+  const [remoteElapsed, setRemoteElapsed] = useState(0);
   const [scrubbingTime, setScrubbingTime] = useState<number | null>(null);
   const dragRef = useRef<{ pointerId: number; wasPlaying: boolean } | null>(null);
 
   useEffect(() => {
     if (!audioElement) return;
-    const update = () => setCurrentTime(audioElement.currentTime || 0);
+    const update = () => setAudioTime(audioElement.currentTime || 0);
     audioElement.addEventListener("timeupdate", update);
     audioElement.addEventListener("loadedmetadata", update);
     audioElement.addEventListener("durationchange", update);
@@ -446,7 +451,18 @@ function PlaybackSeek({
     };
   }, [audioElement]);
 
-  const displayedTime = scrubbingTime ?? currentTime;
+  useEffect(() => {
+    if (controlledTime === undefined || !isPlaying) return;
+    const startedAt = performance.now();
+    const interval = window.setInterval(() => {
+      setRemoteElapsed((performance.now() - startedAt) / 1000);
+    }, 250);
+    return () => window.clearInterval(interval);
+  }, [controlledTime, isPlaying]);
+
+  const displayedTime = scrubbingTime ?? (
+    controlledTime === undefined ? audioTime : controlledTime + (isPlaying ? remoteElapsed : 0)
+  );
   const progress = duration ? Math.min(100, (displayedTime / duration) * 100) : 0;
   function timeAtPosition(clientX: number, element: HTMLDivElement): number {
     const bounds = element.getBoundingClientRect();
@@ -456,12 +472,13 @@ function PlaybackSeek({
     return ratio * duration;
   }
   function beginSeek(event: ReactPointerEvent<HTMLDivElement>) {
-    if (!audioElement || !duration || !event.isPrimary || event.button !== 0) return;
+    const localAudio = controlledTime === undefined ? audioElement : null;
+    if ((!localAudio && controlledTime === undefined) || !duration || !event.isPrimary || event.button !== 0) return;
     event.preventDefault();
-    dragRef.current = { pointerId: event.pointerId, wasPlaying: !audioElement.paused };
+    dragRef.current = { pointerId: event.pointerId, wasPlaying: Boolean(localAudio && !localAudio.paused) };
     event.currentTarget.setPointerCapture(event.pointerId);
     setScrubbingTime(timeAtPosition(event.clientX, event.currentTarget));
-    if (!audioElement.paused) audioElement.pause();
+    if (localAudio && !localAudio.paused) localAudio.pause();
   }
   function continueSeek(event: ReactPointerEvent<HTMLDivElement>) {
     if (dragRef.current?.pointerId !== event.pointerId) return;
@@ -469,7 +486,7 @@ function PlaybackSeek({
   }
   function finishSeek(event: ReactPointerEvent<HTMLDivElement>) {
     const drag = dragRef.current;
-    if (!audioElement || !drag || drag.pointerId !== event.pointerId) return;
+    if (!drag || drag.pointerId !== event.pointerId) return;
     onSeek(timeAtPosition(event.clientX, event.currentTarget));
     dragRef.current = null;
     setScrubbingTime(null);
@@ -497,7 +514,7 @@ function PlaybackSeek({
       onPointerUp={finishSeek}
       onPointerCancel={cancelSeek}
       onKeyDown={(event: ReactKeyboardEvent<HTMLDivElement>) => {
-        if (!audioElement || !duration) return;
+        if (!duration) return;
         const offsets: Record<string, number> = {
           ArrowRight: 5,
           ArrowLeft: -5,
@@ -507,7 +524,7 @@ function PlaybackSeek({
         const offset = offsets[event.key];
         if (offset === undefined) return;
         event.preventDefault();
-        seekAudio(audioElement, offset);
+        onSeek(Math.max(0, Math.min(duration, displayedTime + offset)));
       }}
     >
       <div className="seek-track">
@@ -1154,7 +1171,6 @@ export default function LibraryApp() {
   const [lyricsLookupFailedTrackId, setLyricsLookupFailedTrackId] = useState<string | null>(null);
   const [previewLineState, setPreviewLineState] = useState<{ trackId: string; index: number } | null>(null);
   const [duration, setDuration] = useState(0);
-  const [connectSeekDraft, setConnectSeekDraft] = useState<number | null>(null);
   const [volume, setVolume] = useState(0.7);
   const [muted, setMuted] = useState(false);
   const [uploadStatus, setUploadStatus] = useState("");
@@ -3205,34 +3221,18 @@ export default function LibraryApp() {
                   <Icon name="heart" />
                 </button>
               </div>
-              {isRemotePlayback ? (
-                <input
-                  className="connect-inline-seek"
-                  type="range"
-                  min={0}
-                  max={Math.max(1, Math.ceil(playerDuration || 1))}
-                  value={Math.min(connectSeekDraft ?? playerPosition, Math.max(1, Math.ceil(playerDuration || 1)))}
-                  aria-label={t("Seek")}
-                  onChange={(event) => setConnectSeekDraft(Number(event.currentTarget.value))}
-                  onPointerUp={() => {
-                    if (connectSeekDraft !== null && connectState.ownerDeviceId) sendActiveConnectCommand("seek", connectState.ownerDeviceId, connectSeekDraft);
-                    setConnectSeekDraft(null);
-                  }}
-                  onKeyUp={() => {
-                    if (connectSeekDraft !== null && connectState.ownerDeviceId) sendActiveConnectCommand("seek", connectState.ownerDeviceId, connectSeekDraft);
-                    setConnectSeekDraft(null);
-                  }}
-                  onBlur={() => setConnectSeekDraft(null)}
-                />
-              ) : (
-                <PlaybackSeek
-                  audioElement={audioElement}
-                  duration={duration}
-                  onSeek={seekTo}
-                  onResume={togglePlayback}
-                  variant="mobile"
-                />
-              )}
+              <PlaybackSeek
+                audioElement={audioElement}
+                duration={isRemotePlayback ? playerDuration : duration}
+                onSeek={isRemotePlayback
+                  ? (time) => {
+                      if (connectState.ownerDeviceId) sendActiveConnectCommand("seek", connectState.ownerDeviceId, time);
+                    }
+                  : seekTo}
+                onResume={togglePlayback}
+                variant="mobile"
+                {...(isRemotePlayback ? { currentTime: playerPosition, isPlaying: playerIsPlaying } : {})}
+              />
               <div className="mobile-transport">
                 {!isRemotePlayback ? <button
                   className={`mobile-control${shuffle ? " on" : ""}`}
@@ -3385,7 +3385,7 @@ export default function LibraryApp() {
               <span className="view-title">{title}</span>
               <span className="view-count">{view !== "recap" && (tracks.length || view === "playlists" || view === "offline" || playlistForView) ? `· ${count}` : ""}</span>
             </div>
-            <ConnectDeviceSelector />
+            <ConnectClientLifecycle />
             {view !== "account" && view !== "recap" ? (
               <div className="view-toggle" role="group" aria-label={t("View mode")}>
                 <button type="button" className={listMode === "grid" ? "active" : ""} aria-pressed={listMode === "grid"} title={t("Grid view")} aria-label={t("Grid view")} onClick={() => setListMode("grid")}><Icon name="grid" /></button>
@@ -3840,34 +3840,18 @@ export default function LibraryApp() {
               sendActiveConnectCommand("repeat", connectState.ownerDeviceId, undefined, next);
             }}><Icon name="repeat" />{playerRepeat === "one" ? <small>1</small> : null}</button>
           </div>
-          {isRemotePlayback ? (
-            <input
-              className="connect-inline-seek"
-              type="range"
-              min={0}
-              max={Math.max(1, Math.ceil(playerDuration || 1))}
-              value={Math.min(connectSeekDraft ?? playerPosition, Math.max(1, Math.ceil(playerDuration || 1)))}
-              aria-label={t("Seek")}
-              onChange={(event) => setConnectSeekDraft(Number(event.currentTarget.value))}
-              onPointerUp={() => {
-                if (connectSeekDraft !== null && connectState.ownerDeviceId) sendActiveConnectCommand("seek", connectState.ownerDeviceId, connectSeekDraft);
-                setConnectSeekDraft(null);
-              }}
-              onKeyUp={() => {
-                if (connectSeekDraft !== null && connectState.ownerDeviceId) sendActiveConnectCommand("seek", connectState.ownerDeviceId, connectSeekDraft);
-                setConnectSeekDraft(null);
-              }}
-              onBlur={() => setConnectSeekDraft(null)}
-            />
-          ) : (
-            <PlaybackSeek
-              audioElement={audioElement}
-              duration={duration}
-              onSeek={seekTo}
-              onResume={togglePlayback}
-              variant="player"
-            />
-          )}
+          <PlaybackSeek
+            audioElement={audioElement}
+            duration={isRemotePlayback ? playerDuration : duration}
+            onSeek={isRemotePlayback
+              ? (time) => {
+                  if (connectState.ownerDeviceId) sendActiveConnectCommand("seek", connectState.ownerDeviceId, time);
+                }
+              : seekTo}
+            onResume={togglePlayback}
+            variant="player"
+            {...(isRemotePlayback ? { currentTime: playerPosition, isPlaying: playerIsPlaying } : {})}
+          />
         </div>
         <div className="now-extra">
           {currentTrack?.coverSource === "musicbrainz" ? (
@@ -4123,21 +4107,42 @@ export default function LibraryApp() {
           }}
         />
       ) : null}
-      {lyricsOpen && currentTrack ? (
+      {lyricsOpen && playerTrack ? (
         <LyricsOverlay
-          key={currentTrack.id}
-          track={currentTrack}
-          currentTime={currentTime}
+          key={playerTrack.id}
+          track={playerTrack}
+          currentTime={playerPosition}
+          duration={playerDuration}
+          isPlaying={playerIsPlaying}
+          remotePlayback={isRemotePlayback}
+          onSeek={isRemotePlayback
+            ? (time) => {
+                if (connectState.ownerDeviceId) sendActiveConnectCommand("seek", connectState.ownerDeviceId, time);
+              }
+            : seekTo}
           onClose={() => setLyricsOpen(false)}
           onOpenArtist={openArtist}
           onToast={notify}
-          onPrevious={playPrevious}
-          onNext={() => playNext(false)}
-          onTogglePlayback={togglePlayback}
+          onPrevious={() => isRemotePlayback && connectState.ownerDeviceId
+            ? sendActiveConnectCommand("previous", connectState.ownerDeviceId)
+            : playPrevious()}
+          onNext={() => isRemotePlayback && connectState.ownerDeviceId
+            ? sendActiveConnectCommand("next", connectState.ownerDeviceId)
+            : playNext(false)}
+          onTogglePlayback={() => isRemotePlayback && connectState.ownerDeviceId
+            ? sendActiveConnectCommand(playerIsPlaying ? "pause" : "play", connectState.ownerDeviceId)
+            : togglePlayback()}
           onToggleShuffle={toggleShuffle}
-          onToggleRepeat={toggleRepeat}
-          shuffle={shuffle}
-          repeat={repeat}
+          onToggleRepeat={() => {
+            if (!isRemotePlayback || !connectState.ownerDeviceId) {
+              toggleRepeat();
+              return;
+            }
+            const next = playerRepeat === "off" ? "all" : playerRepeat === "all" ? "one" : "off";
+            sendActiveConnectCommand("repeat", connectState.ownerDeviceId, undefined, next);
+          }}
+          shuffle={isRemotePlayback ? false : shuffle}
+          repeat={playerRepeat}
         />
       ) : null}
       {visualizerOpen ? <VisualizerOverlay onClose={() => setVisualizerOpen(false)} /> : null}
