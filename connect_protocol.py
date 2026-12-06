@@ -5,7 +5,7 @@ import re
 
 MAX_MESSAGE_BYTES = 4096
 _ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
-_ACTIONS = frozenset({"play", "pause", "next", "previous", "seek", "transfer"})
+_ACTIONS = frozenset({"play", "pause", "next", "previous", "seek", "repeat", "transfer"})
 _DEVICE_TYPES = frozenset({"phone", "tablet", "computer"})
 
 
@@ -38,6 +38,8 @@ def decode_command(raw):
     expected = {"action", "request_id", "revision", target_field}
     if action == "seek":
         expected.add("position_seconds")
+    if action == "repeat":
+        expected.add("repeat")
     if set(data) != expected:
         raise ValueError("Invalid command fields")
     if not isinstance(data["request_id"], str) or not _ID.fullmatch(data["request_id"]):
@@ -50,6 +52,8 @@ def decode_command(raw):
         position = data["position_seconds"]
         if type(position) not in (int, float) or not 0 <= position <= 604800 or not math.isfinite(position):
             raise ValueError("Invalid seek position")
+    if action == "repeat" and data["repeat"] not in ("off", "all", "one"):
+        raise ValueError("Invalid repeat mode")
     return data
 
 
@@ -71,8 +75,9 @@ def decode_state(raw):
         raise ValueError("Invalid message size")
     data = _loads(raw)
     expected = {"type", "track_id", "position_seconds", "playing", "revision"}
-    if not isinstance(data, dict) or set(data) != expected or data["type"] != "state":
+    if not isinstance(data, dict) or frozenset(data) not in {frozenset(expected), frozenset(expected | {"repeat"})} or data["type"] != "state":
         raise ValueError("Invalid playback state fields")
+    data.setdefault("repeat", "off")
     if not isinstance(data["track_id"], str) or not 1 <= len(data["track_id"]) <= 256:
         raise ValueError("Invalid track ID")
     position = data["position_seconds"]
@@ -80,6 +85,8 @@ def decode_state(raw):
         raise ValueError("Invalid playback position")
     if type(data["playing"]) is not bool:
         raise ValueError("Invalid playback status")
+    if data["repeat"] not in ("off", "all", "one"):
+        raise ValueError("Invalid repeat mode")
     if type(data["revision"]) is not int or not 0 <= data["revision"] <= 2**53 - 1:
         raise ValueError("Invalid revision")
     return data

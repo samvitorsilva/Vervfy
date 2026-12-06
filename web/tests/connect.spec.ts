@@ -41,7 +41,7 @@ test("localized selector discovers devices and transfers playback over its socke
       type: "hello",
       device_id: localDeviceId,
       owner_device_id: "remote-phone",
-      state: { device_id: "remote-phone", track_id: "playwright-track-77", position_seconds: 12, playing: true, revision: 4 },
+      state: { device_id: "remote-phone", track_id: "playwright-track-77", position_seconds: 12, playing: true, revision: 4, repeat: "all" },
       devices: [
         { device_id: localDeviceId, device_type: "computer", connected: true, active: false },
         { device_id: "remote-phone", device_type: "phone", connected: true, active: true },
@@ -72,9 +72,19 @@ test("localized selector discovers devices and transfers playback over its socke
   const selector = nowbar.getByRole("button", { name: "Conectar dispositivos" });
   await selector.click();
   const dialog = page.getByRole("dialog", { name: "Conectar dispositivos" });
-  await expect(dialog.getByText("Celular")).toBeVisible();
-  await expect(dialog.getByText("Este dispositivo")).toBeVisible();
+  await expect(dialog.getByText("Celular", { exact: true })).toBeVisible();
+  await expect(dialog.getByText("Este dispositivo", { exact: true })).toBeVisible();
+  await expect(dialog.getByText("Connect test track")).toBeVisible();
+  await expect(dialog.getByText("Reproduzindo no seu celular")).toBeVisible();
   await expect(dialog.getByRole("button", { name: "Pausar" })).toBeVisible();
+  const repeat = dialog.getByRole("button", { name: "Repetir: tudo" });
+  await expect(repeat).toHaveAttribute("aria-pressed", "true");
+  await repeat.evaluate((button) => (button as HTMLButtonElement).click());
+  await expect.poll(() => messages.some((message) => {
+    if (message.type !== "command" || typeof message.command !== "object" || !message.command) return false;
+    const command = message.command as Record<string, unknown>;
+    return command.action === "repeat" && command.repeat === "one";
+  })).toBe(true);
   const transfer = dialog.locator(".connect-transfer");
   await expect(transfer).toHaveCount(1);
   await transfer.evaluate((button) => (button as HTMLButtonElement).click());

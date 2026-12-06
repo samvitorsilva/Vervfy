@@ -10,6 +10,7 @@ class PlaybackState:
     position_seconds: float
     playing: bool
     revision: int
+    repeat: str = "off"
 
     def __post_init__(self):
         for value in (self.device_id, self.track_id):
@@ -23,3 +24,5 @@ class PlaybackState:
             raise ValueError("Invalid playback status")
         if type(self.revision) is not int or self.revision < 0:
             raise ValueError("Invalid revision")
+        if not isinstance(self.repeat, str) or self.repeat not in ("off", "all", "one"):
+            raise ValueError("Invalid repeat mode")

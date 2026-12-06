@@ -1383,6 +1383,13 @@ span.artist-photo{
 .connect-device-popover header strong{ font-size:13px; }
 .connect-device-popover header small,.connect-device-name small{ color:var(--text-dim); font-size:11px; }
 .connect-device-list{ display:flex; flex-direction:column; gap:5px; padding-top:8px; }
+.connect-current-playback{ display:flex; align-items:center; gap:10px; margin:10px 0 2px; padding:10px; border:1px solid var(--border); border-radius:12px; background:var(--surface-control); }
+.connect-current-art{ display:grid; place-items:center; flex:0 0 44px; height:44px; border-radius:8px; color:var(--accent); background:rgba(var(--accent-rgb),.12); }
+.connect-current-art svg{ width:19px; height:19px; }
+.connect-current-details{ display:flex; flex-direction:column; gap:3px; min-width:0; }
+.connect-current-details strong{ overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:13px; }
+.connect-current-details small{ overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--text-dim); font-size:11px; }
+.connect-current-details .connect-current-device{ color:var(--accent); }
 .connect-device-row{ display:flex; align-items:center; gap:10px; min-height:48px; padding:6px 5px; border-radius:10px; }
 .connect-device-row>svg{ width:17px; height:17px; flex:0 0 auto; color:var(--text-dim); }
 .connect-device-name{ flex:1; }
@@ -1390,6 +1397,7 @@ span.artist-photo{
 .connect-remote-controls{ display:flex; gap:2px; }
 .connect-remote-controls button{ display:grid; place-items:center; width:30px; height:30px; border-radius:8px; color:var(--text-mid); }
 .connect-remote-controls button:hover,.connect-transfer:hover{ color:var(--text); background:var(--surface-control); }
+.connect-remote-controls button.on{ color:var(--accent); }
 .connect-remote-controls svg{ width:15px; height:15px; }
 .connect-transfer{ display:inline-flex; align-items:center; gap:5px; padding:6px 8px; border-radius:8px; color:var(--accent); font-size:11px; font-weight:600; white-space:nowrap; }
 .connect-transfer svg{ width:13px; height:13px; }

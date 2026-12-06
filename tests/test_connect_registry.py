@@ -35,8 +35,8 @@ def test_registry_propagates_redis_failure(method):
 def test_discovery_does_not_return_session_binding():
     client = Mock()
     registry = ConnectRegistry(client)
-    key, owner = registry._keys("account", "device")
-    client.scan.return_value = (0, [key.encode()])
+    _, owner = registry._keys("account", "device")
+    client.zrangebyscore.return_value = [b"device"]
     def get(name):
         if name == owner or ":socket:" in name:
             return None
@@ -47,3 +47,4 @@ def test_discovery_does_not_return_session_binding():
     assert registry.discover("account") == {
         "cursor": 0, "devices": [{"device_id": "device", "device_type": "computer", "connected": False, "active": False}]
     }
+    client.scan.assert_not_called()

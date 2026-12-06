@@ -2,6 +2,7 @@
 import hashlib
 import json
 import re
+import time
 
 _ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 _CLAIM = """
@@ -48,10 +49,14 @@ class ConnectRegistry:
             "local v=redis.call('GET',KEYS[1]); "
             "if v and v~=ARGV[1] and redis.call('EXISTS',KEYS[3])==1 then return 0 end; "
             "redis.call('SET',KEYS[1],ARGV[1],'EX',60); "
-            "redis.call('SET',KEYS[2],ARGV[2],'EX',60); return 1",
-            3, key, self._prefix(account_id, device_id) + "meta:" + device_id,
+            "redis.call('SET',KEYS[2],ARGV[2],'EX',60); "
+            "local t=redis.call('TIME'); local now=t[1]*1000+math.floor(t[2]/1000); "
+            "redis.call('ZADD',KEYS[4],now+60000,ARGV[3]); "
+            "redis.call('PEXPIRE',KEYS[4],120000); return 1",
+            4, key, self._prefix(account_id, device_id) + "meta:" + device_id,
             self._prefix(account_id, device_id) + "socket:" + device_id,
-            binding, device_type,
+            self._prefix(account_id, device_id) + "device-index",
+            binding, device_type, device_id,
         ))
 
     def acquire_connection(self, account_id, session_id, device_id, connection_id):
@@ -72,9 +77,12 @@ class ConnectRegistry:
             "if redis.call('GET',KEYS[1])~=ARGV[1] then return 0 end; "
             "if redis.call('GET',KEYS[2])~=ARGV[2] then return 0 end; "
             "redis.call('EXPIRE',KEYS[1],60); redis.call('EXPIRE',KEYS[2],60); "
-            "redis.call('EXPIRE',KEYS[3],60); return 1",
-            3, key, prefix + "socket:" + device_id, prefix + "meta:" + device_id,
-            self._binding(session_id), connection_id,
+            "redis.call('EXPIRE',KEYS[3],60); "
+            "local t=redis.call('TIME'); local now=t[1]*1000+math.floor(t[2]/1000); "
+            "redis.call('ZADD',KEYS[4],now+60000,ARGV[3]); "
+            "redis.call('PEXPIRE',KEYS[4],120000); return 1",
+            4, key, prefix + "socket:" + device_id, prefix + "meta:" + device_id,
+            prefix + "device-index", self._binding(session_id), connection_id, device_id,
         ))
 
     def release_connection(self, account_id, device_id, connection_id):
@@ -115,9 +123,11 @@ class ConnectRegistry:
             "if redis.call('GET',KEYS[2])==ARGV[2] then "
             "redis.call('DEL',KEYS[2]) end; "
             "redis.call('DEL',KEYS[1]); redis.call('DEL',KEYS[3]); "
-            "if ARGV[3]~='' then redis.call('DEL',KEYS[4]) end; return 1",
-            4, key, owner, prefix + "meta:" + device_id,
-            prefix + "socket:" + device_id, binding, identity, connection_id or "",
+            "if ARGV[3]~='' then redis.call('DEL',KEYS[4]) end; "
+            "redis.call('ZREM',KEYS[5],ARGV[4]); return 1",
+            5, key, owner, prefix + "meta:" + device_id,
+            prefix + "socket:" + device_id, prefix + "device-index",
+            binding, identity, connection_id or "", device_id,
         ))
 
     def release(self, account_id, session_id, device_id):
@@ -132,26 +142,25 @@ class ConnectRegistry:
         ))
 
     def discover(self, account_id, *, cursor=0):
-        """Return one bounded scan page; callers must verify live sessions."""
-        key, owner = self._keys(account_id, "placeholder")
+        """Return a bounded page of currently registered devices."""
+        _, owner = self._keys(account_id, "placeholder")
         prefix = self._prefix(account_id)
-        next_cursor, keys = self.redis.scan(
-            cursor=cursor, match=prefix + "device:*", count=32,
-        )
+        index = prefix + "device-index"
+        now_ms = int(time.time() * 1000)
+        self.redis.zremrangebyscore(index, "-inf", now_ms)
+        device_ids = self.redis.zrangebyscore(index, now_ms + 1, "+inf", start=0, num=50)
         active = self.redis.get(owner)
         if isinstance(active, bytes):
             active = active.decode("utf-8")
         devices = []
-        for raw in keys:
-            name = raw.decode("utf-8") if isinstance(raw, bytes) else raw
-            device_prefix = prefix + "device:"
-            if not name.startswith(device_prefix):
-                continue
-            device = name[len(device_prefix):]
+        for raw in device_ids:
+            device = raw.decode("utf-8") if isinstance(raw, bytes) else raw
             if not _ID.fullmatch(device):
                 continue
+            name = prefix + "device:" + device
             binding = self.redis.get(name)
             if not binding:
+                self.redis.zrem(index, device)
                 continue
             if isinstance(binding, bytes):
                 binding = binding.decode("utf-8")
@@ -166,4 +175,4 @@ class ConnectRegistry:
                 "connected": bool(self.redis.get(prefix + "socket:" + device)),
                 "active": identity == active,
             })
-        return {"cursor": next_cursor, "devices": devices}
+        return {"cursor": 0, "devices": devices}
