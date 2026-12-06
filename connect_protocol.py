@@ -5,7 +5,7 @@ import re
 
 MAX_MESSAGE_BYTES = 4096
 _ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
-_ACTIONS = frozenset({"play", "pause", "next", "previous", "seek", "repeat", "transfer"})
+_ACTIONS = frozenset({"play", "pause", "next", "previous", "seek", "repeat", "shuffle", "transfer"})
 _DEVICE_TYPES = frozenset({"phone", "tablet", "computer"})
 
 
@@ -40,6 +40,8 @@ def decode_command(raw):
         expected.add("position_seconds")
     if action == "repeat":
         expected.add("repeat")
+    if action == "shuffle":
+        expected.add("shuffle")
     if set(data) != expected:
         raise ValueError("Invalid command fields")
     if not isinstance(data["request_id"], str) or not _ID.fullmatch(data["request_id"]):
@@ -54,6 +56,8 @@ def decode_command(raw):
             raise ValueError("Invalid seek position")
     if action == "repeat" and data["repeat"] not in ("off", "all", "one"):
         raise ValueError("Invalid repeat mode")
+    if action == "shuffle" and type(data["shuffle"]) is not bool:
+        raise ValueError("Invalid shuffle mode")
     return data
 
 
@@ -75,9 +79,10 @@ def decode_state(raw):
         raise ValueError("Invalid message size")
     data = _loads(raw)
     expected = {"type", "track_id", "position_seconds", "playing", "revision"}
-    if not isinstance(data, dict) or frozenset(data) not in {frozenset(expected), frozenset(expected | {"repeat"})} or data["type"] != "state":
+    if not isinstance(data, dict) or frozenset(data) not in {frozenset(expected), frozenset(expected | {"repeat"}), frozenset(expected | {"shuffle"}), frozenset(expected | {"repeat", "shuffle"})} or data["type"] != "state":
         raise ValueError("Invalid playback state fields")
     data.setdefault("repeat", "off")
+    data.setdefault("shuffle", False)
     if not isinstance(data["track_id"], str) or not 1 <= len(data["track_id"]) <= 256:
         raise ValueError("Invalid track ID")
     position = data["position_seconds"]
@@ -87,6 +92,8 @@ def decode_state(raw):
         raise ValueError("Invalid playback status")
     if data["repeat"] not in ("off", "all", "one"):
         raise ValueError("Invalid repeat mode")
+    if type(data["shuffle"]) is not bool:
+        raise ValueError("Invalid shuffle mode")
     if type(data["revision"]) is not int or not 0 <= data["revision"] <= 2**53 - 1:
         raise ValueError("Invalid revision")
     return data

@@ -11,6 +11,7 @@ class PlaybackState:
     playing: bool
     revision: int
     repeat: str = "off"
+    shuffle: bool = False
 
     def __post_init__(self):
         for value in (self.device_id, self.track_id):
@@ -26,3 +27,5 @@ class PlaybackState:
             raise ValueError("Invalid revision")
         if not isinstance(self.repeat, str) or self.repeat not in ("off", "all", "one"):
             raise ValueError("Invalid repeat mode")
+        if type(self.shuffle) is not bool:
+            raise ValueError("Invalid shuffle mode")

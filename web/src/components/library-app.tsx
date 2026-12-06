@@ -433,6 +433,7 @@ function PlaybackSeek({
   variant,
   currentTime: controlledTime,
   isPlaying = false,
+  trackId,
 }: {
   audioElement: HTMLAudioElement | null;
   duration: number;
@@ -442,10 +443,12 @@ function PlaybackSeek({
   variant: "mobile" | "player";
   currentTime?: number;
   isPlaying?: boolean;
+  trackId?: string;
 }) {
   const { t } = useLanguage();
   const [audioTime, setAudioTime] = useState(0);
-  const [remoteElapsed, setRemoteElapsed] = useState(0);
+  const [remoteTime, setRemoteTime] = useState(controlledTime ?? 0);
+  const remoteClockRef = useRef({ trackId: trackId ?? "", position: 0, updatedAt: 0, isPlaying: false });
   const [scrubbingTime, setScrubbingTime] = useState<number | null>(null);
   const dragRef = useRef<{ pointerId: number; wasPlaying: boolean } | null>(null);
 
@@ -466,18 +469,35 @@ function PlaybackSeek({
   }, [audioElement]);
 
   useEffect(() => {
-    if (controlledTime === undefined || !isPlaying) return;
-    const startedAt = performance.now();
+    if (controlledTime === undefined) return;
+    const now = performance.now();
+    const previous = remoteClockRef.current;
+    const sameTrack = previous.trackId === (trackId ?? "");
+    const estimated = sameTrack && previous.updatedAt
+      ? previous.position + (previous.isPlaying ? (now - previous.updatedAt) / 1000 : 0)
+      : controlledTime;
+    const drift = controlledTime - estimated;
+    // Preserve the interpolated clock across normal Connect snapshots. Larger
+    // jumps represent a seek, a track change, or a corrected server position.
+    const anchor = sameTrack && Math.abs(drift) < 5 ? estimated : controlledTime;
+    remoteClockRef.current = { trackId: trackId ?? "", position: anchor, updatedAt: now, isPlaying };
+    setRemoteTime(anchor);
+    if (!isPlaying) return;
     const interval = window.setInterval(() => {
-      setRemoteElapsed((performance.now() - startedAt) / 1000);
-    }, 250);
+      const updatedAt = performance.now();
+      const clock = remoteClockRef.current;
+      const position = Math.min(duration || Number.POSITIVE_INFINITY,
+        clock.position + (clock.isPlaying ? (updatedAt - clock.updatedAt) / 1000 : 0));
+      remoteClockRef.current = { ...clock, position, updatedAt };
+      setRemoteTime(position);
+    }, 50);
     return () => window.clearInterval(interval);
-  }, [controlledTime, isPlaying]);
+  }, [controlledTime, duration, isPlaying, trackId]);
 
   const displayedTime = scrubbingTime ?? (
-    controlledTime === undefined ? audioTime : controlledTime + (isPlaying ? remoteElapsed : 0)
+    controlledTime === undefined ? audioTime : remoteTime
   );
-  const progress = duration ? Math.min(100, (displayedTime / duration) * 100) : 0;
+  const progress = duration ? Math.max(0, Math.min(100, (displayedTime / duration) * 100)) : 0;
   function timeAtPosition(clientX: number, element: HTMLDivElement): number {
     const bounds = element.getBoundingClientRect();
     const ratio = bounds.width
@@ -498,10 +518,18 @@ function PlaybackSeek({
     if (dragRef.current?.pointerId !== event.pointerId) return;
     setScrubbingTime(timeAtPosition(event.clientX, event.currentTarget));
   }
+  function commitSeek(position: number) {
+    if (controlledTime !== undefined) {
+      const now = performance.now();
+      remoteClockRef.current = { trackId: trackId ?? "", position, updatedAt: now, isPlaying };
+      setRemoteTime(position);
+    }
+    onSeek(position);
+  }
   function finishSeek(event: ReactPointerEvent<HTMLDivElement>) {
     const drag = dragRef.current;
     if (!drag || drag.pointerId !== event.pointerId) return;
-    onSeek(timeAtPosition(event.clientX, event.currentTarget));
+    commitSeek(timeAtPosition(event.clientX, event.currentTarget));
     dragRef.current = null;
     setScrubbingTime(null);
     if (drag.wasPlaying) onResume();
@@ -511,6 +539,7 @@ function PlaybackSeek({
     if (!drag || drag.pointerId !== event.pointerId) return;
     dragRef.current = null;
     setScrubbingTime(null);
+    if (controlledTime !== undefined) setRemoteTime(remoteClockRef.current.position);
     if (drag.wasPlaying) onResume();
   }
   const seekBar = (
@@ -538,7 +567,7 @@ function PlaybackSeek({
         const offset = offsets[event.key];
         if (offset === undefined) return;
         event.preventDefault();
-        onSeek(Math.max(0, Math.min(duration, displayedTime + offset)));
+        commitSeek(Math.max(0, Math.min(duration, displayedTime + offset)));
       }}
     >
       <div className="seek-track">
@@ -1341,6 +1370,7 @@ export default function LibraryApp() {
     : t(remoteStatusKey);
   const playerIsPlaying = isRemotePlayback ? connectState.playing : isPlaying;
   const playerRepeat = isRemotePlayback ? connectState.repeat : repeat;
+  const playerShuffle = isRemotePlayback ? connectState.shuffle : shuffle;
   const playerPosition = isRemotePlayback ? connectState.positionSeconds : currentTime;
   const playerDuration = playerTrack?.duration ?? duration;
   const coverInfoOpen =
@@ -2848,6 +2878,14 @@ export default function LibraryApp() {
     notify(t(!shuffle ? "Shuffle on" : "Shuffle off"));
   }
 
+  function togglePlayerShuffle() {
+    if (isRemotePlayback && connectState.ownerDeviceId) {
+      sendActiveConnectCommand("shuffle", connectState.ownerDeviceId, undefined, undefined, !playerShuffle);
+      return;
+    }
+    toggleShuffle();
+  }
+
   function toggleRepeat() {
     const next = repeat === "off" ? "all" : repeat === "all" ? "one" : "off";
     setRepeat(next);
@@ -3164,7 +3202,7 @@ export default function LibraryApp() {
     ? createPortal(
         <Modal open onDismiss={() => setExpandedPlayerOpen(false)}
           className="mobile-player open"
-          data-playback-status={playbackStatus}
+          data-playback-status={isRemotePlayback ? (connectState.playing ? "playing" : "paused") : playbackStatus}
           role="dialog"
           aria-modal="true"
           aria-label={t("Now playing")}
@@ -3237,6 +3275,7 @@ export default function LibraryApp() {
               </div>
               <PlaybackSeek
                 audioElement={audioElement}
+                trackId={playerTrack.id}
                 duration={isRemotePlayback ? playerDuration : duration}
                 onSeek={isRemotePlayback
                   ? (time) => {
@@ -3248,13 +3287,13 @@ export default function LibraryApp() {
                 {...(isRemotePlayback ? { currentTime: playerPosition, isPlaying: playerIsPlaying } : {})}
               />
               <div className="mobile-transport">
-                {!isRemotePlayback ? <button
-                  className={`mobile-control${shuffle ? " on" : ""}`}
+                <button
+                  className={`mobile-control${playerShuffle ? " on" : ""}`}
                   type="button"
                   aria-label={t("Shuffle")}
-                  aria-pressed={shuffle}
-                  onClick={toggleShuffle}
-                ><Icon name="shuffle" /></button> : null}
+                  aria-pressed={playerShuffle}
+                  onClick={togglePlayerShuffle}
+                ><Icon name="shuffle" /></button>
                 <button className="mobile-control" type="button" aria-label={t("Previous track")} onClick={() => isRemotePlayback && connectState.ownerDeviceId ? sendActiveConnectCommand("previous", connectState.ownerDeviceId) : playPrevious()}>
                   <Icon name="prev" />
                 </button>
@@ -3262,8 +3301,8 @@ export default function LibraryApp() {
                   className="mobile-play"
                   type="button"
                   aria-label={t(playerIsPlaying ? "Pause" : "Play")}
-                  aria-busy={playbackStatus === "buffering"}
-                  title={playbackStatus === "failed" ? t("Playback failed. Press play to retry.") : undefined}
+                  aria-busy={!isRemotePlayback && playbackStatus === "buffering"}
+                  title={!isRemotePlayback && playbackStatus === "failed" ? t("Playback failed. Press play to retry.") : undefined}
                   onClick={() => isRemotePlayback && connectState.ownerDeviceId ? sendActiveConnectCommand(playerIsPlaying ? "pause" : "play", connectState.ownerDeviceId) : togglePlayback()}
                 >
                   <Icon name={playerIsPlaying ? "pause" : "play"} />
@@ -3837,7 +3876,7 @@ export default function LibraryApp() {
         </div>
         <div className="transport">
           <div className={`transport-btns${isRemotePlayback ? " remote-controls" : ""}`}>
-            {!isRemotePlayback ? <button className={`tbtn${shuffle ? " on" : ""}`} type="button" title={t("Shuffle")} aria-label={t("Shuffle")} aria-pressed={shuffle} onClick={toggleShuffle}><Icon name="shuffle" /></button> : null}
+            <button className={`tbtn${playerShuffle ? " on" : ""}`} type="button" title={t("Shuffle")} aria-label={t("Shuffle")} aria-pressed={playerShuffle} onClick={togglePlayerShuffle}><Icon name="shuffle" /></button>
             <button className="tbtn" type="button" title={t("Previous track")} aria-label={t("Previous track")} onClick={() => isRemotePlayback && connectState.ownerDeviceId ? sendActiveConnectCommand("previous", connectState.ownerDeviceId) : playPrevious()}><Icon name="prev" /></button>
             <button
               className="tbtn tbtn-play"
@@ -3856,6 +3895,7 @@ export default function LibraryApp() {
           </div>
           <PlaybackSeek
             audioElement={audioElement}
+            trackId={playerTrack?.id}
             duration={isRemotePlayback ? playerDuration : duration}
             onSeek={isRemotePlayback
               ? (time) => {
@@ -4146,7 +4186,7 @@ export default function LibraryApp() {
           onTogglePlayback={() => isRemotePlayback && connectState.ownerDeviceId
             ? sendActiveConnectCommand(playerIsPlaying ? "pause" : "play", connectState.ownerDeviceId)
             : togglePlayback()}
-          onToggleShuffle={toggleShuffle}
+          onToggleShuffle={togglePlayerShuffle}
           onToggleRepeat={() => {
             if (!isRemotePlayback || !connectState.ownerDeviceId) {
               toggleRepeat();
@@ -4155,7 +4195,7 @@ export default function LibraryApp() {
             const next = playerRepeat === "off" ? "all" : playerRepeat === "all" ? "one" : "off";
             sendActiveConnectCommand("repeat", connectState.ownerDeviceId, undefined, next);
           }}
-          shuffle={isRemotePlayback ? false : shuffle}
+          shuffle={playerShuffle}
           repeat={playerRepeat}
         />
       ) : null}

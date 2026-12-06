@@ -214,19 +214,20 @@ def build_router(*, enabled, allowed_origins, websocket_url, user_store, session
                         if kind == "pong" and set(data) == {"type"}: continue
                         if kind == "claim":
                             claim_fields = {"type", "request_id", "revision", "track_id", "position_seconds", "playing"}
-                            if set(data) not in (claim_fields, claim_fields | {"repeat"}):
+                            if set(data) not in (claim_fields, claim_fields | {"repeat"}, claim_fields | {"shuffle"}, claim_fields | {"repeat", "shuffle"}):
                                 raise ValueError
                             state_data = decode_state(json.dumps({
                                 "type": "state", "track_id": data["track_id"],
                                 "position_seconds": data["position_seconds"], "playing": data["playing"],
                                 "revision": data["revision"], "repeat": data.get("repeat", "off"),
+                                "shuffle": data.get("shuffle", False),
                             }, separators=(",", ":")))
                             if state_data["revision"] < 1 or not isinstance(data["request_id"], str): raise ValueError
                             log.info("Connect playback claim received")
                             if not await run_in_threadpool(track_exists, identity.account_id, state_data["track_id"]):
                                 log.info("Connect playback claim rejected: track unavailable")
                                 await send({"type": "error", "code": "track_unavailable"}); continue
-                            state = PlaybackState(device_id, state_data["track_id"], state_data["position_seconds"], state_data["playing"], state_data["revision"], state_data["repeat"])
+                            state = PlaybackState(device_id, state_data["track_id"], state_data["position_seconds"], state_data["playing"], state_data["revision"], state_data["repeat"], state_data["shuffle"])
                             revision = await run_in_threadpool(
                                 states.claim, identity, state, state.revision - 1, data["request_id"],
                                 channel=events.channel(identity.account_id), connection_id=connection_id,
@@ -239,7 +240,7 @@ def build_router(*, enabled, allowed_origins, websocket_url, user_store, session
                             continue
                         if kind == "state":
                             state_data = decode_state(raw)
-                            state = PlaybackState(device_id, state_data["track_id"], state_data["position_seconds"], state_data["playing"], state_data["revision"], state_data["repeat"])
+                            state = PlaybackState(device_id, state_data["track_id"], state_data["position_seconds"], state_data["playing"], state_data["revision"], state_data["repeat"], state_data["shuffle"])
                             accepted = await run_in_threadpool(states.update, identity, state, state.revision - 1, connection_id=connection_id)
                             if not accepted: await send({"type": "error", "code": "stale_state"}); continue
                             await send({"type": "state_ack", "revision": state.revision})
@@ -262,7 +263,7 @@ def build_router(*, enabled, allowed_origins, websocket_url, user_store, session
 
             async def event_loop():
                 while True:
-                    event = await run_in_threadpool(subscription.get_message, ignore_subscribe_messages=True, timeout=1.0)
+                    event = await run_in_threadpool(subscription.get_message, ignore_subscribe_messages=True, timeout=0.1)
                     if not event or event.get("type") != "message": continue
                     raw_event = event.get("data")
                     if isinstance(raw_event, bytes): raw_event = raw_event.decode("utf-8", "replace")

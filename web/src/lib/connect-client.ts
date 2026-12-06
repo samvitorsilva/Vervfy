@@ -23,6 +23,7 @@ export type ConnectState = {
   positionSeconds: number;
   trackId: string | null;
   repeat: RepeatMode;
+  shuffle: boolean;
   ticketStatus: "not_requested" | "requesting" | "issued" | "error";
   ticketHttpStatus: number | null;
   helloReceived: boolean;
@@ -42,6 +43,7 @@ const EMPTY: ConnectState = {
   positionSeconds: 0,
   trackId: null,
   repeat: "off",
+  shuffle: false,
   ticketStatus: "not_requested",
   ticketHttpStatus: null,
   helloReceived: false,
@@ -71,12 +73,13 @@ export function setActiveConnectClient(client: ConnectClient | null): void {
 }
 
 export function sendActiveConnectCommand(
-  action: "play" | "pause" | "next" | "previous" | "seek" | "repeat",
+  action: "play" | "pause" | "next" | "previous" | "seek" | "repeat" | "shuffle",
   target: string,
   positionSeconds?: number,
   repeat?: RepeatMode,
+  shuffle?: boolean,
 ): void {
-  activeClient?.sendCommand(action, target, positionSeconds, repeat);
+  activeClient?.sendCommand(action, target, positionSeconds, repeat, shuffle);
 }
 
 function deviceType(): ConnectDevice["device_type"] {
@@ -159,7 +162,8 @@ export class ConnectClient {
         if (
           state.isPlaying !== previousState.isPlaying ||
           trackId !== previousTrackId ||
-          state.repeat !== previousState.repeat
+          state.repeat !== previousState.repeat ||
+          state.shuffle !== previousState.shuffle
         ) {
           this.syncPlayback(true);
         }
@@ -268,11 +272,13 @@ export class ConnectClient {
         playing: state?.playing === true,
         positionSeconds: state && typeof state.position_seconds === "number" ? state.position_seconds : 0,
         repeat: state && ["off", "all", "one"].includes(String(state.repeat)) ? state.repeat as RepeatMode : "off",
+        shuffle: state?.shuffle === true,
         helloReceived: true,
       });
       if (this.owner === this.id && state && (state.repeat === "off" || state.repeat === "all" || state.repeat === "one")) {
         usePlayerStore.getState().setRepeat(state.repeat);
       }
+      if (this.owner === this.id && state) usePlayerStore.getState().setShuffle(state.shuffle === true);
       if (this.owner && this.owner !== this.id) getPlaybackController()?.pause();
       this.syncPlayback(true);
       return;
@@ -321,11 +327,13 @@ export class ConnectClient {
         playing: state?.playing === true,
         positionSeconds: state && typeof state.position_seconds === "number" ? state.position_seconds : 0,
         repeat: state && ["off", "all", "one"].includes(String(state.repeat)) ? state.repeat as RepeatMode : "off",
+        shuffle: state?.shuffle === true,
         ...(confirmedSelfOwnership ? { claimStatus: "accepted" as const, lastError: null } : {}),
       });
       if (this.owner === this.id && state && (state.repeat === "off" || state.repeat === "all" || state.repeat === "one")) {
         usePlayerStore.getState().setRepeat(state.repeat);
       }
+      if (this.owner === this.id && state) usePlayerStore.getState().setShuffle(state.shuffle === true);
       if (this.owner !== this.id) getPlaybackController()?.pause();
       else if (previousOwner !== this.id && state && typeof state.track_id === "string") {
         getPlaybackController()?.applyRemotePlayback(state.track_id, Number(state.position_seconds) || 0, state.playing === true);
@@ -342,6 +350,7 @@ export class ConnectClient {
         playing: state.playing === true,
         positionSeconds: typeof state.position_seconds === "number" ? state.position_seconds : this.state.positionSeconds,
         repeat: ["off", "all", "one"].includes(String(state.repeat)) ? state.repeat as RepeatMode : this.state.repeat,
+        shuffle: state.shuffle === true,
       });
       return;
     }
@@ -349,6 +358,11 @@ export class ConnectClient {
   }
 
   private applyCommand(value: Record<string, unknown>): void {
+    if (value.action === "shuffle" && typeof value.shuffle === "boolean") {
+      usePlayerStore.getState().setShuffle(value.shuffle);
+      getPlaybackController()?.clearShuffleHistory();
+      return;
+    }
     if (value.action === "repeat") {
       if (value.repeat === "off" || value.repeat === "all" || value.repeat === "one") {
         usePlayerStore.getState().setRepeat(value.repeat);
@@ -358,11 +372,20 @@ export class ConnectClient {
     const controller = getPlaybackController();
     if (!controller) return;
     switch (value.action) {
-      case "play": controller.togglePlayback(controller.currentTrackId()); break;
-      case "pause": controller.pause(); break;
+      case "play":
+        if (!controller.isPlaying()) controller.togglePlayback(controller.currentTrackId());
+        else this.syncPlayback(true);
+        break;
+      case "pause":
+        controller.pause();
+        this.syncPlayback(true);
+        break;
       case "next": controller.playNext(false); break;
       case "previous": controller.playPrevious(); break;
-      case "seek": controller.seekTo(Number(value.position_seconds)); break;
+      case "seek":
+        controller.seekTo(Number(value.position_seconds));
+        this.syncPlayback(true);
+        break;
     }
   }
 
@@ -381,6 +404,7 @@ export class ConnectClient {
         playing: state?.playing === true,
         positionSeconds: state && typeof state.position_seconds === "number" ? state.position_seconds : 0,
         repeat: state && ["off", "all", "one"].includes(String(state.repeat)) ? state.repeat as RepeatMode : "off",
+        shuffle: state?.shuffle === true,
       });
       if (this.owner && this.owner !== this.id) getPlaybackController()?.pause();
     } catch (error) {
@@ -404,14 +428,15 @@ export class ConnectClient {
     const playing = controller.isPlaying();
     const position = controller.currentPositionSeconds();
     const repeat = usePlayerStore.getState().repeat;
-    const key = `${trackId}:${playing}:${repeat}:${Math.floor(position / 4)}`;
+    const shuffle = usePlayerStore.getState().shuffle;
+    const key = `${trackId}:${playing}:${repeat}:${shuffle}:${Math.floor(position / 4)}`;
     if (!force && key === this.lastSnapshotKey && Date.now() - this.lastSyncAt < 4000) return;
     if (!playing && this.owner !== this.id) return;
     const revision = this.revision + 1;
     if (playing && (this.owner !== this.id || this.state.trackId !== trackId)) {
       this.claimPending = this.send({
         type: "claim", request_id: crypto.randomUUID(), revision, track_id: trackId,
-        position_seconds: position, playing, repeat,
+        position_seconds: position, playing, repeat, shuffle,
       });
       if (this.claimPending) {
         this.publish({ claimStatus: "pending" });
@@ -422,7 +447,7 @@ export class ConnectClient {
       }
       return;
     }
-    const sent = this.send({ type: "state", track_id: trackId, position_seconds: position, playing, revision, repeat });
+    const sent = this.send({ type: "state", track_id: trackId, position_seconds: position, playing, revision, repeat, shuffle });
     if (sent) {
       this.lastSnapshotKey = key;
       this.lastSyncAt = Date.now();
@@ -430,7 +455,7 @@ export class ConnectClient {
     }
   }
 
-  sendCommand(action: "play" | "pause" | "next" | "previous" | "seek" | "repeat", target: string, positionSeconds?: number, repeat?: RepeatMode): void {
+  sendCommand(action: "play" | "pause" | "next" | "previous" | "seek" | "repeat" | "shuffle", target: string, positionSeconds?: number, repeat?: RepeatMode, shuffle?: boolean): void {
     if (!this.owner || !this.state.enabled) return;
     const command: Record<string, unknown> = {
       action,
@@ -440,6 +465,7 @@ export class ConnectClient {
     };
     if (action === "seek") command.position_seconds = positionSeconds ?? 0;
     if (action === "repeat") command.repeat = repeat ?? "off";
+    if (action === "shuffle") command.shuffle = shuffle ?? false;
     this.send({ type: "command", command });
   }
 

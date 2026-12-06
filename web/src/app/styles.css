@@ -1316,15 +1316,16 @@ span.artist-photo{
   margin-left:2px;
 }
 .now-fav:hover{ background:var(--surface-control); color:var(--text); }
-.now-fav.on{ color:var(--text-mid); }
+.now-fav.on{ color:var(--accent); }
+.now-fav.on svg path{ fill:currentColor; }
 .now-fav svg{ width:15px; height:15px; }
 
 .transport{ flex:1 1 0; min-width:0; display:flex; flex-direction:column; align-items:center; gap:8px; max-width:680px; margin:0 auto; }
 .transport-btns{ display:flex; align-items:center; gap:4px; }
-.transport-btns.remote-controls{ display:grid; grid-template-columns:repeat(5,34px); align-items:center; justify-content:center; gap:4px; }
-.transport-btns.remote-controls::before{ content:""; width:34px; height:34px; }
-.transport-btns.remote-controls .tbtn{ justify-self:center; }
+.transport-btns.remote-controls{ display:grid; width:min(100%,186px); grid-template-columns:repeat(5,minmax(0,1fr)); align-items:center; justify-content:center; gap:4px; }
+.transport-btns.remote-controls .tbtn{ justify-self:center; width:100%; max-width:34px; }
 .transport-btns.remote-controls .tbtn-play{ grid-column:3; grid-row:1; }
+.transport-btns.remote-controls .tbtn-play{ width:40px; max-width:none; }
 .tbtn{
   width:34px; height:34px; border-radius:50%;
   display:flex; align-items:center; justify-content:center; color:var(--text);
@@ -1357,10 +1358,10 @@ span.artist-photo{
   .nowbar[data-playback-status="buffering"] .tbtn-play::after,
   .mobile-player[data-playback-status="buffering"] .mobile-play::after{ animation-duration:1.6s; }
 }
-.seek-row{ display:flex; align-items:center; gap:10px; width:100%; }
+.seek-row{ display:flex; align-items:center; gap:10px; width:100%; min-width:0; }
 .time{ font-family:var(--font-mono); font-size:11px; color:var(--text-dim); width:38px; flex:0 0 auto; }
 .time.right{ text-align:right; }
-.seek{ flex:1; position:relative; height:16px; display:flex; align-items:center; cursor:pointer; touch-action:none; }
+.seek{ flex:1; min-width:0; position:relative; height:16px; display:flex; align-items:center; cursor:pointer; touch-action:none; }
 .seek-track{ position:relative; width:100%; height:5px; border-radius:99px; background:rgba(var(--light-rgb),0.1); overflow:hidden; }
 .seek-fill{ position:absolute; left:0; top:0; bottom:0; background:linear-gradient(90deg, var(--accent), var(--accent)); border-radius:99px; transition:width 250ms linear; }
 .seek-thumb{
@@ -1376,6 +1377,12 @@ span.artist-photo{
 }
 
 .now-extra{ width:300px; display:flex; align-items:center; justify-content:flex-end; gap:4px; }
+.nowbar.remote-playing .now-extra .player-control-cover-info,
+.nowbar.remote-playing .now-extra .player-control-visualizer,
+.nowbar.remote-playing .now-extra .player-control-sleep-timer,
+.nowbar.remote-playing .now-extra .player-control-offline,
+.nowbar.remote-playing .now-extra .player-control-mute,
+.nowbar.remote-playing .now-extra .vol-wrap{ display:none; }
 .now-extra .icon-btn{
   color:var(--text);
   background:rgba(var(--bg-rgb),.34);
@@ -1937,7 +1944,8 @@ span.artist-photo{
   .mobile-player-title-row p .artist-link{ display:inline; color:inherit; }
   .mobile-player-title-row p .artist-link:hover{ color:var(--accent); }
   .mobile-player-fav{ width:34px; height:34px; flex:0 0 auto; color:var(--text-mid); }
-  .mobile-player-fav.on{ color:var(--text-mid); }
+  .mobile-player-fav.on{ color:var(--accent); }
+  .mobile-player-fav.on svg path{ fill:currentColor; }
   .mobile-player-fav svg{ width:22px; height:22px; }
   .mobile-player-fav{ display:flex; align-items:center; justify-content:center; border-radius:50%; }
   .mobile-seek-row{ margin-top:18px; }
@@ -2146,8 +2154,8 @@ span.artist-photo{
   .now-fav svg{ width:14px; height:14px; }
   .transport{ min-width:0; flex:1 1 0; gap:2px; }
   .transport-btns{ gap:0; }
-  .transport-btns.remote-controls{ grid-template-columns:repeat(5,30px); gap:0; }
-  .transport-btns.remote-controls::before{ width:30px; height:30px; }
+  .transport-btns.remote-controls{ width:min(100%,150px); grid-template-columns:repeat(5,minmax(0,1fr)); gap:0; }
+  .transport-btns.remote-controls .tbtn-play{ max-width:100%; }
   .transport-btns .tbtn:first-child, .transport-btns .tbtn:last-child{ display:none; }
   .tbtn{ width:30px; height:30px; }
   .tbtn-play{ width:36px; height:36px; }
@@ -2527,7 +2535,7 @@ button:focus-visible{
 @media (min-width:641px){
   .nowbar{
     display:grid;
-    grid-template-columns:minmax(0,1fr) minmax(0,2fr) minmax(0,1fr);
+    grid-template-columns:minmax(0,1fr) minmax(190px,1.6fr) minmax(0,1fr);
     gap:clamp(8px,1.25vw,20px);
     padding-inline:clamp(10px,1.5vw,22px);
   }
@@ -2539,6 +2547,7 @@ button:focus-visible{
   .now-extra{ width:auto; flex:0 1 auto; justify-content:flex-end; gap:clamp(1px,.25vw,4px); }
   .transport{ width:100%; max-width:680px; }
   .transport-btns{ min-width:0; flex-wrap:nowrap; }
+  .transport-btns.remote-controls{ flex:0 1 186px; }
   .now-extra .icon-btn{ flex:0 0 auto; }
   .vol-wrap{ width:110px; min-width:52px; flex:0 1 110px; }
 }
