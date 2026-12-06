@@ -14,7 +14,7 @@ test("Connect stays hidden when disabled", async ({ page }) => {
   await expect(page.locator(".connect-device-trigger")).toHaveCount(0);
 });
 
-test("localized selector discovers devices and transfers playback over its socket", async ({ page }) => {
+test("remote playback appears automatically without a device icon", async ({ page }) => {
   test.skip(externalApp || externalBackend, "Connect UI tests use the local mock services.");
   let localDeviceId = "";
   const messages: Record<string, unknown>[] = [];
@@ -77,21 +77,5 @@ test("localized selector discovers devices and transfers playback over its socke
     return command.action === "repeat" && command.repeat === "one";
   })).toBe(true);
 
-  const selector = nowbar.getByRole("button", { name: "Conectar dispositivos" });
-  await selector.click();
-  const dialog = page.getByRole("dialog", { name: "Conectar dispositivos" });
-  await expect(dialog.getByText("Celular", { exact: true })).toBeVisible();
-  await expect(dialog.getByText("Este dispositivo", { exact: true })).toBeVisible();
-  await expect(dialog.getByText("Connect test track")).toBeVisible();
-  await expect(dialog.getByText("Reproduzindo no seu celular")).toBeVisible();
-  await expect(dialog.getByRole("button", { name: "Pausar" })).toBeVisible();
-  await expect(dialog.getByRole("button", { name: "Repetir: tudo" })).toHaveAttribute("aria-pressed", "true");
-  const transfer = dialog.locator(".connect-transfer");
-  await expect(transfer).toHaveCount(1);
-  await transfer.evaluate((button) => (button as HTMLButtonElement).click());
-  await expect.poll(() => messages.some((message) => {
-    if (message.type !== "command" || typeof message.command !== "object" || !message.command) return false;
-    const command = message.command as Record<string, unknown>;
-    return command.action === "transfer" && command.new_device_id === localDeviceId;
-  })).toBe(true);
+  await expect(page.locator(".connect-device-trigger")).toHaveCount(0);
 });
