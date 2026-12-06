@@ -155,7 +155,8 @@ def test_command_replay_and_transfer(redis_client):
     assert not admit(redis_client, sender, "laptop", transfer, channel=channel, connection_id="socket-l")
 
 
-def test_authenticated_gateway_ticket_and_live_socket(redis_client):
+@pytest.mark.parametrize(("repeat", "expected_repeat"), [(None, "off"), ("all", "all")])
+def test_authenticated_gateway_ticket_and_live_socket(redis_client, repeat, expected_repeat):
     redis_client.flushdb()
 
     class Users:
@@ -199,13 +200,31 @@ def test_authenticated_gateway_ticket_and_live_socket(redis_client):
     ) as websocket:
         hello = websocket.receive_json()
         assert hello["type"] == "hello" and hello["device_id"] == "laptop"
-        websocket.send_json({
+        claim = {
             "type": "claim", "request_id": "claim-once", "revision": 1,
             "track_id": "track-1", "position_seconds": 5, "playing": True,
-        })
+        }
+        if repeat is not None:
+            claim["repeat"] = repeat
+        websocket.send_json(claim)
         replies = [websocket.receive_json() for _ in range(3)]
         assert any(reply.get("type") == "claim_ack" and reply.get("revision") == 1 for reply in replies)
     assert ConnectState(redis_client).owner("acct") == "laptop"
+    assert ConnectState(redis_client).read("acct").repeat == expected_repeat
+    tablet = client.post(
+        "/api/connect/ticket",
+        json={"device_id": "tablet", "device_type": "computer"},
+        headers={"Origin": "https://app.example"},
+    ).json()["ticket"]
+    with client.websocket_connect(
+        "/api/connect/ws", subprotocols=[SUBPROTOCOL, tablet], headers={"origin": "https://app.example"}
+    ) as websocket:
+        tablet_hello = websocket.receive_json()
+        assert tablet_hello["owner_device_id"] == "laptop"
+        assert tablet_hello["state"]["track_id"] == "track-1"
+        assert tablet_hello["state"]["position_seconds"] == 5
+        assert tablet_hello["state"]["playing"] is True
+        assert tablet_hello["state"]["repeat"] == expected_repeat
     with pytest.raises(WebSocketDisconnect):
         with client.websocket_connect(
             "/api/connect/ws", subprotocols=[SUBPROTOCOL, ticket], headers={"origin": "https://app.example"}

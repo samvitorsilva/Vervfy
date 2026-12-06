@@ -213,12 +213,13 @@ def build_router(*, enabled, allowed_origins, websocket_url, user_store, session
                         kind = data.get("type") if isinstance(data, dict) else None
                         if kind == "pong" and set(data) == {"type"}: continue
                         if kind == "claim":
-                            if set(data) != {"type", "request_id", "revision", "track_id", "position_seconds", "playing"}:
+                            claim_fields = {"type", "request_id", "revision", "track_id", "position_seconds", "playing"}
+                            if set(data) not in (claim_fields, claim_fields | {"repeat"}):
                                 raise ValueError
                             state_data = decode_state(json.dumps({
                                 "type": "state", "track_id": data["track_id"],
                                 "position_seconds": data["position_seconds"], "playing": data["playing"],
-                                "revision": data["revision"],
+                                "revision": data["revision"], "repeat": data.get("repeat", "off"),
                             }, separators=(",", ":")))
                             if state_data["revision"] < 1 or not isinstance(data["request_id"], str): raise ValueError
                             if not await run_in_threadpool(track_exists, identity.account_id, state_data["track_id"]):
