@@ -2927,3 +2927,49 @@ dialog.mobile-player::backdrop, dialog.lyrics-overlay::backdrop{ background:tran
 @media (max-width:640px){
   .app-skeleton-setting-control{ width:80px; }
 }
+
+
+/* Mobile player: separate metadata and transport instead of compressing five
+   remote controls into the desktop-style middle column. */
+@media (max-width:640px){
+  :root{ --nowbar-h:124px; --player-height:var(--nowbar-h); }
+  .rail.glass, .nowbar.glass{
+    background:var(--bg-2);
+    backdrop-filter:none;
+    -webkit-backdrop-filter:none;
+    border:1px solid rgba(var(--light-rgb),.14);
+    box-shadow:0 8px 24px rgba(0,0,0,.24);
+    text-shadow:none;
+  }
+  .rail.glass::before, .nowbar.glass::before{ display:none; }
+  .rail.glass .rail-btn{ text-shadow:none; }
+  .rail.glass .rail-btn.active{ color:var(--accent); }
+  .nowbar{
+    display:grid;
+    grid-template-columns:minmax(0,1fr) auto;
+    grid-template-rows:44px minmax(0,1fr);
+    gap:4px 8px;
+    padding:8px 12px;
+  }
+  .now-track{ grid-area:1 / 1; width:100%; gap:8px; }
+  .now-art-wrap, .now-art{ width:40px; height:40px; }
+  .now-fav{ width:36px; height:36px; }
+  .now-extra{ grid-area:1 / 2; gap:4px; }
+  .nowbar .now-extra .icon-btn{ width:32px; height:36px; flex:0 0 auto; }
+  .nowbar .now-extra .sleep-timer-control{ display:none; }
+  .transport{ grid-area:2 / 1 / 3 / 3; width:100%; gap:2px; }
+  .transport-btns, .transport-btns.remote-controls{
+    display:flex; width:auto; max-width:100%; gap:8px;
+  }
+  .transport-btns .tbtn,
+  .transport-btns.remote-controls .tbtn{
+    flex:0 0 36px; width:36px; height:36px; max-width:none;
+  }
+  .transport-btns .tbtn-play,
+  .transport-btns.remote-controls .tbtn-play{
+    flex:0 0 40px; width:40px; height:40px; max-width:none;
+  }
+  .nowbar.remote-playing .now-remote-status{ font-size:11px; line-height:1.25; }
+  .seek-row{ gap:8px; }
+  .time{ width:34px; font-size:10px; }
+}
