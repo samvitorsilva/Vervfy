@@ -50,6 +50,8 @@ class FakeLibrary:
 
 class TrackAudioRedirectTests(unittest.TestCase):
     def setUp(self) -> None:
+        self.b2_environment = patch.dict(os.environ, {"VERVFY_B2_ENABLED": "0"})
+        self.b2_environment.start()
         self.client = TestClient(server.app)
         self.library = FakeLibrary("user-a/track-id.mp3")
         self.library_patch = patch.object(
@@ -66,6 +68,7 @@ class TrackAudioRedirectTests(unittest.TestCase):
         self.user_override.stop()
         self.library_patch.stop()
         server.app.dependency_overrides.clear()
+        self.b2_environment.stop()
 
     def test_storage_track_redirects_without_proxying_range_bytes(self) -> None:
         with patch.object(

@@ -83,6 +83,8 @@ ALLOWED_EXTERNAL_HOSTS = {
     "vervfy.invalid",
     "127.0.0.1",
     "api.mailjet.com",
+    # Explicit Render API calls in the guarded B2 migration launcher.
+    "api.render.com",
     # Reviewed application origin and configured transactional email provider.
     "vervfy.com",
     "api.resend.com",

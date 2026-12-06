@@ -22,7 +22,7 @@ def test_rollout_recovers_and_preserves_allowlist(monkeypatch, tmp_path, capsys,
     monkeypatch.setattr(launcher.sys.stdin, "isatty", lambda: True)
     monkeypatch.setattr(launcher.getpass, "getpass", lambda prompt: secret)
     monkeypatch.setattr(launcher, "_environment", lambda: {})
-    monkeypatch.setattr(launcher, "_ask", lambda prompt: "APPLY-0039")
+    monkeypatch.setattr(launcher, "_ask", lambda prompt: "APPLY-0040")
     monkeypatch.setattr(launcher, "_verify_service_health_and_writer_pause", lambda: None)
     monkeypatch.setattr(launcher, "_run_read_only_preflight", lambda env: 0)
     for owner, name in [(launcher.runner, "validate_b2_migration_chain"),
@@ -88,7 +88,7 @@ def test_rollout_recovers_and_preserves_allowlist(monkeypatch, tmp_path, capsys,
 
     result = launcher.main(["--rollout"])
     assert result == int(bool(failure))
-    state = tmp_path / ".vervfy-0039-recovery.json"
+    state = tmp_path / ".vervfy-0040-recovery.json"
 
     if failure:
         saved = state.read_bytes()
