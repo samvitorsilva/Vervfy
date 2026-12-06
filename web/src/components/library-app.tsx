@@ -3385,6 +3385,7 @@ export default function LibraryApp() {
               <span className="view-title">{title}</span>
               <span className="view-count">{view !== "recap" && (tracks.length || view === "playlists" || view === "offline" || playlistForView) ? `· ${count}` : ""}</span>
             </div>
+            <ConnectDeviceSelector />
             {view !== "account" && view !== "recap" ? (
               <div className="view-toggle" role="group" aria-label={t("View mode")}>
                 <button type="button" className={listMode === "grid" ? "active" : ""} aria-pressed={listMode === "grid"} title={t("Grid view")} aria-label={t("Grid view")} onClick={() => setListMode("grid")}><Icon name="grid" /></button>
@@ -3869,7 +3870,6 @@ export default function LibraryApp() {
           )}
         </div>
         <div className="now-extra">
-          <ConnectDeviceSelector />
           {currentTrack?.coverSource === "musicbrainz" ? (
             <button
               ref={coverInfoButtonRef}

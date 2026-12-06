@@ -149,6 +149,36 @@ input::placeholder,textarea::placeholder{ color:var(--text-dim); opacity:1; }
   border-bottom:1px solid transparent;
 }
 .topbar-id{ display:flex; align-items:baseline; gap:8px; min-width:0; }
+.connect-status-control{ position:relative; flex:0 0 auto; }
+.connect-status-trigger{
+  display:inline-flex; align-items:center; gap:7px; min-height:34px; padding:6px 10px;
+  border:1px solid var(--border); border-radius:999px; background:var(--surface-control);
+  color:var(--text-mid); font-size:12px; font-weight:600; cursor:pointer; list-style:none;
+}
+.connect-status-trigger::-webkit-details-marker{ display:none; }
+.connect-status-trigger::marker{ content:""; }
+.connect-status-trigger:hover{ color:var(--text); border-color:var(--border-hi); }
+.connect-status-trigger:focus-visible{ outline:2px solid var(--accent); outline-offset:2px; }
+.connect-status-dot{ width:8px; height:8px; flex:0 0 auto; border-radius:50%; background:var(--text-dim); }
+.connect-status-control[data-enabled="true"][data-status="connected"] .connect-status-dot{ background:var(--accent); }
+.connect-status-control[data-status="connecting"] .connect-status-dot,
+.connect-status-control[data-status="reconnecting"] .connect-status-dot{ background:var(--text-mid); }
+.connect-status-control[data-error="true"] .connect-status-dot{ background:var(--danger); }
+.connect-status-panel{
+  position:fixed; z-index:260; inset-block-start:calc(env(safe-area-inset-top, 0px) + 72px); inset-inline-end:12px;
+  width:min(340px, calc(100vw - 24px)); max-height:calc(100dvh - env(safe-area-inset-top, 0px) - 88px);
+  overflow:auto; padding:14px; border:1px solid var(--border-hi); border-radius:14px;
+  color:var(--text); background:rgba(var(--surface-rgb),.98);
+  box-shadow:0 16px 40px rgba(0,0,0,.4);
+}
+.connect-status-panel>strong{ display:block; font-size:13px; }
+.connect-status-panel dl{ display:flex; flex-direction:column; gap:9px; margin:12px 0 0; font-size:12px; }
+.connect-status-panel dl>div{ display:flex; align-items:flex-start; justify-content:space-between; gap:14px; }
+.connect-status-panel dt{ color:var(--text-dim); }
+.connect-status-panel dd{ max-width:60%; margin:0; color:var(--text); font-weight:600; text-align:end; overflow-wrap:anywhere; }
+.connect-status-error{ display:flex; flex-direction:column; gap:4px; margin:12px 0 0; padding-top:10px; border-top:1px solid var(--border); }
+.connect-status-error span{ color:var(--text-dim); font-size:11px; }
+.connect-status-error code{ color:var(--danger); font-family:var(--font-mono); font-size:11px; overflow-wrap:anywhere; }
 .home-profile-avatar{
   width:40px; height:40px; flex:0 0 auto; border-radius:50%; overflow:hidden;
   display:flex; align-items:center; justify-content:center;

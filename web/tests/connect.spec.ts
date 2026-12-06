@@ -3,7 +3,7 @@ import { expect, test } from "@playwright/test";
 const externalBackend = Boolean(process.env.PLAYWRIGHT_BACKEND_URL);
 const externalApp = Boolean(process.env.PLAYWRIGHT_BASE_URL);
 
-test("Connect stays hidden when disabled", async ({ page }) => {
+test("Connect status explains when disabled", async ({ page }) => {
   test.skip(externalApp || externalBackend, "Connect UI tests use the local mock services.");
   await page.route("**/api/connect/config", (route) => route.fulfill({ json: { enabled: false, websocket_url: null } }));
   await page.goto("/login");
@@ -12,12 +12,43 @@ test("Connect stays hidden when disabled", async ({ page }) => {
   await page.getByRole("button", { name: "Log in" }).click();
   await expect(page).toHaveURL(/\/$/);
   await expect(page.locator(".connect-device-trigger")).toHaveCount(0);
+  const connectStatus = page.locator(".connect-status-control");
+  await expect(connectStatus.locator("summary")).toContainText(/Disabled|Desativado/);
+  await connectStatus.locator("summary").click();
+  await expect(connectStatus.locator(".connect-status-panel")).toContainText(/Not requested|Não solicitado/);
+});
+
+test("Connect status exposes ticket failures", async ({ page }) => {
+  test.skip(externalApp || externalBackend, "Connect UI tests use the local mock services.");
+  await page.addInitScript(() => localStorage.setItem("vervfy:language", "en"));
+  await page.route("**/api/connect/config", (route) => route.fulfill({
+    json: { enabled: true, websocket_url: "ws://127.0.0.1:8100/api/connect/ws" },
+  }));
+  await page.route("**/api/connect/ticket", (route) => route.fulfill({
+    status: 403,
+    json: { detail: "Connect is unavailable from this origin" },
+  }));
+
+  await page.goto("/login");
+  await page.getByLabel("Username").fill("playwright");
+  await page.getByLabel("Password", { exact: true }).fill("playwright-test-password");
+  await page.getByRole("button", { name: "Log in" }).click();
+  await expect(page).toHaveURL(/\/$/);
+
+  const connectStatus = page.locator(".connect-status-control");
+  await expect(connectStatus.locator("summary")).toContainText("Reconnecting");
+  await connectStatus.locator("summary").click();
+  const panel = connectStatus.locator(".connect-status-panel");
+  await expect(panel).toContainText("HTTP 403");
+  await expect(panel).toContainText("ticket_http_403");
+  await expect(panel).toContainText("Not received");
 });
 
 test("remote playback appears automatically without a device icon", async ({ page }) => {
   test.skip(externalApp || externalBackend, "Connect UI tests use the local mock services.");
   let localDeviceId = "";
   const messages: Record<string, unknown>[] = [];
+  await page.setViewportSize({ width: 390, height: 844 });
   await page.addInitScript(() => localStorage.setItem("vervfy:language", "pt-BR"));
   await page.route("**/api/connect/config", (route) => route.fulfill({
     json: { enabled: true, websocket_url: "ws://127.0.0.1:8100/api/connect/ws" },
@@ -68,6 +99,13 @@ test("remote playback appears automatically without a device icon", async ({ pag
   await expect(nowbar.getByText("Connect test track")).toBeVisible();
   await expect(nowbar.getByText("Reproduzindo no seu celular")).toBeVisible();
   await expect(nowbar.getByRole("button", { name: "Pausar" })).toBeVisible();
+  const connectStatus = page.locator(".connect-status-control");
+  await expect(connectStatus.locator("summary")).toContainText("Player remoto pronto");
+  await connectStatus.locator("summary").click();
+  const connectStatusPanel = connectStatus.locator(".connect-status-panel");
+  await expect(connectStatusPanel).toContainText("HTTP 200");
+  await expect(connectStatusPanel).toContainText("Resposta inicial do servidor");
+  await expect(connectStatusPanel).toContainText("Faixa recebida");
   const nowbarRepeat = nowbar.getByRole("button", { name: "Repetir: tudo" });
   await expect(nowbarRepeat).toHaveAttribute("aria-pressed", "true");
   await nowbarRepeat.evaluate((button) => (button as HTMLButtonElement).click());
