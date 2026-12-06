@@ -2930,7 +2930,6 @@ dialog.mobile-player::backdrop, dialog.lyrics-overlay::backdrop{ background:tran
 
 /* Compact mobile player: preserve original liquid glass and primary controls. */
 @media (max-width:640px){
-  .nowbar .now-fav,
   .nowbar .transport-btns .tbtn:first-child,
   .nowbar .transport-btns .tbtn:last-child,
   .nowbar.remote-playing .transport-btns .tbtn:first-child,
@@ -2962,7 +2961,6 @@ dialog.mobile-player::backdrop, dialog.lyrics-overlay::backdrop{ background:tran
   }
   .nowbar.remote-playing .transport-btns .tbtn:first-child,
   .nowbar.remote-playing .transport-btns .tbtn:last-child,
-  .nowbar.remote-playing .now-fav,
   .nowbar.remote-playing .now-extra .icon-btn:not(.player-control-lyrics):not(.player-control-mute),
   .nowbar.remote-playing .now-extra .sleep-timer-control{ display:none; }
   .nowbar.remote-playing .transport-btns .tbtn{ flex:0 0 34px; width:34px; height:34px; max-width:none; }
