@@ -23,6 +23,11 @@ export type ConnectState = {
   positionSeconds: number;
   trackId: string | null;
   repeat: RepeatMode;
+  ticketStatus: "not_requested" | "requesting" | "issued" | "error";
+  ticketHttpStatus: number | null;
+  helloReceived: boolean;
+  claimStatus: "not_sent" | "pending" | "accepted" | "rejected" | "unconfirmed";
+  lastError: string | null;
 };
 
 const SUBPROTOCOL = "vervfy.connect.v1";
@@ -37,6 +42,11 @@ const EMPTY: ConnectState = {
   positionSeconds: 0,
   trackId: null,
   repeat: "off",
+  ticketStatus: "not_requested",
+  ticketHttpStatus: null,
+  helloReceived: false,
+  claimStatus: "not_sent",
+  lastError: null,
 };
 
 let sharedState: ConnectState = EMPTY;
@@ -127,8 +137,12 @@ export class ConnectClient {
     try {
       const response = await expectOk(await apiFetch("/api/connect/config", { cache: "no-store" }));
       const config: unknown = await response.json();
-      if (!isRecord(config) || config.enabled !== true || typeof config.websocket_url !== "string") {
-        this.publish({ ...EMPTY });
+      if (!isRecord(config)) {
+        this.publish({ ...EMPTY, lastError: "config_invalid" });
+        return;
+      }
+      if (config.enabled !== true || typeof config.websocket_url !== "string") {
+        this.publish({ ...EMPTY, lastError: config.enabled === false ? "connect_disabled" : "config_invalid" });
         return;
       }
       const url = new URL(config.websocket_url);
@@ -136,24 +150,33 @@ export class ConnectClient {
         throw new Error("Invalid Connect socket URL");
       }
       this.id = deviceId();
-      this.publish({ enabled: true, status: "connecting", deviceId: this.id });
+      this.publish({ ...EMPTY, enabled: true, status: "connecting", deviceId: this.id });
       this.cleanupSession = listenForSessionEnd(() => this.stop());
       this.syncTimer = setInterval(() => this.syncPlayback(), 4000);
       this.connect(url.href);
-    } catch {
-      this.publish({ enabled: false, status: "disabled" });
+    } catch (error) {
+      this.publish({
+        ...EMPTY,
+        lastError: error instanceof ApiError ? `config_http_${error.status}` : "config_network_error",
+      });
     }
   }
 
   private async connect(url: string): Promise<void> {
     if (this.stopped || !this.id) return;
-    this.publish({ status: this.retryCount ? "reconnecting" : "connecting" });
+    this.publish({
+      status: this.retryCount ? "reconnecting" : "connecting",
+      ticketStatus: "requesting",
+      ticketHttpStatus: null,
+      helloReceived: false,
+    });
     try {
       const response = await expectOk(await apiFetch("/api/connect/ticket", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ device_id: this.id, device_type: deviceType() }),
       }, { csrf: true, retryCsrfOnForbidden: true }));
+      this.publish({ ticketStatus: "issued", ticketHttpStatus: response.status, lastError: null });
       const data: unknown = await response.json();
       if (!isRecord(data) || typeof data.ticket !== "string" || data.ticket.length > 128) throw new Error("Invalid Connect ticket");
       if (this.stopped) return;
@@ -164,12 +187,26 @@ export class ConnectClient {
         this.publish({ status: "connected" });
       };
       socket.onmessage = (event) => this.onMessage(event.data);
-      socket.onerror = () => socket.close();
-      socket.onclose = () => {
+      socket.onerror = () => {
+        this.publish({ lastError: "websocket_error" });
+        socket.close();
+      };
+      socket.onclose = (event) => {
         if (this.socket === socket) this.socket = null;
-        if (!this.stopped) this.scheduleReconnect(url);
+        if (!this.stopped) {
+          this.publish({
+            claimStatus: this.state.claimStatus === "pending" ? "unconfirmed" : this.state.claimStatus,
+            lastError: `websocket_close_${event.code}`,
+          });
+          this.scheduleReconnect(url);
+        }
       };
     } catch (error) {
+      this.publish({
+        ticketStatus: "error",
+        ticketHttpStatus: error instanceof ApiError ? error.status : null,
+        lastError: error instanceof ApiError ? `ticket_http_${error.status}` : "ticket_network_error",
+      });
       if (error instanceof ApiError && error.status === 401) {
         this.stop();
         return;
@@ -218,6 +255,8 @@ export class ConnectClient {
         playing: state?.playing === true,
         positionSeconds: state && typeof state.position_seconds === "number" ? state.position_seconds : 0,
         repeat: state && ["off", "all", "one"].includes(String(state.repeat)) ? state.repeat as RepeatMode : "off",
+        helloReceived: true,
+        lastError: null,
       });
       if (this.owner === this.id && state && (state.repeat === "off" || state.repeat === "all" || state.repeat === "one")) {
         usePlayerStore.getState().setRepeat(state.repeat);
@@ -240,10 +279,15 @@ export class ConnectClient {
         this.publish({ revision: this.revision });
       }
       this.claimPending = false;
+      if (value.type === "claim_ack") this.publish({ claimStatus: "accepted", lastError: null });
       return;
     }
     if (value.type === "error") {
       this.claimPending = false;
+      this.publish({
+        claimStatus: this.state.claimStatus === "pending" ? "rejected" : this.state.claimStatus,
+        lastError: typeof value.code === "string" ? value.code : "server_error",
+      });
       if (value.code === "stale_state") void this.refreshState();
       return;
     }
@@ -349,7 +393,12 @@ export class ConnectClient {
         type: "claim", request_id: crypto.randomUUID(), revision, track_id: trackId,
         position_seconds: position, playing, repeat,
       });
-      if (this.claimPending) this.lastSyncAt = Date.now();
+      if (this.claimPending) {
+        this.publish({ claimStatus: "pending", lastError: null });
+        this.lastSyncAt = Date.now();
+      } else {
+        this.publish({ claimStatus: "unconfirmed", lastError: "claim_not_sent" });
+      }
       return;
     }
     const sent = this.send({ type: "state", track_id: trackId, position_seconds: position, playing, revision, repeat });
