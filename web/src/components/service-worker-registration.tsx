@@ -27,6 +27,7 @@ export default function ServiceWorkerRegistration() {
 
     navigator.serviceWorker
       .register("/sw.js", { scope: "/", updateViaCache: "none" })
+      .then((registration) => registration.update())
       .catch((error: unknown) => {
         console.error("Could not register the Vervfy offline shell.", error);
       });

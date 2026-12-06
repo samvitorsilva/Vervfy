@@ -1,13 +1,17 @@
-const CACHE_NAME = "vervfy-next-shell-v6";
+const CACHE_NAME = "vervfy-next-shell-v7";
 const SHELL_ASSETS = [
   "/offline.html",
   "/design-tokens.css",
   "/manifest.webmanifest",
-  "/gemini-svg.svg",
-  "/brand-icon-192.png",
-  "/brand-icon-512.png",
+  "/gemini-svg.svg?v=20261206",
+  "/icon-192.png?v=20261206",
+  "/icon-512.png?v=20261206",
+  "/apple-icon.png?v=20261206",
 ];
 const STATIC_CACHE_PREFIX = "vervfy-next-shell-";
+const SHELL_ASSET_PATHS = new Set(
+  SHELL_ASSETS.map((asset) => new URL(asset, self.location.origin).pathname),
+);
 
 function isExcludedRequest(request, url) {
   return (
@@ -66,7 +70,7 @@ self.addEventListener("fetch", (event) => {
 
   const isStaticAsset =
     url.pathname.startsWith("/_next/static/") ||
-    SHELL_ASSETS.includes(url.pathname);
+    SHELL_ASSET_PATHS.has(url.pathname);
   if (!isStaticAsset) return;
 
   event.respondWith(
