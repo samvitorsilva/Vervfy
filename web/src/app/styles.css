@@ -2928,16 +2928,8 @@ dialog.mobile-player::backdrop, dialog.lyrics-overlay::backdrop{ background:tran
   .app-skeleton-setting-control{ width:80px; }
 }
 
-/* Compact single-row mobile player: keep primary controls only. */
+/* Compact mobile player: preserve original liquid glass and primary controls. */
 @media (max-width:640px){
-  .nowbar.glass{
-    background:rgba(var(--bg-rgb),.92);
-    backdrop-filter:blur(8px);
-    -webkit-backdrop-filter:blur(8px);
-    box-shadow:0 8px 24px rgba(0,0,0,.24);
-    text-shadow:none;
-  }
-  .nowbar.glass::before{ display:none; }
   .nowbar .now-fav,
   .nowbar .transport-btns .tbtn:first-child,
   .nowbar .transport-btns .tbtn:last-child,
