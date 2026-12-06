@@ -629,6 +629,7 @@ export default function LyricsOverlay({
   const [syncLines, setSyncLines] = useState<TimedLine[] | null>(null);
   const [syncText, setSyncText] = useState<string[]>([]);
   const [remoteElapsed, setRemoteElapsed] = useState(0);
+  const remoteClockRef = useRef({ trackId: track.id, position: currentTime, updatedAt: 0 });
   const lyricsViewportRef = useRef<HTMLDivElement>(null);
   const lyricsTrackRef = useRef<HTMLDivElement>(null);
   const seekingPointerRef = useRef<{ pointerId: number; wasPlaying: boolean } | null>(null);
@@ -667,16 +668,30 @@ export default function LyricsOverlay({
   }, [audioElement, localIsPlaying, lyrics?.lines, remotePlayback]);
 
   useEffect(() => {
-    if (!remotePlayback || !isPlaying) return;
-    const startedAt = performance.now();
+    if (!remotePlayback) return;
+    const now = performance.now();
+    const previous = remoteClockRef.current;
+    const estimate = previous.trackId === track.id
+      ? previous.position + (isPlaying && previous.updatedAt ? (now - previous.updatedAt) / 1000 : 0)
+      : currentTime;
+    // Connect sends periodic position snapshots. Keep the lyric clock continuous
+    // across those snapshots, while treating larger changes as an intentional seek.
+    const carry = previous.trackId === track.id && Math.abs(currentTime - estimate) < 2.5
+      ? Math.max(0, estimate - currentTime)
+      : 0;
+    remoteClockRef.current = { trackId: track.id, position: currentTime + carry, updatedAt: now };
+    setRemoteElapsed(carry);
+    if (!isPlaying) return;
     const interval = window.setInterval(() => {
-      setRemoteElapsed((performance.now() - startedAt) / 1000);
-    }, 100);
+      const elapsed = carry + (performance.now() - now) / 1000;
+      remoteClockRef.current = { trackId: track.id, position: currentTime + elapsed, updatedAt: performance.now() };
+      setRemoteElapsed(elapsed);
+    }, 50);
     return () => window.clearInterval(interval);
-  }, [currentTime, isPlaying, remotePlayback]);
+  }, [currentTime, isPlaying, remotePlayback, track.id]);
 
   const lyricCurrentTime = scrubbingTime ?? (remotePlayback
-    ? currentTime + (isPlaying ? remoteElapsed : 0)
+    ? currentTime + remoteElapsed
     : audioElement && isPlaying ? smoothCurrentTime : currentTime);
 
   useEffect(() => {
