@@ -124,9 +124,40 @@ test("remote playback appears automatically without a device icon", async ({ pag
   await expect(nowbar.getByText("Connect test track")).toBeVisible();
   await expect(nowbar.getByText("Reproduzindo no seu celular")).toBeVisible();
   await expect(nowbar.getByRole("button", { name: "Pausar" })).toBeVisible();
+  await expect(nowbar.locator('.player-control-mute, .player-control-queue, .player-control-visualizer')).toHaveCount(0);
+  for (const width of [320, 390, 768, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    await expect(nowbar.getByRole('button', { name: 'Pausar', exact: true })).toBeVisible();
+    const fits = await nowbar.evaluate((bar) => {
+      const bounds = bar.getBoundingClientRect();
+      return [...bar.querySelectorAll('button')].filter(button => button.getClientRects().length).every(button => {
+        const rect = button.getBoundingClientRect();
+        return rect.left >= bounds.left && rect.right <= bounds.right && rect.top >= bounds.top && rect.bottom <= bounds.bottom;
+      });
+    });
+    expect(fits).toBe(true);
+    await page.screenshot({ path: `test-results/connect-remote-${width}.png` });
+  }
+  await page.locator('body').click({ position: { x: 600, y: 350 } });
+  await page.keyboard.press('Space');
+  await page.keyboard.press('Shift+ArrowRight');
+  await page.keyboard.press('ArrowLeft');
+  for (const action of ['pause', 'next', 'seek']) {
+    await expect.poll(() => messages.some(message => {
+      const command = message.command as Record<string, unknown> | undefined;
+      return command?.action === action && command.target_device_id === 'remote-phone';
+    })).toBe(true);
+  }
+  await page.setViewportSize({ width: 390, height: 844 });
+  await nowbar.getByRole('button', { name: 'Open player for Connect test track' }).click();
+  await expect(page.locator('.mobile-player')).toBeVisible();
+  await expect(page.locator('.mobile-player')).toHaveAttribute('data-playback-status', 'playing');
+  await expect(page.locator('.mobile-secondary-actions').getByText('Fila', { exact: true })).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await page.setViewportSize({ width: 1440, height: 900 });
   const nowbarRepeat = nowbar.getByRole("button", { name: "Repetir: tudo" });
   await expect(nowbarRepeat).toHaveAttribute("aria-pressed", "true");
-  await nowbarRepeat.evaluate((button) => (button as HTMLButtonElement).click());
+  await nowbarRepeat.click();
   await expect.poll(() => messages.some((message) => {
     if (message.type !== "command" || typeof message.command !== "object" || !message.command) return false;
     const command = message.command as Record<string, unknown>;

@@ -86,17 +86,11 @@ function deviceType(): ConnectDevice["device_type"] {
   return "computer";
 }
 
+// Each tab owns a separate socket lease. Keep the identity across component
+// remounts, but never share it with another tab through localStorage.
+let tabDeviceId: string | null = null;
 function deviceId(): string {
-  const storageKey = "vervfy:connect-device-id";
-  try {
-    const saved = localStorage.getItem(storageKey);
-    if (saved && /^[A-Za-z0-9_-]{1,128}$/.test(saved)) return saved;
-    const value = crypto.randomUUID().replaceAll("-", "");
-    localStorage.setItem(storageKey, value);
-    return value;
-  } catch {
-    return crypto.randomUUID().replaceAll("-", "");
-  }
+  return tabDeviceId ??= crypto.randomUUID().replaceAll("-", "");
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -113,9 +107,11 @@ export class ConnectClient {
   private revision = 0;
   private owner: string | null = null;
   private id: string | null = null;
-  private stopped = false;
+  private stopped = true;
+  private generation = 0;
   private claimPending = false;
   private lastSyncAt = 0;
+  private lastMessageAt = 0;
   private lastSnapshotKey = "";
   private cleanupSession: (() => void) | null = null;
   private unsubscribePlayback: (() => void) | null = null;
@@ -134,10 +130,14 @@ export class ConnectClient {
   }
 
   async start(): Promise<void> {
+    if (!this.stopped) return;
     this.stopped = false;
+    const generation = ++this.generation;
+    this.cleanupSession = listenForSessionEnd(() => this.stop());
     try {
       const response = await expectOk(await apiFetch("/api/connect/config", { cache: "no-store" }));
       const config: unknown = await response.json();
+      if (this.stopped || generation !== this.generation) return;
       if (!isRecord(config)) {
         this.publish({ ...EMPTY, lastError: "config_invalid" });
         return;
@@ -152,7 +152,6 @@ export class ConnectClient {
       }
       this.id = deviceId();
       this.publish({ ...EMPTY, enabled: true, status: "connecting", deviceId: this.id });
-      this.cleanupSession = listenForSessionEnd(() => this.stop());
       this.unsubscribePlayback = usePlayerStore.subscribe((state, previousState) => {
         const trackId = state.queue[state.queueIndex] ?? null;
         const previousTrackId = previousState.queue[previousState.queueIndex] ?? null;
@@ -164,18 +163,41 @@ export class ConnectClient {
           this.syncPlayback(true);
         }
       });
-      this.syncTimer = setInterval(() => this.syncPlayback(), 4000);
+      this.syncTimer = setInterval(() => {
+        // Recover half-open sockets and missing claim/state acknowledgements.
+        // Server heartbeats arrive every 20 seconds.
+        if (this.socket && (Date.now() - this.lastMessageAt > 45_000 ||
+          (this.claimPending && Date.now() - this.lastSyncAt > 15_000))) {
+          this.socket.close(4000, "Connect response timeout");
+          return;
+        }
+        this.syncPlayback();
+      }, 4000);
       this.connect(url.href);
     } catch (error) {
+      if (this.stopped || generation !== this.generation) return;
       this.publish({
         ...EMPTY,
         lastError: error instanceof ApiError ? `config_http_${error.status}` : "config_network_error",
       });
+      if (!(error instanceof ApiError) || error.status === 429 || error.status >= 500) {
+        this.retryCount += 1;
+        this.publish({ status: "reconnecting" });
+        const delay = Math.min(30_000, 1000 * 2 ** Math.min(this.retryCount - 1, 5));
+        this.retryTimer = setTimeout(() => {
+          this.retryTimer = null;
+          this.cleanupSession?.();
+          this.cleanupSession = null;
+          this.stopped = true;
+          void this.start();
+        }, delay);
+      }
     }
   }
 
   private async connect(url: string): Promise<void> {
     if (this.stopped || !this.id) return;
+    const generation = this.generation;
     this.publish({
       status: this.retryCount ? "reconnecting" : "connecting",
       ticketStatus: "requesting",
@@ -188,23 +210,28 @@ export class ConnectClient {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ device_id: this.id, device_type: deviceType() }),
       }, { csrf: true, retryCsrfOnForbidden: true }));
+      if (this.stopped || generation !== this.generation) return;
       this.publish({ ticketStatus: "issued", ticketHttpStatus: response.status });
       const data: unknown = await response.json();
       if (!isRecord(data) || typeof data.ticket !== "string" || data.ticket.length > 128) throw new Error("Invalid Connect ticket");
-      if (this.stopped) return;
+      if (this.stopped || generation !== this.generation) return;
       const socket = new WebSocket(url, [SUBPROTOCOL, data.ticket]);
       this.socket = socket;
+      this.lastMessageAt = Date.now();
       socket.onopen = () => {
-        this.retryCount = 0;
-        this.publish({ status: "connected" });
+        if (this.socket !== socket) return;
       };
-      socket.onmessage = (event) => this.onMessage(event.data);
+      socket.onmessage = (event) => {
+        if (this.socket === socket) this.onMessage(event.data);
+      };
       socket.onerror = () => {
+        if (this.socket !== socket) return;
         this.publish({ lastError: "websocket_error" });
         socket.close();
       };
       socket.onclose = (event) => {
-        if (this.socket === socket) this.socket = null;
+        if (this.socket !== socket) return;
+        this.socket = null;
         this.claimPending = false;
         if (!this.stopped) {
           this.publish({
@@ -215,6 +242,7 @@ export class ConnectClient {
         }
       };
     } catch (error) {
+      if (this.stopped || generation !== this.generation) return;
       this.publish({
         ticketStatus: "error",
         ticketHttpStatus: error instanceof ApiError ? error.status : null,
@@ -247,11 +275,14 @@ export class ConnectClient {
     let value: unknown;
     try { value = JSON.parse(raw); } catch { this.socket?.close(1008); return; }
     if (!isRecord(value) || typeof value.type !== "string") return;
+    this.lastMessageAt = Date.now();
     if (value.type === "ping") {
       this.send({ type: "pong" });
       return;
     }
     if (value.type === "hello") {
+      this.retryCount = 0;
+      this.publish({ status: "connected", lastError: null });
       this.owner = typeof value.owner_device_id === "string" ? value.owner_device_id : null;
       const state = isRecord(value.state) ? value.state : null;
       if (state && typeof state.revision === "number") this.revision = state.revision;
@@ -287,7 +318,7 @@ export class ConnectClient {
     }
     if (value.type === "claim_ack" || value.type === "state_ack") {
       if (typeof value.revision === "number") {
-        this.revision = value.revision;
+        this.revision = Math.max(this.revision, value.revision);
         this.publish({ revision: this.revision });
       }
       this.claimPending = false;
@@ -335,6 +366,7 @@ export class ConnectClient {
     }
     if (value.type === "snapshot" && value.owner_device_id === this.owner && isRecord(value.state)) {
       const state = value.state;
+      if (typeof state.revision !== "number" || state.revision < this.revision) return;
       if (typeof state.revision === "number") this.revision = state.revision;
       this.publish({
         revision: this.revision,
@@ -358,7 +390,9 @@ export class ConnectClient {
     const controller = getPlaybackController();
     if (!controller) return;
     switch (value.action) {
-      case "play": controller.togglePlayback(controller.currentTrackId()); break;
+      case "play":
+        if (!controller.isPlaying()) controller.togglePlayback(controller.currentTrackId());
+        break;
       case "pause": controller.pause(); break;
       case "next": controller.playNext(false); break;
       case "previous": controller.playPrevious(); break;
@@ -367,10 +401,12 @@ export class ConnectClient {
   }
 
   private async refreshState(): Promise<void> {
+    const generation = this.generation;
+    const revision = this.revision;
     try {
       const response = await expectOk(await apiFetch("/api/connect/state", { cache: "no-store" }));
       const value: unknown = await response.json();
-      if (!isRecord(value)) return;
+      if (this.stopped || generation !== this.generation || revision !== this.revision || !isRecord(value)) return;
       this.owner = typeof value.owner_device_id === "string" ? value.owner_device_id : null;
       const state = isRecord(value.state) ? value.state : null;
       if (state && typeof state.revision === "number") this.revision = state.revision;
@@ -397,7 +433,7 @@ export class ConnectClient {
   }
 
   private syncPlayback(force = false): void {
-    if (!this.state.enabled || this.socket?.readyState !== WebSocket.OPEN || this.claimPending) return;
+    if (!this.state.enabled || !this.state.helloReceived || this.socket?.readyState !== WebSocket.OPEN || this.claimPending) return;
     const controller = getPlaybackController();
     const trackId = controller?.currentTrackId();
     if (!controller || !trackId) return;
@@ -453,6 +489,13 @@ export class ConnectClient {
 
   stop(): void {
     this.stopped = true;
+    this.generation += 1;
+    this.claimPending = false;
+    this.revision = 0;
+    this.owner = null;
+    this.retryCount = 0;
+    this.lastSnapshotKey = "";
+    this.lastSyncAt = 0;
     this.cleanupSession?.();
     this.cleanupSession = null;
     this.unsubscribePlayback?.();

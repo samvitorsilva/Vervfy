@@ -1225,6 +1225,7 @@ span.artist-photo{
 /* flex:1 so the title shrinks with ellipsis instead of shoving .now-fav out of the track slot */
 .now-meta{ flex:1 1 auto; min-width:0; }
 .now-title{ display:block; color:var(--text); font-size:13.5px; font-weight:700; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; letter-spacing:-0.01em; }
+.remote-shuffle-spacer{ width:32px; flex:0 0 32px; }
 .now-remote-status{ display:block; color:var(--accent); font-size:10px; line-height:1.1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .cover-info-popover{
   position:fixed;
@@ -2141,8 +2142,12 @@ span.artist-photo{
   .now-extra{ flex:0 0 auto; gap:0; width:auto; }
   .now-artist{ display:none; }
   .nowbar.remote-playing .now-remote-status{ display:block; font-size:9px; }
-  .nowbar.remote-playing .transport-btns .tbtn:first-child,
-  .nowbar.remote-playing .transport-btns .tbtn:last-child{ display:grid; }
+  .remote-shuffle-spacer{ display:none; }
+  .nowbar.remote-playing .transport-btns .player-previous{ display:grid; }
+  .nowbar.remote-playing .transport-btns .player-repeat{ display:none; }
+  .nowbar.remote-playing .now-track{ flex:1 1 0; width:auto; }
+  .nowbar.remote-playing .transport{ flex:0 0 112px; }
+  .nowbar.remote-playing .now-remote-status{ line-height:1.4; }
   /* Keep lyrics, queue, offline download, and mute reachable; hide viz and sleep timer to save width.
      Mute lives inside .vol-wrap, which tablet styles hide entirely. Restore a mute-only control. */
   .vol-wrap{ display:flex; width:auto; gap:0; }

@@ -431,7 +431,7 @@ function PlaybackSeek({
 }) {
   const { t } = useLanguage();
   const [audioTime, setAudioTime] = useState(0);
-  const [remoteElapsed, setRemoteElapsed] = useState(0);
+  const [remoteClock, setRemoteClock] = useState({ position: controlledTime, elapsed: 0 });
   const [scrubbingTime, setScrubbingTime] = useState<number | null>(null);
   const dragRef = useRef<{ pointerId: number; wasPlaying: boolean } | null>(null);
 
@@ -455,13 +455,13 @@ function PlaybackSeek({
     if (controlledTime === undefined || !isPlaying) return;
     const startedAt = performance.now();
     const interval = window.setInterval(() => {
-      setRemoteElapsed((performance.now() - startedAt) / 1000);
+      setRemoteClock({ position: controlledTime, elapsed: (performance.now() - startedAt) / 1000 });
     }, 250);
     return () => window.clearInterval(interval);
   }, [controlledTime, isPlaying]);
 
   const displayedTime = scrubbingTime ?? (
-    controlledTime === undefined ? audioTime : controlledTime + (isPlaying ? remoteElapsed : 0)
+    controlledTime === undefined ? audioTime : Math.min(duration || Infinity, controlledTime + (isPlaying && remoteClock.position === controlledTime ? remoteClock.elapsed : 0))
   );
   const progress = duration ? Math.min(100, (displayedTime / duration) * 100) : 0;
   function timeAtPosition(clientX: number, element: HTMLDivElement): number {
@@ -1328,7 +1328,7 @@ export default function LibraryApp() {
   const playerIsPlaying = isRemotePlayback ? connectState.playing : isPlaying;
   const playerRepeat = isRemotePlayback ? connectState.repeat : repeat;
   const playerPosition = isRemotePlayback ? connectState.positionSeconds : currentTime;
-  const playerDuration = playerTrack?.duration ?? duration;
+  const playerDuration = isRemotePlayback ? remoteTrack?.duration ?? 0 : duration;
   const coverInfoOpen =
     coverInfoTrackId === currentTrack?.id && currentTrack?.coverSource === "musicbrainz";
   useEffect(() => {
@@ -2235,6 +2235,40 @@ export default function LibraryApp() {
         setShortcutsOpen((current) => !current);
         return;
       }
+      if (isRemotePlayback && connectState.ownerDeviceId) {
+        const target = connectState.ownerDeviceId;
+        switch (event.key) {
+          case " ":
+            event.preventDefault();
+            sendActiveConnectCommand(playerIsPlaying ? "pause" : "play", target);
+            return;
+          case "ArrowRight":
+          case "ArrowLeft": {
+            event.preventDefault();
+            const forward = event.key === "ArrowRight";
+            if (event.shiftKey) sendActiveConnectCommand(forward ? "next" : "previous", target);
+            else if (playerDuration > 0) sendActiveConnectCommand("seek", target,
+              Math.max(0, Math.min(playerDuration, playerPosition + (forward ? 5 : -5))));
+            return;
+          }
+          case "f":
+          case "F":
+            if (playerTrack) {
+              usePlayerStore.getState().toggleFavorite(playerTrack.id);
+              void saveMeta();
+            }
+            return;
+          case "ArrowUp":
+          case "ArrowDown":
+          case "m":
+          case "M":
+          case "v":
+          case "V":
+            // Connect does not expose remote volume or visualization.
+            event.preventDefault();
+            return;
+        }
+      }
       switch (event.key) {
         case " ":
           event.preventDefault();
@@ -2280,7 +2314,7 @@ export default function LibraryApp() {
     };
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
-  }, [coverInfoOpen, playNext, playPrevious, toggleCurrentFavorite, togglePlayback]);
+  }, [coverInfoOpen, playNext, playPrevious, toggleCurrentFavorite, togglePlayback, isRemotePlayback, connectState.ownerDeviceId, playerIsPlaying, playerPosition, playerDuration, playerTrack, saveMeta]);
 
   useEffect(() => {
     let cancelled = false;
@@ -3150,7 +3184,7 @@ export default function LibraryApp() {
     ? createPortal(
         <Modal open onDismiss={() => setExpandedPlayerOpen(false)}
           className="mobile-player open"
-          data-playback-status={playbackStatus}
+          data-playback-status={isRemotePlayback ? playerIsPlaying ? "playing" : "paused" : playbackStatus}
           role="dialog"
           aria-modal="true"
           aria-label={t("Now playing")}
@@ -3240,7 +3274,7 @@ export default function LibraryApp() {
                   aria-label={t("Shuffle")}
                   aria-pressed={shuffle}
                   onClick={toggleShuffle}
-                ><Icon name="shuffle" /></button> : null}
+                ><Icon name="shuffle" /></button> : <span className="mobile-control" aria-hidden="true" />}
                 <button className="mobile-control" type="button" aria-label={t("Previous track")} onClick={() => isRemotePlayback && connectState.ownerDeviceId ? sendActiveConnectCommand("previous", connectState.ownerDeviceId) : playPrevious()}>
                   <Icon name="prev" />
                 </button>
@@ -3248,8 +3282,8 @@ export default function LibraryApp() {
                   className="mobile-play"
                   type="button"
                   aria-label={t(playerIsPlaying ? "Pause" : "Play")}
-                  aria-busy={playbackStatus === "buffering"}
-                  title={playbackStatus === "failed" ? t("Playback failed. Press play to retry.") : undefined}
+                  aria-busy={!isRemotePlayback && playbackStatus === "buffering"}
+                  title={!isRemotePlayback && playbackStatus === "failed" ? t("Playback failed. Press play to retry.") : undefined}
                   onClick={() => isRemotePlayback && connectState.ownerDeviceId ? sendActiveConnectCommand(playerIsPlaying ? "pause" : "play", connectState.ownerDeviceId) : togglePlayback()}
                 >
                   <Icon name={playerIsPlaying ? "pause" : "play"} />
@@ -3322,7 +3356,7 @@ export default function LibraryApp() {
                     setLyricsOpen(true);
                   }}
                 ><span aria-hidden="true">♫</span><span>{t("Lyrics")}</span></button>
-                <button
+                {!isRemotePlayback ? <button
                   className="mobile-secondary"
                   type="button"
                   aria-pressed={queueOpen}
@@ -3330,7 +3364,7 @@ export default function LibraryApp() {
                     setExpandedPlayerOpen(false);
                     setQueueOpen(true);
                   }}
-                ><Icon name="queue" /><span>{t("Queue")}</span></button>
+                ><Icon name="queue" /><span>{t("Queue")}</span></button> : null}
               </div>
             </section>
           </main>
@@ -3823,8 +3857,8 @@ export default function LibraryApp() {
         </div>
         <div className="transport">
           <div className={`transport-btns${isRemotePlayback ? " remote-controls" : ""}`}>
-            {!isRemotePlayback ? <button className={`tbtn${shuffle ? " on" : ""}`} type="button" title={t("Shuffle")} aria-label={t("Shuffle")} aria-pressed={shuffle} onClick={toggleShuffle}><Icon name="shuffle" /></button> : null}
-            <button className="tbtn" type="button" title={t("Previous track")} aria-label={t("Previous track")} onClick={() => isRemotePlayback && connectState.ownerDeviceId ? sendActiveConnectCommand("previous", connectState.ownerDeviceId) : playPrevious()}><Icon name="prev" /></button>
+            {!isRemotePlayback ? <button className={`tbtn${shuffle ? " on" : ""}`} type="button" title={t("Shuffle")} aria-label={t("Shuffle")} aria-pressed={shuffle} onClick={toggleShuffle}><Icon name="shuffle" /></button> : <span className="remote-shuffle-spacer" aria-hidden="true" />}
+            <button className="tbtn player-previous" type="button" title={t("Previous track")} aria-label={t("Previous track")} onClick={() => isRemotePlayback && connectState.ownerDeviceId ? sendActiveConnectCommand("previous", connectState.ownerDeviceId) : playPrevious()}><Icon name="prev" /></button>
             <button
               className="tbtn tbtn-play"
               type="button"
@@ -3834,7 +3868,7 @@ export default function LibraryApp() {
               onClick={() => isRemotePlayback && connectState.ownerDeviceId ? sendActiveConnectCommand(playerIsPlaying ? "pause" : "play", connectState.ownerDeviceId) : togglePlayback()}
             ><Icon name={playerIsPlaying ? "pause" : "play"} /></button>
             <button className="tbtn" type="button" title={t("Next track")} aria-label={t("Next track")} onClick={() => isRemotePlayback && connectState.ownerDeviceId ? sendActiveConnectCommand("next", connectState.ownerDeviceId) : playNext(false)}><Icon name="next" /></button>
-            <button className={`tbtn${playerRepeat !== "off" ? " on" : ""}`} type="button" title={t(`Repeat: ${playerRepeat}`)} aria-label={t(`Repeat: ${playerRepeat}`)} aria-pressed={playerRepeat !== "off"} onClick={() => {
+            <button className={`tbtn player-repeat${playerRepeat !== "off" ? " on" : ""}`} type="button" title={t(`Repeat: ${playerRepeat}`)} aria-label={t(`Repeat: ${playerRepeat}`)} aria-pressed={playerRepeat !== "off"} onClick={() => {
               if (!isRemotePlayback || !connectState.ownerDeviceId) { toggleRepeat(); return; }
               const next = playerRepeat === "off" ? "all" : playerRepeat === "all" ? "one" : "off";
               sendActiveConnectCommand("repeat", connectState.ownerDeviceId, undefined, next);
@@ -3854,6 +3888,10 @@ export default function LibraryApp() {
           />
         </div>
         <div className="now-extra">
+          {isRemotePlayback ? (
+            <button className="icon-btn player-control-lyrics" type="button" title={t("Lyrics (L)")} aria-label={t("Lyrics")} disabled={!playerTrack} onClick={() => setLyricsOpen(true)}><Icon name="lyrics" /></button>
+          ) : <>
+
           {currentTrack?.coverSource === "musicbrainz" ? (
             <button
               ref={coverInfoButtonRef}
@@ -3997,6 +4035,7 @@ export default function LibraryApp() {
             setVolume((current) => Math.max(0, Math.min(1, current + direction * 0.05)));
             setMuted(false);
           }}><div className="vol-fill" style={{ width: `${(muted ? 0 : volume) * 100}%` }} /></div></div>
+          </>}
         </div>
       </div>
 
