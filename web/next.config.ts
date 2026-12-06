@@ -12,6 +12,7 @@ const backendOrigin = getBackendOrigin(
 validateStagingSiteUrl(process.env.SITE_URL, environment);
 
 const nextConfig: NextConfig = {
+  turbopack: { root: process.cwd() },
   experimental: {
     agentUpgrade: "security",
   },

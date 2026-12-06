@@ -76,6 +76,7 @@ export class PlaybackController {
   private unsubscribeStore: (() => void) | null = null;
   private unsubscribeSession: (() => void) | null = null;
   private sessionEnded = false;
+  private pendingStartPosition: number | null = null;
   private readonly mediaSession: MediaSession | null;
 
   constructor(private readonly audio: HTMLAudioElement) {
@@ -130,6 +131,59 @@ export class PlaybackController {
 
   setUiCallbacks(callbacks: PlaybackUiCallbacks | null): void {
     this.uiCallbacks = callbacks;
+  }
+
+  currentTrackId(): string | null {
+    const state = usePlayerStore.getState();
+    return state.queue[state.queueIndex] ?? null;
+  }
+
+  currentPositionSeconds(): number {
+    const trackId = this.currentTrackId();
+    if (this.attempt?.trackId !== trackId && this.pendingStartPosition !== null) {
+      return this.pendingStartPosition;
+    }
+    return Number.isFinite(this.audio.currentTime) ? Math.max(0, this.audio.currentTime) : 0;
+  }
+
+  isPlaying(): boolean {
+    return !this.audio.paused;
+  }
+
+  seekTo(position: number): void {
+    if (!Number.isFinite(position)) return;
+    if (Number.isFinite(this.audio.duration)) {
+      this.audio.currentTime = Math.max(0, Math.min(this.audio.duration, position));
+    }
+  }
+
+  applyRemotePlayback(trackId: string, position: number, playing: boolean): void {
+    if (!trackId || !Number.isFinite(position)) return;
+    const state = usePlayerStore.getState();
+    const index = state.queue.indexOf(trackId);
+    if (index >= 0) {
+      state.setQueueIndex(index);
+    } else if (state.tracks.some((track) => track.id === trackId)) {
+      const queue = [...state.queue, trackId];
+      state.setQueue(queue, queue.length - 1);
+    } else {
+      return;
+    }
+    this.pendingStartPosition = Math.max(0, position);
+    if (this.currentTrackId() === trackId && this.attempt?.trackId === trackId) {
+      this.seekTo(position);
+      this.pendingStartPosition = null;
+      if (playing && this.audio.paused) this.startTrack(trackId);
+      else if (!playing && !this.audio.paused) this.pause();
+      return;
+    }
+    if (!playing) {
+      this.audio.pause();
+      state.setPlaying(false);
+      state.setPlaybackStatus("paused");
+      return;
+    }
+    this.startTrack(trackId);
   }
 
   setPlaylistContext(playlistId: string | null): void {
@@ -397,11 +451,6 @@ export class PlaybackController {
     } catch {
       // Browsers may reject position updates before media metadata is ready.
     }
-  }
-
-  private currentTrackId(): string | null {
-    const state = usePlayerStore.getState();
-    return state.queue[state.queueIndex] ?? null;
   }
 
   private seek(offset: number): void {
@@ -755,6 +804,10 @@ export class PlaybackController {
       lastListenPosition: null,
       listenRecorded: false,
     };
+    if (this.pendingStartPosition !== null) {
+      attempt.recoveryPosition = this.pendingStartPosition;
+      this.pendingStartPosition = null;
+    }
     this.attempt = attempt;
     this.runPlaybackAttempt(attempt);
   }

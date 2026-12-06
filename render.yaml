@@ -12,7 +12,7 @@ services:
     runtime: python
     plan: free
     buildCommand: pip install --require-hashes -r requirements.lock -r requirements-b2.lock
-    startCommand: uvicorn server:app --host 0.0.0.0 --port $PORT --no-access-log --no-proxy-headers
+    startCommand: uvicorn server:app --host 0.0.0.0 --port $PORT --no-access-log --no-proxy-headers --ws-max-size 8192 --ws-max-queue 16 --ws-ping-interval 20 --ws-ping-timeout 20
     healthCheckPath: /healthz
     envVars:
       - key: PYTHON_VERSION
@@ -54,6 +54,8 @@ services:
       - key: GOOGLE_OAUTH_ENABLED
         value: "0"
       - key: VERVFY_WEBAUTHN_ENABLED
+        value: "0"
+      - key: VERVFY_CONNECT_ENABLED
         value: "0"
       - key: GOOGLE_OAUTH_TEST_USER_EMAIL
         sync: false

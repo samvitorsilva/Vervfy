@@ -9,6 +9,19 @@ import { languageFromLocale, type Language } from "@/lib/language";
 export type { Language } from "@/lib/language";
 
 const translations: Record<string, string> = {
+  "Connect devices": "Conectar dispositivos",
+  "Connected": "Conectado",
+  "Reconnecting": "Reconectando…",
+  "Connecting": "Conectando…",
+  "This device": "Este dispositivo",
+  "Phone": "Celular",
+  "Tablet": "Tablet",
+  "Computer": "Computador",
+  "Playing here": "Reproduzindo aqui",
+  "Remote playback": "Reprodução remota",
+  "Play here": "Reproduzir aqui",
+  "No other devices connected": "Nenhum outro dispositivo conectado",
+  "Seek": "Avançar ou retroceder",
   "View synchronized or plain lyrics and artist information when available.": "Veja letras sincronizadas ou simples e informações sobre artistas quando disponíveis.",
   "An online MP3 player with playlists, favorites, and downloads for offline listening.": "Um player MP3 online com playlists, favoritos e downloads para ouvir offline.",
   "Upload your own MP3 files with song metadata and embedded album artwork.": "Envie seus arquivos MP3 com metadados das músicas e capas de álbuns incorporadas.",
@@ -731,6 +744,19 @@ const translations: Record<string, string> = {
 };
 
 const frenchSpanishTranslations: Record<string, readonly [string, string]> = {
+  "Connect devices": ["Connecter des appareils", "Conectar dispositivos"],
+  "Connected": ["Connecté", "Conectado"],
+  "Reconnecting": ["Reconnexion…", "Reconectando…"],
+  "Connecting": ["Connexion…", "Conectando…"],
+  "This device": ["Cet appareil", "Este dispositivo"],
+  "Phone": ["Téléphone", "Teléfono"],
+  "Tablet": ["Tablette", "Tableta"],
+  "Computer": ["Ordinateur", "Ordenador"],
+  "Playing here": ["Lecture sur cet appareil", "Reproduciendo aquí"],
+  "Remote playback": ["Lecture à distance", "Reproducción remota"],
+  "Play here": ["Lire ici", "Reproducir aquí"],
+  "No other devices connected": ["Aucun autre appareil connecté", "No hay otros dispositivos conectados"],
+  "Seek": ["Position", "Posición"],
   "Loading…": ["Chargement…", "Cargando…"],
   "About": ["À propos", "Acerca de"], "Account": ["Compte", "Cuenta"], "Album": ["Album", "Álbum"], "Albums": ["Albums", "Álbumes"], "Artist": ["Artiste", "Artista"], "Artists": ["Artistes", "Artistas"],
   "Back": ["Retour", "Volver"], "Cancel": ["Annuler", "Cancelar"], "Close": ["Fermer", "Cerrar"], "Create": ["Créer", "Crear"], "Credits": ["Crédits", "Créditos"], "Delete": ["Supprimer", "Eliminar"], "Favorites": ["Favoris", "Favoritos"], "Formed": ["Fondé en", "Formado en"], "Genre": ["Genre", "Género"], "Label": ["Label", "Discográfica"], "Language": ["Langue", "Idioma"], "Library": ["Bibliothèque", "Biblioteca"], "Lyrics": ["Paroles", "Letras"], "Mood": ["Ambiance", "Estilo"], "Mute": ["Couper le son", "Silenciar"], "Offline": ["Hors ligne", "Sin conexión"], "PLAYLIST": ["PLAYLIST", "LISTA"], "Passkey": ["Clé d’accès", "Clave de acceso"], "Passkeys": ["Clés d’accès", "Claves de acceso"], "Password": ["Mot de passe", "Contraseña"], "Play": ["Lire", "Reproducir"], "Playback": ["Lecture", "Reproducción"], "Playlists": ["Playlists", "Listas"], "Preferences": ["Préférences", "Preferencias"], "Profile": ["Profil", "Perfil"], "Queue": ["File d’attente", "Cola"], "Recap": ["Récapitulatif", "Resumen"], "Rename": ["Renommer", "Cambiar nombre"], "Save": ["Enregistrer", "Guardar"], "Search": ["Rechercher", "Buscar"], "Session": ["Session", "Sesión"], "Shortcuts": ["Raccourcis", "Atajos"], "Shuffle": ["Aléatoire", "Aleatorio"], "Songs": ["Morceaux", "Canciones"], "Source": ["Source", "Fuente"], "Space": ["Espace", "Espacio"], "Style": ["Style", "Estilo"], "Time": ["Durée", "Duración"], "Title": ["Titre", "Título"], "Username": ["Nom d’utilisateur", "Nombre de usuario"], "Visualizer": ["Visualiseur", "Visualizador"], "Volume": ["Volume", "Volumen"], "Zoom": ["Zoom", "Zoom"], "hr": ["h", "h"], "min": ["min", "min"], "or": ["ou", "o"], "plays": ["écoutes", "reproducciones"], "songs": ["morceaux", "canciones"], "tracks": ["morceaux", "canciones"], "song": ["morceau", "canción"],

@@ -1,0 +1,342 @@
+"use client";
+
+import { ApiError, apiFetch, expectOk } from "@/lib/api/client";
+import { listenForSessionEnd } from "@/lib/session-events";
+import { getPlaybackController } from "@/lib/playback-controller";
+
+export type ConnectDevice = {
+  device_id: string;
+  device_type: "phone" | "tablet" | "computer";
+  connected: boolean;
+  active: boolean;
+};
+export type ConnectState = {
+  enabled: boolean;
+  status: "disabled" | "connecting" | "connected" | "reconnecting";
+  deviceId: string | null;
+  devices: ConnectDevice[];
+  ownerDeviceId: string | null;
+  revision: number;
+  playing: boolean;
+  positionSeconds: number;
+  trackId: string | null;
+};
+
+const SUBPROTOCOL = "vervfy.connect.v1";
+const EMPTY: ConnectState = {
+  enabled: false,
+  status: "disabled",
+  deviceId: null,
+  devices: [],
+  ownerDeviceId: null,
+  revision: 0,
+  playing: false,
+  positionSeconds: 0,
+  trackId: null,
+};
+
+function deviceType(): ConnectDevice["device_type"] {
+  const ua = navigator.userAgent;
+  if (/iPad|Tablet|PlayBook|Silk/i.test(ua) || (navigator.maxTouchPoints > 1 && /Macintosh/i.test(ua))) return "tablet";
+  if (/Mobi|Android/i.test(ua)) return "phone";
+  return "computer";
+}
+
+function deviceId(): string {
+  const storageKey = "vervfy:connect-device-id";
+  try {
+    const saved = localStorage.getItem(storageKey);
+    if (saved && /^[A-Za-z0-9_-]{1,128}$/.test(saved)) return saved;
+    const value = crypto.randomUUID().replaceAll("-", "");
+    localStorage.setItem(storageKey, value);
+    return value;
+  } catch {
+    return crypto.randomUUID().replaceAll("-", "");
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+export class ConnectClient {
+  private state: ConnectState = { ...EMPTY };
+  private listeners = new Set<(state: ConnectState) => void>();
+  private socket: WebSocket | null = null;
+  private retryTimer: ReturnType<typeof setTimeout> | null = null;
+  private syncTimer: ReturnType<typeof setInterval> | null = null;
+  private retryCount = 0;
+  private revision = 0;
+  private owner: string | null = null;
+  private id: string | null = null;
+  private stopped = false;
+  private claimPending = false;
+  private lastSyncAt = 0;
+  private lastSnapshotKey = "";
+  private cleanupSession: (() => void) | null = null;
+
+  subscribe(listener: (state: ConnectState) => void): () => void {
+    this.listeners.add(listener);
+    listener(this.state);
+    return () => this.listeners.delete(listener);
+  }
+
+  private publish(patch: Partial<ConnectState>): void {
+    this.state = { ...this.state, ...patch };
+    for (const listener of this.listeners) listener(this.state);
+  }
+
+  async start(): Promise<void> {
+    this.stopped = false;
+    try {
+      const response = await expectOk(await apiFetch("/api/connect/config", { cache: "no-store" }));
+      const config: unknown = await response.json();
+      if (!isRecord(config) || config.enabled !== true || typeof config.websocket_url !== "string") {
+        this.publish({ ...EMPTY });
+        return;
+      }
+      const url = new URL(config.websocket_url);
+      if (url.protocol !== "wss:" && !(url.protocol === "ws:" && ["localhost", "127.0.0.1"].includes(url.hostname))) {
+        throw new Error("Invalid Connect socket URL");
+      }
+      this.id = deviceId();
+      this.publish({ enabled: true, status: "connecting", deviceId: this.id });
+      this.cleanupSession = listenForSessionEnd(() => this.stop());
+      this.syncTimer = setInterval(() => this.syncPlayback(), 4000);
+      this.connect(url.href);
+    } catch {
+      this.publish({ enabled: false, status: "disabled" });
+    }
+  }
+
+  private async connect(url: string): Promise<void> {
+    if (this.stopped || !this.id) return;
+    this.publish({ status: this.retryCount ? "reconnecting" : "connecting" });
+    try {
+      const response = await expectOk(await apiFetch("/api/connect/ticket", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ device_id: this.id, device_type: deviceType() }),
+      }, { csrf: true, retryCsrfOnForbidden: true }));
+      const data: unknown = await response.json();
+      if (!isRecord(data) || typeof data.ticket !== "string" || data.ticket.length > 128) throw new Error("Invalid Connect ticket");
+      if (this.stopped) return;
+      const socket = new WebSocket(url, [SUBPROTOCOL, data.ticket]);
+      this.socket = socket;
+      socket.onopen = () => {
+        this.retryCount = 0;
+        this.publish({ status: "connected" });
+      };
+      socket.onmessage = (event) => this.onMessage(event.data);
+      socket.onerror = () => socket.close();
+      socket.onclose = () => {
+        if (this.socket === socket) this.socket = null;
+        if (!this.stopped) this.scheduleReconnect(url);
+      };
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 401) {
+        this.stop();
+        return;
+      }
+      if (!this.stopped) this.scheduleReconnect(url);
+    }
+  }
+
+  private scheduleReconnect(url: string): void {
+    if (this.retryTimer !== null || this.stopped) return;
+    this.retryCount += 1;
+    this.publish({ status: "reconnecting" });
+    const delay = Math.min(30_000, 500 * 2 ** Math.min(this.retryCount, 6));
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = null;
+      void this.connect(url);
+    }, delay * (0.8 + Math.random() * 0.4));
+  }
+
+  private onMessage(raw: unknown): void {
+    if (typeof raw !== "string" || raw.length > 4096) {
+      this.socket?.close(1009);
+      return;
+    }
+    let value: unknown;
+    try { value = JSON.parse(raw); } catch { this.socket?.close(1008); return; }
+    if (!isRecord(value) || typeof value.type !== "string") return;
+    if (value.type === "ping") {
+      this.send({ type: "pong" });
+      return;
+    }
+    if (value.type === "hello") {
+      this.owner = typeof value.owner_device_id === "string" ? value.owner_device_id : null;
+      const state = isRecord(value.state) ? value.state : null;
+      if (state && typeof state.revision === "number") this.revision = state.revision;
+      const devices = Array.isArray(value.devices) ? value.devices.filter((item): item is ConnectDevice =>
+        isRecord(item) && typeof item.device_id === "string" &&
+        ["phone", "tablet", "computer"].includes(String(item.device_type)) && typeof item.connected === "boolean" && typeof item.active === "boolean"
+      ) : [];
+      this.publish({
+        deviceId: this.id,
+        devices,
+        ownerDeviceId: this.owner,
+        revision: this.revision,
+        trackId: state && typeof state.track_id === "string" ? state.track_id : null,
+        playing: state?.playing === true,
+        positionSeconds: state && typeof state.position_seconds === "number" ? state.position_seconds : 0,
+      });
+      if (this.owner && this.owner !== this.id) getPlaybackController()?.pause();
+      this.syncPlayback(true);
+      return;
+    }
+    if (value.type === "devices" && Array.isArray(value.devices)) {
+      const devices = value.devices.filter((item): item is ConnectDevice =>
+        isRecord(item) && typeof item.device_id === "string" && ["phone", "tablet", "computer"].includes(String(item.device_type))
+          && typeof item.connected === "boolean" && typeof item.active === "boolean"
+      );
+      this.publish({ devices });
+      return;
+    }
+    if (value.type === "claim_ack" || value.type === "state_ack") {
+      if (typeof value.revision === "number") {
+        this.revision = value.revision;
+        this.publish({ revision: this.revision });
+      }
+      this.claimPending = false;
+      return;
+    }
+    if (value.type === "error") {
+      this.claimPending = false;
+      if (value.code === "stale_state") void this.refreshState();
+      return;
+    }
+    if (value.type === "owner" && typeof value.owner_device_id === "string") {
+      const previousOwner = this.owner;
+      this.owner = value.owner_device_id;
+      const state = isRecord(value.state) ? value.state : null;
+      if (state && typeof state.revision === "number") this.revision = state.revision;
+      this.publish({
+        ownerDeviceId: this.owner,
+        revision: this.revision,
+        trackId: state && typeof state.track_id === "string" ? state.track_id : null,
+        playing: state?.playing === true,
+        positionSeconds: state && typeof state.position_seconds === "number" ? state.position_seconds : 0,
+      });
+      if (this.owner !== this.id) getPlaybackController()?.pause();
+      else if (previousOwner !== this.id && state && typeof state.track_id === "string") {
+        getPlaybackController()?.applyRemotePlayback(state.track_id, Number(state.position_seconds) || 0, state.playing === true);
+      }
+      return;
+    }
+    if (value.type === "snapshot" && value.owner_device_id === this.owner && isRecord(value.state)) {
+      const state = value.state;
+      if (typeof state.revision === "number") this.revision = state.revision;
+      this.publish({
+        revision: this.revision,
+        trackId: typeof state.track_id === "string" ? state.track_id : null,
+        playing: state.playing === true,
+        positionSeconds: typeof state.position_seconds === "number" ? state.position_seconds : this.state.positionSeconds,
+      });
+      return;
+    }
+    if (value.type === "command" && value.target_device_id === this.id) this.applyCommand(value);
+  }
+
+  private applyCommand(value: Record<string, unknown>): void {
+    const controller = getPlaybackController();
+    if (!controller) return;
+    switch (value.action) {
+      case "play": controller.togglePlayback(controller.currentTrackId()); break;
+      case "pause": controller.pause(); break;
+      case "next": controller.playNext(false); break;
+      case "previous": controller.playPrevious(); break;
+      case "seek": controller.seekTo(Number(value.position_seconds)); break;
+    }
+  }
+
+  private async refreshState(): Promise<void> {
+    try {
+      const response = await expectOk(await apiFetch("/api/connect/state", { cache: "no-store" }));
+      const value: unknown = await response.json();
+      if (!isRecord(value)) return;
+      this.owner = typeof value.owner_device_id === "string" ? value.owner_device_id : null;
+      const state = isRecord(value.state) ? value.state : null;
+      if (state && typeof state.revision === "number") this.revision = state.revision;
+      this.publish({
+        ownerDeviceId: this.owner,
+        revision: this.revision,
+        trackId: state && typeof state.track_id === "string" ? state.track_id : null,
+        playing: state?.playing === true,
+        positionSeconds: state && typeof state.position_seconds === "number" ? state.position_seconds : 0,
+      });
+      if (this.owner && this.owner !== this.id) getPlaybackController()?.pause();
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 401) this.stop();
+    }
+  }
+
+  private send(message: Record<string, unknown>): boolean {
+    if (this.socket?.readyState !== WebSocket.OPEN) return false;
+    const packed = JSON.stringify(message);
+    if (packed.length > 4096) return false;
+    this.socket.send(packed);
+    return true;
+  }
+
+  private syncPlayback(force = false): void {
+    if (!this.state.enabled || this.socket?.readyState !== WebSocket.OPEN || this.claimPending) return;
+    const controller = getPlaybackController();
+    const trackId = controller?.currentTrackId();
+    if (!controller || !trackId) return;
+    const playing = controller.isPlaying();
+    const position = controller.currentPositionSeconds();
+    const key = `${trackId}:${playing}:${Math.floor(position / 4)}`;
+    if (!force && key === this.lastSnapshotKey && Date.now() - this.lastSyncAt < 4000) return;
+    if (!playing && this.owner !== this.id) return;
+    const revision = this.revision + 1;
+    if (playing && (this.owner !== this.id || this.state.trackId !== trackId)) {
+      this.claimPending = this.send({
+        type: "claim", request_id: crypto.randomUUID(), revision, track_id: trackId,
+        position_seconds: position, playing,
+      });
+      if (this.claimPending) this.lastSyncAt = Date.now();
+      return;
+    }
+    const sent = this.send({ type: "state", track_id: trackId, position_seconds: position, playing, revision });
+    if (sent) {
+      this.lastSnapshotKey = key;
+      this.lastSyncAt = Date.now();
+      this.claimPending = true;
+    }
+  }
+
+  sendCommand(action: "play" | "pause" | "next" | "previous" | "seek", target: string, positionSeconds?: number): void {
+    if (!this.owner || !this.state.enabled) return;
+    const command: Record<string, unknown> = {
+      action,
+      request_id: crypto.randomUUID(),
+      revision: this.revision,
+      target_device_id: target,
+    };
+    if (action === "seek") command.position_seconds = positionSeconds ?? 0;
+    this.send({ type: "command", command });
+  }
+
+  transferTo(target: string): void {
+    if (!this.state.enabled || !target) return;
+    this.send({ type: "command", command: {
+      action: "transfer", request_id: crypto.randomUUID(), revision: this.revision,
+      new_device_id: target,
+    } });
+  }
+
+  stop(): void {
+    this.stopped = true;
+    this.cleanupSession?.();
+    this.cleanupSession = null;
+    if (this.retryTimer !== null) clearTimeout(this.retryTimer);
+    if (this.syncTimer !== null) clearInterval(this.syncTimer);
+    this.retryTimer = null;
+    this.syncTimer = null;
+    this.socket?.close(1000);
+    this.socket = null;
+    this.publish({ ...EMPTY });
+  }
+}

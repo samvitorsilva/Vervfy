@@ -1,0 +1,86 @@
+import { expect, test } from "@playwright/test";
+
+const externalBackend = Boolean(process.env.PLAYWRIGHT_BACKEND_URL);
+const externalApp = Boolean(process.env.PLAYWRIGHT_BASE_URL);
+
+test("Connect stays hidden when disabled", async ({ page }) => {
+  test.skip(externalApp || externalBackend, "Connect UI tests use the local mock services.");
+  await page.route("**/api/connect/config", (route) => route.fulfill({ json: { enabled: false, websocket_url: null } }));
+  await page.goto("/login");
+  await page.getByLabel("Username").fill("playwright");
+  await page.getByLabel("Password", { exact: true }).fill("playwright-test-password");
+  await page.getByRole("button", { name: "Log in" }).click();
+  await expect(page).toHaveURL(/\/$/);
+  await expect(page.locator(".connect-device-trigger")).toHaveCount(0);
+});
+
+test("localized selector discovers devices and transfers playback over its socket", async ({ page }) => {
+  test.skip(externalApp || externalBackend, "Connect UI tests use the local mock services.");
+  let localDeviceId = "";
+  const messages: Record<string, unknown>[] = [];
+  await page.addInitScript(() => localStorage.setItem("vervfy:language", "pt-BR"));
+  await page.route("**/api/connect/config", (route) => route.fulfill({
+    json: { enabled: true, websocket_url: "ws://127.0.0.1:8100/api/connect/ws" },
+  }));
+  await page.route("**/api/connect/ticket", async (route) => {
+    const body = route.request().postDataJSON() as { device_id: string };
+    localDeviceId = body.device_id;
+    await route.fulfill({ json: { ticket: "single-use-test-ticket", expires_in: 30 } });
+  });
+  await page.routeWebSocket("ws://127.0.0.1:8100/api/connect/ws", (socket) => {
+    socket.onMessage((raw) => {
+      if (typeof raw !== "string") return;
+      try {
+        const value = JSON.parse(raw) as Record<string, unknown>;
+        messages.push(value);
+        if (value.type === "claim") socket.send(JSON.stringify({ type: "claim_ack", revision: value.revision }));
+        if (value.type === "state") socket.send(JSON.stringify({ type: "state_ack", revision: value.revision }));
+      } catch { /* malformed test traffic is ignored */ }
+    });
+    socket.send(JSON.stringify({
+      type: "hello",
+      device_id: localDeviceId,
+      owner_device_id: "remote-phone",
+      state: { device_id: "remote-phone", track_id: "playwright-track-77", position_seconds: 12, playing: true, revision: 4 },
+      devices: [
+        { device_id: localDeviceId, device_type: "computer", connected: true, active: false },
+        { device_id: "remote-phone", device_type: "phone", connected: true, active: true },
+      ],
+    }));
+  });
+
+  await page.goto("/login");
+  await page.getByLabel("Nome de usuário").fill("playwright");
+  await page.getByLabel("Senha", { exact: true }).fill("playwright-test-password");
+  await page.getByRole("button", { name: "Entrar" }).click();
+  await expect(page).toHaveURL(/\/$/);
+  await page.route("**/api/tracks", (route) => route.fulfill({ json: { tracks: [{
+    id: "playwright-track-77", title: "Connect test track", artist: "Test Artist", album: "Test Album",
+    duration: 30, has_cover: false, cover_source: "placeholder", cover_url: "/api/tracks/playwright-track-77/cover",
+    stream_url: "/api/tracks/playwright-track-77/stream", custom_lyrics: null,
+  }] } }));
+  await page.reload();
+  const card = page.locator(".card").filter({ hasText: "Connect test track" });
+  await expect(card).toBeVisible();
+  await card.click();
+  const nowbar = page.locator("#nowbar");
+  await expect(nowbar).not.toHaveClass(/hidden/);
+  const playButton = nowbar.locator(".tbtn-play");
+  await expect(playButton).toHaveAttribute("aria-label", "Pausar");
+  await playButton.click();
+
+  const selector = nowbar.getByRole("button", { name: "Conectar dispositivos" });
+  await selector.click();
+  const dialog = page.getByRole("dialog", { name: "Conectar dispositivos" });
+  await expect(dialog.getByText("Celular")).toBeVisible();
+  await expect(dialog.getByText("Este dispositivo")).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Pausar" })).toBeVisible();
+  const transfer = dialog.locator(".connect-transfer");
+  await expect(transfer).toHaveCount(1);
+  await transfer.evaluate((button) => (button as HTMLButtonElement).click());
+  await expect.poll(() => messages.some((message) => {
+    if (message.type !== "command" || typeof message.command !== "object" || !message.command) return false;
+    const command = message.command as Record<string, unknown>;
+    return command.action === "transfer" && command.new_device_id === localDeviceId;
+  })).toBe(true);
+});

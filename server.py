@@ -21,7 +21,7 @@ from datetime import UTC, datetime
 from io import BytesIO
 from pathlib import Path
 from typing import Annotated, Literal
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit, urlunsplit
 
 import httpx
 import redis
@@ -55,6 +55,7 @@ import password_reset
 import staging_guard
 import storage_lifecycle
 import upload_queue
+import connect_gateway
 from b2_routes import account_enabled as b2_account_enabled
 from b2_routes import build_router as build_b2_router
 from b2_routes import issue_track_lease as issue_b2_track_lease
@@ -5311,3 +5312,60 @@ app.include_router(
         library_factory=get_library,
     )
 )
+
+
+def _connect_websocket_url() -> str | None:
+    configured = os.environ.get("VERVFY_CONNECT_PUBLIC_URL") or os.environ.get("RENDER_EXTERNAL_URL")
+    if not configured:
+        return None
+    parsed = urlsplit(configured.strip())
+    if (parsed.scheme not in {"http", "https"} or not parsed.netloc or parsed.username
+            or parsed.password or parsed.path not in {"", "/"} or parsed.query or parsed.fragment):
+        raise RuntimeError("Connect public URL must be an HTTP(S) origin")
+    scheme = "wss" if parsed.scheme == "https" else "ws"
+    return urlunsplit((scheme, parsed.netloc, "/api/connect/ws", "", ""))
+
+
+def _connect_allowed_origins() -> frozenset[str]:
+    configured = os.environ.get("VERVFY_CONNECT_ALLOWED_ORIGINS") or os.environ.get("FRONTEND_URL", "")
+    origins = set()
+    for item in configured.split(","):
+        value = item.strip()
+        if not value:
+            continue
+        parsed = urlsplit(value)
+        if (parsed.scheme not in {"http", "https"} or not parsed.netloc or parsed.username
+                or parsed.password or parsed.path not in {"", "/"} or parsed.query or parsed.fragment):
+            raise RuntimeError("Connect allowed origins must be exact HTTP(S) origins")
+        origins.add(urlunsplit((parsed.scheme, parsed.netloc, "", "", "")))
+    if connect_enabled and not origins:
+        raise RuntimeError("FRONTEND_URL or VERVFY_CONNECT_ALLOWED_ORIGINS is required for Connect")
+    return frozenset(origins)
+
+
+connect_enabled = os.environ.get("VERVFY_CONNECT_ENABLED", "0")
+if connect_enabled not in {"0", "1"}:
+    raise RuntimeError("Invalid Connect enable flag")
+connect_enabled = connect_enabled == "1"
+if connect_enabled and request_throttle._redis is None:
+    raise RuntimeError("REDIS_URL is required when Connect is enabled")
+connect_ws_url = _connect_websocket_url() if connect_enabled else None
+if connect_enabled and not connect_ws_url:
+    raise RuntimeError("RENDER_EXTERNAL_URL or VERVFY_CONNECT_PUBLIC_URL is required when Connect is enabled")
+
+
+def _connect_track_exists(user_id: str, track_id: str) -> bool:
+    return get_library(user_id).get(track_id) is not None
+
+
+app.include_router(connect_gateway.build_router(
+    enabled=connect_enabled,
+    allowed_origins=_connect_allowed_origins(),
+    websocket_url=connect_ws_url,
+    user_store=user_store,
+    session_store=session_store,
+    redis_client=request_throttle._redis if connect_enabled else None,
+    require_user=require_api_user,
+    require_csrf=auth.verify_api_csrf,
+    track_exists=_connect_track_exists,
+))
