@@ -28,14 +28,14 @@ def test_live_identity(version, valid, accepted):
 
 @pytest.mark.parametrize("action", ["play", "pause", "next", "previous"])
 def test_commands(action):
-    command = {"action": action, "request_id": "req-1", "revision": 1}
+    command = {"action": action, "request_id": "req-1", "revision": 1, "target_device_id": "device"}
     assert decode_command(json.dumps(command)) == command
 
 
 @pytest.mark.parametrize("position", [-1, True, float("nan"), float("inf"), 604801])
 def test_invalid_seek(position):
     with pytest.raises(ValueError):
-        decode_command(json.dumps({"action": "seek", "request_id": "req", "revision": 1, "position_seconds": position}))
+        decode_command(json.dumps({"action": "seek", "request_id": "req", "revision": 1, "target_device_id": "device", "position_seconds": position}))
 
 
 @pytest.mark.parametrize("raw", ["[]", "{}", "x" * 4097, '{"action":"play","action":"pause","request_id":"req","revision":1}', '{"action":"play","request_id":"req","revision":1,"account_id":"other"}'])

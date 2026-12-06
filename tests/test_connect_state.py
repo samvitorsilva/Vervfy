@@ -14,9 +14,9 @@ def test_update_passes_account_scoped_keys():
     state = PlaybackState("device", "track", 12.5, True, 1)
     assert ConnectState(client).update(ConnectIdentity("account", "session", 1), state, 0)
     args = client.eval.call_args.args
-    assert args[1] == 4
-    assert len({key.split("}")[0] for key in args[2:6]}) == 1
-    assert json.loads(args[-1])["revision"] == 1
+    assert args[1] == 6
+    assert len({key.split("{")[1].split("}")[0] for key in args[2:8]}) == 1
+    assert json.loads(args[12])["revision"] == 1
 
 
 @pytest.mark.parametrize("revision", [-1, True, 1, 2**53 - 1])

@@ -34,6 +34,7 @@ import { useViewHistory } from "@/lib/ui/use-view-history";
 import VisualizerOverlay from "@/components/visualizer-overlay";
 import { useLanguage } from "@/lib/i18n";
 import { getPlaybackController } from "@/lib/playback-controller";
+import ConnectDeviceSelector from "@/components/connect-device-selector";
 import {
   usePlayerStore,
   type CachedLyrics,
@@ -3795,6 +3796,7 @@ export default function LibraryApp() {
           />
         </div>
         <div className="now-extra">
+          <ConnectDeviceSelector />
           {currentTrack?.coverSource === "musicbrainz" ? (
             <button
               ref={coverInfoButtonRef}

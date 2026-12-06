@@ -37,7 +37,13 @@ def test_discovery_does_not_return_session_binding():
     registry = ConnectRegistry(client)
     key, owner = registry._keys("account", "device")
     client.scan.return_value = (0, [key.encode()])
-    client.get.side_effect = lambda name: None if name == owner else b"session-binding"
+    def get(name):
+        if name == owner or ":socket:" in name:
+            return None
+        if ":meta:" in name:
+            return b"computer"
+        return b"session-binding"
+    client.get.side_effect = get
     assert registry.discover("account") == {
-        "cursor": 0, "devices": [{"device_id": "device", "active": False}]
+        "cursor": 0, "devices": [{"device_id": "device", "device_type": "computer", "connected": False, "active": False}]
     }
