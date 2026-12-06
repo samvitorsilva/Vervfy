@@ -288,6 +288,29 @@ function ListeningRecapCard({
     const track = tracksById.get(item.trackId);
     return track ? [{ item, track }] : [];
   });
+  const yearlyHighlights = !showHeading ? (() => {
+    const minutes = Math.round(topTracks.reduce((total, { item, track }) => total + Math.max(0, track.duration) * item.playCount, 0) / 60);
+    const format = new Intl.NumberFormat(language);
+    return (
+      <section className="wrapped-highlights" aria-label={t("Your year in music")}>
+        <div className="wrapped-hero">
+          {topTracks[0] ? <TrackImage track={topTracks[0].track} className="wrapped-hero-art" /> : <GeneratedAura seed="wrapped" className="wrapped-hero-art" />}
+          <div className="wrapped-hero-shade" />
+          <div className="wrapped-hero-copy">
+            <span>{t("YOUR YEAR IN MUSIC")}</span>
+            <h3>{topTracks[0]?.track.title ?? t("Your soundtrack")}</h3>
+            <p>{topTracks[0]?.track.artist ?? t("Start listening to build your Wrapped")}</p>
+            {topTracks[0] ? <div className="wrapped-hero-stats"><strong>{format.format(topTracks[0].item.playCount)}×</strong><span>{t("times listened")}</span><i>·</i><strong>{format.format(Math.max(0, topTracks[0].item.playCount - 1))}</strong><span>{t("repeats")}</span></div> : null}
+          </div>
+          <span className="wrapped-year-mark">{period}</span>
+        </div>
+        <div className="wrapped-stat-grid">
+          <article><span>{t("LISTENING TIME")}</span><strong>{format.format(minutes)}</strong><small>{t("minutes")}</small></article>
+          <article><span>{t("FAVOURITE ARTIST")}</span><strong>{summary.topArtists[0]?.artist ?? "—"}</strong><small>{summary.topArtists[0] ? `${format.format(summary.topArtists[0].playCount)} ${t("plays")}` : t("Not enough listening yet")}</small></article>
+        </div>
+      </section>
+    );
+  })() : null;
   const artistArtwork = new Map<string, TrackRecord>();
   for (const { track } of topTracks) {
     const key = track.artist.trim().toLocaleLowerCase();
@@ -303,6 +326,7 @@ function ListeningRecapCard({
   }
   return (
     <section className="recap-period">
+      {yearlyHighlights}
       {showHeading ? (
         <div className="recap-period-heading">
           <div>
