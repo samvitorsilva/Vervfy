@@ -222,12 +222,18 @@ def build_router(*, enabled, allowed_origins, websocket_url, user_store, session
                                 "revision": data["revision"], "repeat": data.get("repeat", "off"),
                             }, separators=(",", ":")))
                             if state_data["revision"] < 1 or not isinstance(data["request_id"], str): raise ValueError
+                            log.info("Connect playback claim received")
                             if not await run_in_threadpool(track_exists, identity.account_id, state_data["track_id"]):
+                                log.info("Connect playback claim rejected: track unavailable")
                                 await send({"type": "error", "code": "track_unavailable"}); continue
                             state = PlaybackState(device_id, state_data["track_id"], state_data["position_seconds"], state_data["playing"], state_data["revision"], state_data["repeat"])
                             revision = await run_in_threadpool(
                                 states.claim, identity, state, state.revision - 1, data["request_id"],
                                 channel=events.channel(identity.account_id), connection_id=connection_id,
+                            )
+                            log.info(
+                                "Connect playback claim %s",
+                                "accepted" if revision else "rejected: stale state",
                             )
                             await send({"type": "claim_ack", "revision": int(revision)} if revision else {"type": "error", "code": "stale_state"})
                             continue
@@ -288,8 +294,8 @@ def build_router(*, enabled, allowed_origins, websocket_url, user_store, session
             await asyncio.gather(*pending, return_exceptions=True)
             for task in done:
                 if task.exception(): raise task.exception()
-        except Exception:
-            log.info("Connect socket closed")
+        except Exception as exc:
+            log.warning("Connect socket handler failed (%s)", type(exc).__name__)
             await close(1011)
         finally:
             try:
