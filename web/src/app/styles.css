@@ -2547,7 +2547,7 @@ button:focus-visible{
   .now-extra{ width:auto; flex:0 1 auto; justify-content:flex-end; gap:clamp(1px,.25vw,4px); }
   .transport{ width:100%; max-width:680px; }
   .transport-btns{ min-width:0; flex-wrap:nowrap; }
-  .transport-btns.remote-controls{ flex:0 1 186px; }
+  .transport-btns.remote-controls{ flex:0 0 auto; }
   .now-extra .icon-btn{ flex:0 0 auto; }
   .vol-wrap{ width:110px; min-width:52px; flex:0 1 110px; }
 }
@@ -2946,4 +2946,27 @@ dialog.mobile-player::backdrop, dialog.lyrics-overlay::backdrop{ background:tran
   .nowbar .now-extra{ gap:2px; }
   .nowbar .now-extra .icon-btn{ width:32px; height:36px; flex:0 0 auto; }
   .nowbar .now-remote-status{ font-size:10px; }
+}
+
+
+/* Remote transport is a child of a column flexbox: its basis is height,
+   not width. Keep the compact bar inside the tablet viewport. */
+@media (min-width:641px){
+  .nowbar.remote-playing{
+    bottom:max(12px, env(safe-area-inset-bottom, 0px));
+    grid-template-columns:minmax(0,1fr) minmax(160px,1.3fr) auto;
+  }
+  .nowbar.remote-playing .transport{ min-height:0; gap:4px; }
+  .nowbar.remote-playing .transport-btns.remote-controls{
+    display:flex; flex:0 0 auto; width:auto; gap:8px;
+  }
+  .nowbar.remote-playing .transport-btns .tbtn:first-child,
+  .nowbar.remote-playing .transport-btns .tbtn:last-child,
+  .nowbar.remote-playing .now-fav,
+  .nowbar.remote-playing .now-extra .icon-btn:not(.player-control-lyrics):not(.player-control-mute),
+  .nowbar.remote-playing .now-extra .sleep-timer-control{ display:none; }
+  .nowbar.remote-playing .transport-btns .tbtn{ flex:0 0 34px; width:34px; height:34px; max-width:none; }
+  .nowbar.remote-playing .transport-btns .tbtn-play{ flex:0 0 40px; width:40px; height:40px; max-width:none; }
+  .nowbar.remote-playing .seek-row{ flex:0 0 auto; }
+  .nowbar.remote-playing.glass{ background:rgba(var(--surface-rgb),.72); }
 }
