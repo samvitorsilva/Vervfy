@@ -176,7 +176,7 @@ export class ConnectClient {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ device_id: this.id, device_type: deviceType() }),
       }, { csrf: true, retryCsrfOnForbidden: true }));
-      this.publish({ ticketStatus: "issued", ticketHttpStatus: response.status, lastError: null });
+      this.publish({ ticketStatus: "issued", ticketHttpStatus: response.status });
       const data: unknown = await response.json();
       if (!isRecord(data) || typeof data.ticket !== "string" || data.ticket.length > 128) throw new Error("Invalid Connect ticket");
       if (this.stopped) return;
@@ -193,6 +193,7 @@ export class ConnectClient {
       };
       socket.onclose = (event) => {
         if (this.socket === socket) this.socket = null;
+        this.claimPending = false;
         if (!this.stopped) {
           this.publish({
             claimStatus: this.state.claimStatus === "pending" ? "unconfirmed" : this.state.claimStatus,
@@ -256,7 +257,6 @@ export class ConnectClient {
         positionSeconds: state && typeof state.position_seconds === "number" ? state.position_seconds : 0,
         repeat: state && ["off", "all", "one"].includes(String(state.repeat)) ? state.repeat as RepeatMode : "off",
         helloReceived: true,
-        lastError: null,
       });
       if (this.owner === this.id && state && (state.repeat === "off" || state.repeat === "all" || state.repeat === "one")) {
         usePlayerStore.getState().setRepeat(state.repeat);
@@ -279,7 +279,10 @@ export class ConnectClient {
         this.publish({ revision: this.revision });
       }
       this.claimPending = false;
-      if (value.type === "claim_ack") this.publish({ claimStatus: "accepted", lastError: null });
+      this.publish({
+        claimStatus: value.type === "claim_ack" || this.owner === this.id ? "accepted" : this.state.claimStatus,
+        lastError: null,
+      });
       return;
     }
     if (value.type === "error") {
@@ -394,7 +397,7 @@ export class ConnectClient {
         position_seconds: position, playing, repeat,
       });
       if (this.claimPending) {
-        this.publish({ claimStatus: "pending", lastError: null });
+        this.publish({ claimStatus: "pending" });
         this.lastSyncAt = Date.now();
       } else {
         this.publish({ claimStatus: "unconfirmed", lastError: "claim_not_sent" });
