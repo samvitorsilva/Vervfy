@@ -139,11 +139,11 @@ export class ConnectClient {
       const config: unknown = await response.json();
       if (this.stopped || generation !== this.generation) return;
       if (!isRecord(config)) {
-        this.publish({ ...EMPTY, lastError: "config_invalid" });
+        this.finishStartup({ ...EMPTY, lastError: "config_invalid" });
         return;
       }
       if (config.enabled !== true || typeof config.websocket_url !== "string") {
-        this.publish({ ...EMPTY, lastError: config.enabled === false ? "connect_disabled" : "config_invalid" });
+        this.finishStartup({ ...EMPTY, lastError: config.enabled === false ? "connect_disabled" : "config_invalid" });
         return;
       }
       const url = new URL(config.websocket_url);
@@ -191,8 +191,20 @@ export class ConnectClient {
           this.stopped = true;
           void this.start();
         }, delay);
+      } else {
+        this.finishStartup({
+          ...EMPTY,
+          lastError: error instanceof ApiError ? `config_http_${error.status}` : "config_network_error",
+        });
       }
     }
+  }
+
+  private finishStartup(state: ConnectState): void {
+    this.stopped = true;
+    this.cleanupSession?.();
+    this.cleanupSession = null;
+    this.publish(state);
   }
 
   private async connect(url: string): Promise<void> {
