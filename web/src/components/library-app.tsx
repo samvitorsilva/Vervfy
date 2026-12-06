@@ -18,6 +18,7 @@ import type { Account, LibraryState } from "@/lib/api/types";
 import LogoutButton from "@/components/auth/logout-button";
 import { SESSION_ENDED } from "@/lib/session-events";
 import { invalidatePrivateArtworkForTrack } from "@/lib/private-artwork-cache";
+import { trackThumbnailUrl } from "@/lib/artwork-url";
 import { AudioLease } from "@/lib/audio-lease";
 import AccountSettings from "@/components/account-settings";
 import ArtistExplorer, { artistNames } from "@/components/artist-explorer";
@@ -195,17 +196,6 @@ function GeneratedAura({ seed, className = "" }: { seed: string; className?: str
 
 const FALLBACK_ART = generateAura("Unknown song");
 const ArtworkAccountContext = createContext<string | null>(null);
-
-function trackThumbnailUrl(src: string, size: number): string {
-  try {
-    const url = new URL(src, "https://vervfy.invalid");
-    if (!/^\/api\/tracks\/[^/]+\/cover$/.test(url.pathname)) return src;
-    url.searchParams.set("size", String(size));
-    return src.startsWith("/") ? `${url.pathname}${url.search}` : url.href;
-  } catch {
-    return src;
-  }
-}
 
 function coverUrlForTrack(
   track: Pick<ServerTrack, "artist" | "album" | "title" | "cover_url" | "cover_source" | "has_cover">,

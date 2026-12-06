@@ -173,13 +173,15 @@ async function loadArtwork(accountId: string, source: string, id: string, url: U
   const blob = await response.blob();
   if (!blob.size) return null;
   if (generation === cacheGeneration && blob.size <= MAX_ENTRY_BYTES) {
-    await writeEntry({
+    void writeEntry({
       id,
       accountId,
       source: `${url.pathname}${url.search}`,
       blob,
       size: blob.size,
       savedAt: Date.now(),
+    }).catch((error: unknown) => {
+      console.warn("Could not save private artwork to the browser cache.", error);
     });
   }
   return blob;

@@ -5,6 +5,7 @@ import Modal from "@/components/modal";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import { apiFetch } from "@/lib/api/client";
+import { trackThumbnailUrl } from "@/lib/artwork-url";
 import { usePlayerStore, type ListMode, type TrackRecord } from "@/store/player-store";
 import { useLanguage } from "@/lib/i18n";
 
@@ -37,7 +38,7 @@ interface ArtistImageInfo {
   pending: boolean;
 }
 
-function coverUrlsForArtist(artist: Artist): string[] {
+function coverUrlsForArtist(artist: Artist, size: number): string[] {
   const covers: string[] = [];
   const seen = new Set<string>();
   for (const track of artist.tracks) {
@@ -54,7 +55,7 @@ function coverUrlsForArtist(artist: Artist): string[] {
       : `track:${track.coverUrl}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    covers.push(track.coverUrl);
+    covers.push(trackThumbnailUrl(track.coverUrl, size));
     if (covers.length === 4) break;
   }
   return covers;
@@ -120,12 +121,14 @@ function ArtistAvatar({
   userPhotoUrl,
   artistImageUrl,
   coverUrls,
+  priority = false,
 }: {
   name: string;
   className: string;
   userPhotoUrl?: string | null;
   artistImageUrl?: string | null;
   coverUrls: string[];
+  priority?: boolean;
 }) {
   const candidates = useMemo(
     () =>
@@ -180,7 +183,8 @@ function ArtistAvatar({
         className={`${className} artist-avatar-image${loaded.includes(active.url) ? " is-loaded" : ""}`}
         src={active.url}
         alt={name}
-        loading="lazy"
+        loading={priority ? "eager" : "lazy"}
+        fetchPriority={priority ? "high" : "auto"}
         decoding="async"
         onLoad={() => markLoaded(active.url)}
         onError={() => markFailed(active.url)}
@@ -198,13 +202,14 @@ function ArtistAvatar({
         role="img"
         aria-label={name}
       >
-        {covers.slice(0, 4).map((url) => (
+        {covers.slice(0, 4).map((url, index) => (
           <img
             className={`artist-avatar-image${loaded.includes(url) ? " is-loaded" : ""}`}
             src={url}
             alt=""
             key={url}
-            loading="lazy"
+            loading={priority ? "eager" : "lazy"}
+            fetchPriority={priority && index === 0 ? "high" : "auto"}
             decoding="async"
             onLoad={() => markLoaded(url)}
             onError={() => markFailed(active.url)}
@@ -442,7 +447,7 @@ export default function ArtistExplorer({
                     : null
                 }
                 artistImageUrl={smallArtistImageUrl(imageInfo?.image_url)}
-                coverUrls={coverUrlsForArtist(artist)}
+                coverUrls={coverUrlsForArtist(artist, 128)}
                 onOpen={openArtist}
               />
               <button
@@ -485,7 +490,7 @@ export default function ArtistExplorer({
     ? artistPhotoUrl(currentArtist.name, photoVersion)
     : null;
   const audioDbPhotoUrl = safeExternalUrl(imageInfo?.image_url);
-  const artistCovers = coverUrlsForArtist(currentArtist);
+  const artistCovers = coverUrlsForArtist(currentArtist, 256);
   const facts = ([
     [t("Genre"), activeProfile?.genre],
     [t("Style"), activeProfile?.style],
@@ -604,6 +609,7 @@ export default function ArtistExplorer({
             userPhotoUrl={photoPreview ?? userPhotoUrl}
             artistImageUrl={audioDbPhotoUrl}
             coverUrls={artistCovers}
+            priority
           />
         </figure>
         <div className="artist-hero-meta">

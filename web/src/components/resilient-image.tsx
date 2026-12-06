@@ -38,7 +38,7 @@ export default function ResilientImage({
         setNearViewport(true);
         observer.disconnect();
       },
-      { rootMargin: "160px" },
+      { rootMargin: "400px" },
     );
     observer.observe(element);
     return () => observer.disconnect();

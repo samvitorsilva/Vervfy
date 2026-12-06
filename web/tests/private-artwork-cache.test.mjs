@@ -7,6 +7,18 @@ import {
   MAX_ACCOUNT_ARTWORK_CACHE_BYTES,
   planArtworkCacheWrite,
 } from "../src/lib/private-artwork-cache.ts";
+import { trackThumbnailUrl } from "../src/lib/artwork-url.ts";
+
+test("track artwork URLs request display-sized thumbnails without losing version keys", () => {
+  assert.equal(
+    trackThumbnailUrl("/api/tracks/track-one/cover?v=3", 128),
+    "/api/tracks/track-one/cover?v=3&size=128",
+  );
+  assert.equal(
+    trackThumbnailUrl("https://images.example/artist.jpg", 128),
+    "https://images.example/artist.jpg",
+  );
+});
 
 test("artwork cache keys stay separate for each account", () => {
   const source = "/api/tracks/track-one/cover?size=128";
