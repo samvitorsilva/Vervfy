@@ -12,6 +12,8 @@ import "./auth.css";
 import "./theme.css";
 import "./tailwind.css";
 
+const brandAssetVersion = "20261206";
+
 export const metadata: Metadata = {
   metadataBase: siteUrl,
   title: {
@@ -24,10 +26,10 @@ export const metadata: Metadata = {
   },
   icons: {
     icon: [
-      { url: "/gemini-svg.svg", type: "image/svg+xml" },
-      { url: "/brand-icon-192.png", sizes: "192x192", type: "image/png" },
+      { url: `/gemini-svg.svg?v=${brandAssetVersion}`, type: "image/svg+xml" },
+      { url: `/icon-192.png?v=${brandAssetVersion}`, sizes: "192x192", type: "image/png" },
     ],
-    apple: [{ url: "/brand-icon-180.png", sizes: "180x180", type: "image/png" }],
+    apple: [{ url: `/apple-icon.png?v=${brandAssetVersion}`, sizes: "180x180", type: "image/png" }],
   },
   applicationName: "Vervfy",
   appleWebApp: {

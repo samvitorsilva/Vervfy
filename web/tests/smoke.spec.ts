@@ -124,8 +124,8 @@ test("public routes have useful metadata, a working footer, and a branded 404", 
   const manifest = await manifestResponse.json();
   expect(manifest.icons).toEqual(
     expect.arrayContaining([
-      expect.objectContaining({ src: "/icon-192.png", sizes: "192x192" }),
-      expect.objectContaining({ src: "/icon-512.png", sizes: "512x512" }),
+      expect.objectContaining({ src: "/icon-192.png?v=20261206", sizes: "192x192" }),
+      expect.objectContaining({ src: "/icon-512.png?v=20261206", sizes: "512x512" }),
     ]),
   );
   for (const iconPath of ["/favicon.ico", "/apple-icon.png", "/icon-192.png", "/icon-512.png"]) {

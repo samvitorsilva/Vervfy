@@ -21,6 +21,6 @@ export function brandIcon(size: number): ImageResponse {
         <path fill="#030B12" d="M616 345 L665 313 V444 L616 500 Z M701 285 L750 253 V394 L701 451 Z M786 226 L836 193 V367 L786 440 Z" />
       </svg>
     ),
-    { width: size, height: size, headers: { "Cache-Control": "public, max-age=3600" } },
+    { width: size, height: size, headers: { "Cache-Control": "public, max-age=0, must-revalidate" } },
   );
 }
