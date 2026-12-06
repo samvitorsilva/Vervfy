@@ -1321,6 +1321,10 @@ span.artist-photo{
 
 .transport{ flex:1 1 0; min-width:0; display:flex; flex-direction:column; align-items:center; gap:8px; max-width:680px; margin:0 auto; }
 .transport-btns{ display:flex; align-items:center; gap:4px; }
+.transport-btns.remote-controls{ display:grid; grid-template-columns:repeat(5,34px); align-items:center; justify-content:center; gap:4px; }
+.transport-btns.remote-controls::before{ content:""; width:34px; height:34px; }
+.transport-btns.remote-controls .tbtn{ justify-self:center; }
+.transport-btns.remote-controls .tbtn-play{ grid-column:3; grid-row:1; }
 .tbtn{
   width:34px; height:34px; border-radius:50%;
   display:flex; align-items:center; justify-content:center; color:var(--text);
@@ -2142,6 +2146,8 @@ span.artist-photo{
   .now-fav svg{ width:14px; height:14px; }
   .transport{ min-width:0; flex:1 1 0; gap:2px; }
   .transport-btns{ gap:0; }
+  .transport-btns.remote-controls{ grid-template-columns:repeat(5,30px); gap:0; }
+  .transport-btns.remote-controls::before{ width:30px; height:30px; }
   .transport-btns .tbtn:first-child, .transport-btns .tbtn:last-child{ display:none; }
   .tbtn{ width:30px; height:30px; }
   .tbtn-play{ width:36px; height:36px; }
@@ -2249,8 +2255,8 @@ span.artist-photo{
   body:has(#nowbar:not(.hidden)) .side-panel{ padding-bottom:var(--mobile-player-clear); }
 }
 @media (max-width:480px){
-  /* Keep lyrics, offline download, cover info, and mute available on narrow phones; hide queue and sleep timer to save width. */
-  .now-extra .icon-btn:not(.player-control-cover-info):not(.player-control-lyrics):not(.player-control-offline):not(.player-control-mute):not(.connect-device-trigger){ display:none; }
+  /* Keep queue and essential playback controls available on narrow phones. */
+  .now-extra .icon-btn:not(.player-control-cover-info):not(.player-control-lyrics):not(.player-control-queue):not(.player-control-offline):not(.player-control-mute):not(.connect-device-trigger){ display:none; }
   .now-track{ width:min(44%, 150px); }
   .view-count{ display:none; }
   .artist-info, .artist-hero{ padding-inline:16px; }
