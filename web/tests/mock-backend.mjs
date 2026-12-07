@@ -1,7 +1,8 @@
 import { createServer } from "node:http";
 
-const port = 8100;
-const mediaOrigin = process.env.VERVFY_MOCK_SECURE_MEDIA === "1" ? "https://audio-test.supabase.co" : "http://127.0.0.1:8100";
+let port = Number(process.env.PORT ?? 8100);
+const frontendOrigin = process.env.TEST_FRONTEND_ORIGIN ?? "http://127.0.0.1:3100";
+const mediaOrigin = process.env.VERVFY_MOCK_SECURE_MEDIA === "1" ? "https://audio-test.supabase.co" : `http://127.0.0.1:${port}`;
 const testCookie = "auralis_session=authenticated";
 const csrfToken = "playwright-csrf-token";
 const sampleRate = 22_050;
@@ -29,7 +30,7 @@ for (let index = 0; index < sampleCount; index += 1) {
 let playlists = [];
 let tracks = [];
 let listens = [];
-let rateLimitedUploads = 1;
+let rateLimitedUploads = 0;
 let artistPhotoSource = "none";
 let signedAudioUrlVersion = 0;
 let expireNextMediaUrl = false;
@@ -103,6 +104,10 @@ function listeningPeriod(start, end) {
 
 const server = createServer(async (request, response) => {
   const url = new URL(request.url ?? "/", `http://127.0.0.1:${port}`);
+  if (url.pathname === `/__health/${process.env.TEST_INSTANCE_ID}`) {
+    json(response, 200, { instance: process.env.TEST_INSTANCE_ID, port });
+    return;
+  }
   if (url.pathname === "/__health") {
     send(response, 200, "ok");
     return;
@@ -111,7 +116,7 @@ const server = createServer(async (request, response) => {
   if (url.pathname === "/__test/short-lived-media" && request.method === "POST") {
     const token = `expiry-test-${++signedAudioUrlVersion}`;
     mediaDeadlines.set(token, Date.now() + 1500);
-    json(response, 200, { url: `http://127.0.0.1:8100/storage/v1/object/sign/songs/playwright-track-1.wav?token=${token}` });
+    json(response, 200, { url: `${mediaOrigin}/storage/v1/object/sign/songs/playwright-track-1.wav?token=${token}` });
     return;
   }
   if (url.pathname === "/__test/expire-issued-media" && request.method === "POST") {
@@ -146,7 +151,7 @@ const server = createServer(async (request, response) => {
       expireNextMediaUrl = false;
     }
     const corsHeaders = {
-      "Access-Control-Allow-Origin": "http://127.0.0.1:3100",
+      "Access-Control-Allow-Origin": frontendOrigin,
       "Access-Control-Expose-Headers": "Accept-Ranges, Content-Length, Content-Range",
       "Accept-Ranges": "bytes",
       "Content-Type": "audio/wav",
@@ -212,7 +217,7 @@ const server = createServer(async (request, response) => {
     playlists = [];
     tracks = [];
     listens = [];
-    rateLimitedUploads = 1;
+    rateLimitedUploads = 0;
     artistPhotoSource = "none";
     signedAudioUrlVersion = 0;
     expireNextMediaUrl = false;
@@ -587,4 +592,7 @@ const server = createServer(async (request, response) => {
   json(response, 404, { detail: "Not found" });
 });
 
-server.listen(port, "127.0.0.1");
+server.listen(port, "127.0.0.1", () => {
+  port = server.address().port;
+  process.stdout.write(`TEST_FIXTURE_READY ${process.env.TEST_INSTANCE_ID} ${port}\n`);
+});

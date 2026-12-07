@@ -9,7 +9,7 @@ async function library(page: Page, listeningOverrides: Record<string, unknown> =
   let deletes = 0;
   let block = false;
   let release: (() => void) | undefined;
-  await page.context().addCookies([{ name: "auralis_session", value: "test-hint-only", url: "http://127.0.0.1:3100" }]);
+  await page.context().addCookies([{ name: "auralis_session", value: "test-hint-only", url: process.env.PLAYWRIGHT_BASE_URL ?? "http://127.0.0.1:3100" }]);
   await page.route("**/api/**", async (route) => {
     const path = new URL(route.request().url()).pathname;
     if (path === "/api/me") return route.fulfill({ json: { id: "account-one", username: "Tester", has_password: true } });

@@ -938,7 +938,7 @@ export default function AccountSettings({
           <div className="acct-security-item">
             <div className="acct-setting-copy">
               <h3>{t("Google account")}</h3>
-              <p>{t(account.google_linked ? "Google is linked to this account." : "Google is not linked.")}</p>
+              <p>{t(account.google_linked ? "Google is linked to this account and can be used to sign in." : "Google is not linked.")}</p>
             </div>
             <div className="acct-security-action">
               {account.google_linked && account.has_password ? (

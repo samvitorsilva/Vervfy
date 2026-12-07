@@ -64,6 +64,10 @@ class SupabaseACLTests(unittest.TestCase):
         cls.checked_before_0029 = False
 
         def intercepted_upgrade(config, revision, *args, **kwargs):
+            # This fixture installs ACLs at 0028 before advancing to head.
+            # Skip the shared fixture's newer intermediate upgrade checks.
+            if revision in {"0040_atomic_artwork_tombstones", "0041_user_storage_quota"}:
+                return
             if revision != "head":
                 return original_upgrade(config, revision, *args, **kwargs)
 
@@ -158,6 +162,10 @@ class UnauthorizedPrivilegeTests(unittest.TestCase):
         cls.rejection_cases = []
 
         def intercepted_upgrade(config, revision, *args, **kwargs):
+            # This fixture installs ACLs at 0028 before advancing to head.
+            # Skip the shared fixture's newer intermediate upgrade checks.
+            if revision in {"0040_atomic_artwork_tombstones", "0041_user_storage_quota"}:
+                return
             if revision != "head":
                 return original_upgrade(config, revision, *args, **kwargs)
 

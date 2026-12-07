@@ -26,6 +26,12 @@ redis_client = _redis_client
 
 @pytest.fixture
 def route_db(pg, monkeypatch):
+    import account_transactions
+    import passkey_enrollment
+    monkeypatch.setattr(server, "passkeys", p)
+    monkeypatch.setattr(server, "passkey_schema", s)
+    monkeypatch.setattr(server, "account_transactions", account_transactions)
+    monkeypatch.setattr(server, "passkey_enrollment", passkey_enrollment)
     engine, name = pg
 
     def tenant_session(user_id):

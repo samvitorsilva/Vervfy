@@ -3,7 +3,17 @@ import { expect, test, type Locator, type Page, type Route } from "@playwright/t
 const username = process.env.PLAYWRIGHT_USERNAME;
 const password = process.env.PLAYWRIGHT_PASSWORD;
 const externalBackend = Boolean(process.env.PLAYWRIGHT_BACKEND_URL);
-const externalApp = Boolean(process.env.PLAYWRIGHT_BASE_URL);
+const externalApp = Boolean(process.env.PLAYWRIGHT_EXTERNAL_APP);
+const mockBackend = process.env.PLAYWRIGHT_MOCK_BACKEND_URL ?? "http://127.0.0.1:8100";
+
+test.beforeEach(async ({ context }) => {
+  if (!externalBackend && !externalApp && process.env.PLAYWRIGHT_USE_PRODUCTION_SERVER === "1") {
+    await context.route("https://audio-test.supabase.co/**", async route => {
+      const response = await route.fetch({ url: route.request().url().replace("https://audio-test.supabase.co", mockBackend) });
+      await route.fulfill({ response });
+    });
+  }
+});
 
 function makeWav(seconds = 6): Buffer {
   const sampleRate = 22_050;
@@ -143,9 +153,16 @@ test("public routes have useful metadata, a working footer, and a branded 404", 
 });
 
 test("account settings expose privacy requests and clear cached lyrics on deletion", async ({
-  page, baseURL,
+  page,
 }) => {
+  const baseURL = process.env.PLAYWRIGHT_INTERNAL_BASE_URL ?? String(test.info().project.use.baseURL);
   await page.route(/^https:\/\//, route => route.abort());
+  await page.route("**/api/me", route => route.fulfill({ json: {
+    id: "playwright-user", username: "playwright", email: "playwright@example.test",
+    has_password: true, google_linked: false, google_oauth_enabled: false,
+    created_at: 1700000000, photo_url: "/api/account/photo", track_count: 0,
+  } }));
+  await page.route("**/api/config", route => route.fulfill({ json: { lyrics_provider_lrclib: true } }));
   await page.context().addCookies([
     { name: "vervfy_playwright_session", value: "authenticated", url: baseURL! },
     { name: "auralis_session", value: "test-ui-hint", url: baseURL! },
@@ -2220,7 +2237,7 @@ test("playback refreshes an expired signed Storage URL once", async ({ page }) =
   await page.getByRole("button", { name: "Log in" }).click();
   await expect(page).toHaveURL(/\/$/);
 
-  await page.request.post("http://127.0.0.1:8100/__test/expire-next-media");
+  await page.request.post(`${mockBackend}/__test/expire-next-media`);
   const trackCard = await loadMockPlaybackTrack(page, "expired-url", 51);
 
   let expiredSignedUrlResponses = 0;
@@ -2279,7 +2296,7 @@ test("playback recovers from a transient media request failure without changing 
   await page.getByRole("button", { name: "Log in" }).click();
   await expect(page).toHaveURL(/\/$/);
   const trackCard = await loadMockPlaybackTrack(page, "transient-network", 52);
-  await page.request.post("http://127.0.0.1:8100/__test/fail-media", {
+  await page.request.post(`${mockBackend}/__test/fail-media`, {
     data: { count: 1 },
   });
 
@@ -2373,7 +2390,7 @@ test("playback gives up after its bounded network retries", async ({ page }) => 
   await page.getByRole("button", { name: "Log in" }).click();
   await expect(page).toHaveURL(/\/$/);
   const trackCard = await loadMockPlaybackTrack(page, "unavailable-network", 54);
-  await page.request.post("http://127.0.0.1:8100/__test/fail-media", {
+  await page.request.post(`${mockBackend}/__test/fail-media`, {
     data: { count: 10 },
   });
 
@@ -2512,6 +2529,10 @@ test("mock-backend login, upload, playback, seeking, playlist, and Range flow", 
     "This deterministic full-flow test uses the local mock backend.",
   );
   test.setTimeout(420_000);
+  await page.route("https://audio-test.supabase.co/**", async route => {
+      const response = await route.fetch({ url: route.request().url().replace("https://audio-test.supabase.co", mockBackend) });
+    await route.fulfill({ response });
+  });
   const wav = makeWav(1);
   const hydrationErrors: string[] = [];
   page.on("console", (message) => {

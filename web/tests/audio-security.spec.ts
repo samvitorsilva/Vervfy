@@ -1,4 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
+const mockBackend = process.env.PLAYWRIGHT_MOCK_BACKEND_URL ?? "http://127.0.0.1:8100";
 
 test.beforeEach(() => {
   test.skip(Boolean(process.env.PLAYWRIGHT_BASE_URL || process.env.PLAYWRIGHT_BACKEND_URL), "Synthetic local servers only; never run these mutations against a remote service.");
@@ -8,7 +9,7 @@ async function library(page: Page, leaseEndpoint = "/api/tracks/playwright-track
   // Keep the production CSP intact. This synthetic HTTPS host never leaves the
   // test harness; its requests are fulfilled from our loopback fixture server.
   await page.context().route("https://audio-test.supabase.co/**", async route => {
-    const response = await route.fetch({ url: route.request().url().replace("https://audio-test.supabase.co", "http://127.0.0.1:8100") });
+    const response = await route.fetch({ url: route.request().url().replace("https://audio-test.supabase.co", mockBackend) });
     await route.fulfill({ response });
   });
   await page.route("**/api/tracks", route => route.fulfill({ json: { tracks: [{
@@ -102,7 +103,7 @@ test("B2 offline playback unlocks saved bytes until local logout", async ({ page
     provider: "b2", url: object + "/content?signature=mock&purpose=" + (new URL(route.request().url()).searchParams.get("purpose") ?? "playback"), serverTime: 100, expiresAt: 160,
   } }));
   await page.route("**" + object + "/content?*", async route => {
-    const media = await route.fetch({ url: "http://127.0.0.1:8100/storage/v1/object/sign/songs/playwright-track-1.wav?token=local-b2-fixture", maxRedirects: 0 });
+    const media = await route.fetch({ url: `${mockBackend}/storage/v1/object/sign/songs/playwright-track-1.wav?token=local-b2-fixture`, maxRedirects: 0 });
     await route.fulfill({ response: media });
   });
   await library(page, "/api/tracks/playwright-track-1/playback-lease");
@@ -123,7 +124,7 @@ test("B2 offline playback unlocks saved bytes until local logout", async ({ page
 });
 
 test("real HTTP Range requests reject the same capability after wall-clock expiry", async ({ request }) => {
-  const issued = await request.post("http://127.0.0.1:8100/__test/short-lived-media");
+  const issued = await request.post(`${mockBackend}/__test/short-lived-media`);
   const { url } = await issued.json();
   const before = await request.get(url, { headers: { Range: "bytes=0-1", "Cache-Control": "no-cache" } });
   expect(before.status()).toBe(206);
@@ -170,7 +171,7 @@ test("legacy bytes remain playable through authenticated application streaming",
   await library(page);
   await page.route("**/playback-lease", route => route.fulfill({ status: 409, json: { detail: "Legacy audio" } }));
   await page.route("**/api/tracks/playwright-track-1/stream", async route => {
-    const response = await route.fetch({ url: "http://127.0.0.1:8100/storage/v1/object/sign/songs/playwright-track-1.wav?token=legacy-fixture" });
+    const response = await route.fetch({ url: `${mockBackend}/storage/v1/object/sign/songs/playwright-track-1.wav?token=legacy-fixture` });
     await route.fulfill({ response });
   });
   await page.getByRole("button", { name: "Play Security fixture", exact: true }).click();
@@ -186,7 +187,7 @@ test("three successive expired media requests recover on the same track with bou
   await expect.poll(async () => (await audioState(page)).time).toBeGreaterThan(0);
   for (let cycle = 0; cycle < 3; cycle++) {
     const before = leases;
-    await request.post("http://127.0.0.1:8100/__test/expire-issued-media");
+    await request.post(`${mockBackend}/__test/expire-issued-media`);
     await page.locator("audio").evaluate((e: HTMLAudioElement) => { e.load(); void e.play().catch(() => {}); });
     await expect.poll(() => leases).toBe(before + 1);
     await expect.poll(async () => (await audioState(page)).time).toBeGreaterThan(0);

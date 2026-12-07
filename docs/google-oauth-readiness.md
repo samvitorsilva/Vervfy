@@ -51,6 +51,9 @@ and requires signing into the existing account and explicitly linking Google.
 Do not create a duplicate account, overwrite profile data, or reveal the existing
 account's username or login methods in the conflict response. Already-linked
 identities are resolved by `(issuer, subject)`, not by their current email claim.
+After linking, Google sign-in authenticates the existing Vervfy account associated
+with that provider identity; the account's username and password login remain
+available as well.
 
 Prevent removal of the last login method, enforcing this invariant transactionally
 so concurrent credential changes cannot strand an account. Unlinking requires

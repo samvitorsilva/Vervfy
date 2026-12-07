@@ -1366,7 +1366,7 @@ span.artist-photo{
 .seek-fill{ position:absolute; left:0; top:0; bottom:0; background:linear-gradient(90deg, var(--accent), var(--accent)); border-radius:99px; transition:width 250ms linear; }
 .seek-thumb{
   position:absolute; top:50%; width:13px; height:13px; border-radius:50%;
-  background:var(--text); transform:translate(-50%,-50%); opacity:0; transition:opacity var(--dur-fast);
+  background:var(--text); transform:translate(-50%,-50%); opacity:0; transition:left 250ms linear, opacity var(--dur-fast);
   box-shadow:0 0 0 4px rgba(var(--accent-rgb),.18), 0 2px 8px rgba(0,0,0,.35);
 }
 .seek:hover .seek-thumb{ opacity:1; }
