@@ -656,6 +656,8 @@ class B2ApplicationIntegrationTests(unittest.TestCase):
             id="fallback-track", title="Song", artist="Artist", album="Album",
             duration=1, custom_lyrics=None, has_cover=True,
             cover_source="embedded", cover_url=None, media_version=uuid.uuid4(),
+            embedded_cover_data=b"synthetic-embedded-art", cover_checked_at=None,
+            embedded_cover_checked=True,
         )
         library = SimpleNamespace(
             add_upload_file=Mock(return_value=track), get=Mock(return_value=track)
@@ -668,7 +670,6 @@ class B2ApplicationIntegrationTests(unittest.TestCase):
             patch.object(server, "_upload_preflight", return_value=("fallback-track", 0, 0, False)),
             patch.object(server, "async_uploads", False),
             patch.object(server, "schedule_cover_resolution"),
-            patch("cover_art.embedded_cover", return_value=b"synthetic-embedded-art"),
             patch.dict("os.environ", {
                 "VERVFY_B2_ENABLED": "1", "VERVFY_B2_ACCOUNT_ALLOWLIST": "some-other-account",
             }),

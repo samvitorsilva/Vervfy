@@ -48,7 +48,7 @@ EXECUTABLE_UPLOAD_SUFFIXES = {
 BytesLike = bytes | bytearray | memoryview
 @dataclass
 class Track:
-    id: str; filename: str; title: str; artist: str; album: str; duration: float; has_cover: bool; cover_source: str | None; custom_lyrics: str | None; audio_data: bytes; cover_data: bytes; cover_path: str | None; cover_url: str | None; media_version: uuid.UUID | None = None
+    id: str; filename: str; title: str; artist: str; album: str; duration: float; has_cover: bool; cover_source: str | None; custom_lyrics: str | None; audio_data: bytes; cover_data: bytes; cover_path: str | None; cover_url: str | None; media_version: uuid.UUID | None = None; cover_checked_at: datetime | None = None; embedded_cover_data: bytes | None = None; embedded_cover_checked: bool = False
 
 
 class UploadQuotaExceeded(RuntimeError):
@@ -269,6 +269,7 @@ class Library:
             row.cover_path,
             row.cover_url,
             row.media_version,
+            row.cover_checked_at,
         )
 
     def list_tracks(self):
@@ -549,7 +550,12 @@ class Library:
                 # overwrite: retain that sidecar for explicit recovery instead.
                 job.processing_token = chosen.media_version if duplicate is None else None
             s.commit()
-            return self._track(chosen)
+            track = self._track(chosen)
+            if duplicate is None:
+                track.embedded_cover_checked = True
+                if has_cover:
+                    track.embedded_cover_data = output.getvalue()
+            return track
 
     def _find_duplicate_recording(
         self, session, title: str, artist: str, duration: float
@@ -988,7 +994,16 @@ class Library:
             TrackRecord.id == track_id,
             TrackRecord.user_id == self.user_id,
         )
-        if not force:
+        if force:
+            # Force skips the normal 24-hour cooldown, while this short claim
+            # window still deduplicates simultaneous requests across workers.
+            statement = statement.where(
+                or_(
+                    TrackRecord.cover_checked_at.is_(None),
+                    TrackRecord.cover_checked_at <= now - timedelta(seconds=60),
+                )
+            )
+        else:
             statement = statement.where(
                 or_(
                     TrackRecord.cover_checked_at.is_(None),

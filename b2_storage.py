@@ -410,6 +410,19 @@ class PostgresLedger:
             raise B2Error("Track artwork unavailable")
         return Object(**row)
 
+    def existing_track_artwork(self, owner, track_id):
+        """Return the current ready artwork mapping, if one is visible."""
+        try:
+            with self.engine.begin() as c:
+                self._set_actor(c, owner)
+                row = c.execute(
+                    sa.text("SELECT * FROM vervfy_b2.get_track_artwork(:track)"),
+                    {"track": track_id},
+                ).mappings().one_or_none()
+        except DBAPIError as exc:
+            self._translate_policy_error(exc)
+        return Object(**row) if row is not None else None
+
     def reset_track_artwork(self, owner, track_id):
         try:
             with self.engine.begin() as c:
@@ -753,6 +766,9 @@ class B2StorageAdapter:
 
     def reset_track_artwork(self, owner, track_id):
         self.ledger.reset_track_artwork(owner, track_id)
+
+    def existing_track_artwork(self, owner, track_id):
+        return self.ledger.existing_track_artwork(owner, track_id)
 
     def publish_artwork_tombstone(self, owner, track_id, expected_version):
         self.ledger.reset_track_artwork_if_version(owner, track_id, expected_version)

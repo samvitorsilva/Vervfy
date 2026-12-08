@@ -382,6 +382,7 @@ class ResolveCoverChainTests(unittest.TestCase):
         library.embedded_cover.return_value = _jpeg_bytes()
         audio_adapter = object()
         artwork_adapter = MagicMock()
+        artwork_adapter.existing_track_artwork.return_value = None
 
         async def call_inline(function, *args, **kwargs):
             return function(*args, **kwargs)
@@ -418,6 +419,60 @@ class ResolveCoverChainTests(unittest.TestCase):
         )
         library.set_resolved_cover.assert_not_called()
 
+    def test_upload_checked_embedded_cover_skips_audio_range_lookup(self) -> None:
+        track = MagicMock(
+            id="uploaded-track", title="Song", artist="Artist", album="Album",
+            cover_source="generated", has_cover=False, media_version="version-1",
+        )
+        library = MagicMock()
+        library.get.return_value = track
+        artwork = MagicMock()
+        artwork.existing_track_artwork.return_value = None
+
+        async def call_inline(function, *args, **kwargs):
+            return function(*args, **kwargs)
+
+        with (
+            patch("library.Library", return_value=library),
+            patch.object(cover_art, "uploaded_cover", return_value=None),
+            patch.object(cover_art, "generated_cover", return_value=_jpeg_bytes()),
+            patch.object(cover_art.asyncio, "to_thread", side_effect=call_inline),
+        ):
+            asyncio.run(cover_art.resolve_cover(
+                "user-1", "uploaded-track", b2_adapter=object(),
+                artwork_adapter=artwork, embedded_checked=True,
+                lookup_musicbrainz=AsyncMock(return_value=None),
+                lookup_audiodb=MagicMock(return_value=None),
+            ))
+
+        library.embedded_cover.assert_not_called()
+
+    def test_existing_b2_artwork_mapping_is_reused_without_audio_read(self) -> None:
+        track = MagicMock(
+            id="mapped-track", title="Song", artist="Artist", album="Album",
+            cover_source="generated", has_cover=False, media_version="version-1",
+        )
+        library = MagicMock()
+        library.get.return_value = track
+        artwork = MagicMock()
+        artwork.existing_track_artwork.return_value = object()
+
+        async def call_inline(function, *args, **kwargs):
+            return function(*args, **kwargs)
+
+        with (
+            patch("library.Library", return_value=library),
+            patch.object(cover_art, "uploaded_cover", return_value=None),
+            patch.object(cover_art.asyncio, "to_thread", side_effect=call_inline),
+        ):
+            asyncio.run(cover_art.resolve_cover(
+                "user-1", "mapped-track", b2_adapter=object(),
+                artwork_adapter=artwork,
+            ))
+
+        library.embedded_cover.assert_not_called()
+        artwork.upload_artwork_for_track.assert_not_called()
+
     def test_automatic_resolution_preserves_custom_cover(self) -> None:
         track = MagicMock(
             id="custom-track",
@@ -430,6 +485,7 @@ class ResolveCoverChainTests(unittest.TestCase):
         library = MagicMock()
         library.get.return_value = track
         artwork_adapter = MagicMock()
+        artwork_adapter.existing_track_artwork.return_value = None
 
         with (
             patch("library.Library", return_value=library),
@@ -735,6 +791,7 @@ class ResolveCoverChainTests(unittest.TestCase):
         library = MagicMock()
         library.get.return_value = track
         adapter = MagicMock()
+        adapter.existing_track_artwork.return_value = None
         jpeg = _jpeg_bytes()
 
         async def call_inline(function, *args, **kwargs):

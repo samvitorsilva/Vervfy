@@ -4477,6 +4477,7 @@ def track_covers(
                     track.id,
                     b2_adapter=audio_adapter,
                     artwork_adapter=artwork_adapter,
+                    embedded_checked=bool(track.cover_checked_at),
                     lookup_audiodb=audiodb_queue.lookup_track_cover,
                     prefer_audiodb=True,
                 )
@@ -4629,12 +4630,7 @@ async def upload_track(
         if adapter is not None and not existing:
             # B2 audio rows intentionally keep no cover bytes in Postgres.
             # Save embedded artwork to B2 through the account-scoped ledger.
-            from cover_art import embedded_cover
-
-            try:
-                embedded = await run_in_threadpool(embedded_cover, audio_path)
-            except (OSError, ValueError):
-                embedded = None
+            embedded = track.embedded_cover_data
             if embedded is not None:
                 artwork_adapter = _b2_artwork_adapter(request, user["id"])
                 if artwork_adapter is not None:
@@ -4660,6 +4656,9 @@ async def upload_track(
             track.id,
             b2_adapter=adapter,
             artwork_adapter=_b2_artwork_adapter(request, user["id"]),
+            embedded_checked=(
+                track.embedded_cover_checked or bool(track.cover_checked_at)
+            ),
             lookup_audiodb=audiodb_queue.lookup_track_cover,
             prefer_audiodb=True,
         )
@@ -4972,7 +4971,16 @@ async def remove_track_cover(
         snapshot = library.get(track_id)
         if snapshot is None:
             raise HTTPException(status_code=404, detail="Track not found")
+        if snapshot.cover_source == "embedded":
+            return {"cover_source": "embedded"}
         try:
+            if snapshot.cover_checked_at is not None and not snapshot.has_cover:
+                await run_in_threadpool(
+                    audio_adapter.publish_artwork_tombstone, user["id"], track_id,
+                    snapshot.media_version,
+                )
+                track = await run_in_threadpool(library.get, track_id)
+                return {"cover_source": track.cover_source if track else "generated"}
             embedded = await run_in_threadpool(
                 library.embedded_cover, track_id, b2_adapter=audio_adapter
             )
@@ -5045,7 +5053,19 @@ async def recover_embedded_track_cover(
         raise HTTPException(404, "Track not found")
     if snapshot.cover_source in {"user", "upload"}:
         raise HTTPException(409, "Track has a user-selected cover")
+    if snapshot.cover_checked_at is not None and not snapshot.has_cover:
+        raise HTTPException(404, "No embedded cover was found")
     try:
+        if artwork_adapter is not None:
+            existing_artwork = await run_in_threadpool(
+                artwork_adapter.existing_track_artwork, user["id"], track_id
+            )
+            if existing_artwork is not None:
+                return {"cover_source": snapshot.cover_source or "embedded", "provider": "b2"}
+        if not await run_in_threadpool(
+            library.claim_cover_resolution, track_id, force=True
+        ):
+            raise HTTPException(404, "Embedded cover lookup is already in progress")
         embedded = await run_in_threadpool(
             library.embedded_cover, track_id, b2_adapter=audio_adapter
         )
@@ -5123,6 +5143,7 @@ async def retry_track_cover(
         b2_adapter=_b2_audio_adapter(request, user["id"]),
         artwork_adapter=_b2_artwork_adapter(request, user["id"]),
         force=True,
+        embedded_checked=bool(track.cover_checked_at),
         lookup_audiodb=audiodb_queue.lookup_track_cover,
         prefer_audiodb=True,
     )

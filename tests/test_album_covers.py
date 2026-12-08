@@ -122,6 +122,15 @@ class AlbumCoverTests(unittest.TestCase):
 
         self.assertTrue(library_for_user.claim_cover_resolution("placeholder"))
         self.assertFalse(library_for_user.claim_cover_resolution("placeholder"))
+        self.assertFalse(
+            library_for_user.claim_cover_resolution("placeholder", force=True)
+        )
+        with self.sessions() as session:
+            row = session.get(
+                TrackRecord, {"id": "placeholder", "user_id": "album-user-a"}
+            )
+            row.cover_checked_at = datetime.now(UTC) - timedelta(minutes=2)
+            session.commit()
         self.assertTrue(
             library_for_user.claim_cover_resolution("placeholder", force=True)
         )

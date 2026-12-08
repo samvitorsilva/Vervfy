@@ -284,6 +284,7 @@ async def resolve_cover(
     prefer_audiodb: bool = False,
     b2_adapter=None,
     artwork_adapter=None,
+    embedded_checked: bool = False,
 ) -> None:
     """Run the ordered lookup; each failed provider logs and falls through."""
     try:
@@ -329,12 +330,28 @@ async def resolve_cover(
     if track.cover_source in owned:
         return
 
+    if artwork_adapter is not None:
+        existing_artwork = getattr(artwork_adapter, "existing_track_artwork", None)
+        if existing_artwork is not None:
+            try:
+                current_artwork = await asyncio.to_thread(
+                    existing_artwork, user_id, track_id
+                )
+            except B2Error:
+                log.exception("B2 artwork lookup failed for track_id=%s", track_id)
+                return
+            if current_artwork is not None:
+                log.info("cover lookup track_id=%s step=artwork result=reused", track_id)
+                return
+
     try:
         image = None
         if not force and track.cover_source == "embedded" and track.has_cover:
             log.info("cover lookup track_id=%s step=embedded result=hit", track_id)
             return
-        if audio_path is not None:
+        if embedded_checked:
+            image = None
+        elif audio_path is not None:
             image = embedded_cover(audio_path)
         elif b2_adapter is not None:
             image = await asyncio.to_thread(library.embedded_cover, track_id, b2_adapter=b2_adapter)
