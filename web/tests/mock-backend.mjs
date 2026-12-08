@@ -73,6 +73,7 @@ function trackPayload(id, title) {
     cover_source: "placeholder",
     cover_url: `/api/tracks/${id}/cover`,
     stream_url: `/api/tracks/${id}/stream`,
+    lease_url: `/api/tracks/${id}/playback-lease`,
     custom_lyrics: null,
   };
 }

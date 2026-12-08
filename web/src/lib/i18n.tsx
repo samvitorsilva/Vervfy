@@ -328,6 +328,10 @@ const translations: Record<string, string> = {
   "Space": "Espaço",
   "No songs match your search.": "Nenhuma música corresponde à busca.",
   "Playback": "Reprodução",
+  "Crossfade": "Transição gradual",
+  "Blend into the next song. Gapless playback stays on when crossfade is off.": "Misture o final de uma faixa com o começo da próxima. A reprodução sem pausas continua ativa quando a transição gradual está desativada.",
+  "Enable crossfade": "Ativar transição gradual",
+  "Crossfade length": "Duração da transição",
   "Sleep timer": "Temporizador",
   "Time remaining": "Tempo restante",
   "No timer set": "Nenhum temporizador ativo",
@@ -755,6 +759,10 @@ const translations: Record<string, string> = {
 };
 
 const frenchSpanishTranslations: Record<string, readonly [string, string]> = {
+  "Crossfade": ["Fondu enchaîné", "Fundido entre canciones"],
+  "Blend into the next song. Gapless playback stays on when crossfade is off.": ["Enchaînez avec le morceau suivant. La lecture sans interruption reste active si le fondu est désactivé.", "Mezcla el final con la siguiente canción. La reproducción sin pausas sigue activa si el fundido está desactivado."],
+  "Enable crossfade": ["Activer le fondu enchaîné", "Activar fundido entre canciones"],
+  "Crossfade length": ["Durée du fondu", "Duración del fundido"],
   "Playing here": ["Lecture sur cet appareil", "Reproduciendo aquí"],
   "Playing on another device": ["Lecture sur un autre appareil", "Reproduciendo en otro dispositivo"],
   "Playing on your phone": ["Lecture sur votre téléphone", "Reproduciendo en tu teléfono"],

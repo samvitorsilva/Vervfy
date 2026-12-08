@@ -126,11 +126,12 @@ test("B2 offline playback unlocks saved bytes until local logout", async ({ page
 test("real HTTP Range requests reject the same capability after wall-clock expiry", async ({ request }) => {
   const issued = await request.post(`${mockBackend}/__test/short-lived-media`);
   const { url } = await issued.json();
-  const before = await request.get(url, { headers: { Range: "bytes=0-1", "Cache-Control": "no-cache" } });
+  const mediaUrl = url.replace("https://audio-test.supabase.co", mockBackend);
+  const before = await request.get(mediaUrl, { headers: { Range: "bytes=0-1", "Cache-Control": "no-cache" } });
   expect(before.status()).toBe(206);
   expect(before.headers()["cache-control"]).toContain("no-store");
   await new Promise(resolve => setTimeout(resolve, 1600));
-  const after = await request.get(url, { headers: { Range: "bytes=0-1", "Cache-Control": "no-cache" } });
+  const after = await request.get(mediaUrl, { headers: { Range: "bytes=0-1", "Cache-Control": "no-cache" } });
   expect(after.status()).toBe(403);
 });
 

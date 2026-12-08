@@ -161,7 +161,20 @@ export default function AccountSettings({
   const router = useRouter();
   const tracks = usePlayerStore((state) => state.tracks);
   const playlists = usePlayerStore((state) => state.playlists);
+  const crossfadeEnabled = usePlayerStore((state) => state.crossfadeEnabled);
+  const crossfadeSeconds = usePlayerStore((state) => state.crossfadeSeconds);
+  const setCrossfade = usePlayerStore((state) => state.setCrossfade);
   const setView = usePlayerStore((state) => state.setView);
+  useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem("vervfy:crossfade");
+      if (!saved) return;
+      const value: unknown = JSON.parse(saved);
+      if (value && typeof value === "object" && "enabled" in value && typeof value.enabled === "boolean" && "seconds" in value && typeof value.seconds === "number") {
+        setCrossfade(value.enabled, value.seconds);
+      }
+    } catch { /* Use the default playback preference. */ }
+  }, [setCrossfade]);
   const [account, setAccount] = useState<Account | null>(null);
   const [error, setError] = useState("");
   const [email, setEmail] = useState("");
@@ -809,6 +822,16 @@ export default function AccountSettings({
 
       <section className="acct-settings acct-settings-group" aria-labelledby="account-preferences-title">
         <h2 className="acct-section-heading" id="account-preferences-title">{t("Preferences")}</h2>
+        <div className="acct-setting-row">
+          <div className="acct-setting-copy">
+            <h3>{t("Crossfade")}</h3>
+            <p>{t("Blend into the next song. Gapless playback stays on when crossfade is off.")}</p>
+          </div>
+          <div className="acct-setting-control">
+            <label><input type="checkbox" checked={crossfadeEnabled} onChange={(event) => setCrossfade(event.target.checked, crossfadeSeconds)} /> {t("Enable crossfade")}</label>
+            <label>{t("Crossfade length")} <input type="range" min="1" max="12" step="1" value={crossfadeSeconds} onChange={(event) => setCrossfade(crossfadeEnabled, Number(event.target.value))} disabled={!crossfadeEnabled} aria-label={t("Crossfade length")} /> <output>{crossfadeSeconds}s</output></label>
+          </div>
+        </div>
         <div className="acct-setting-row">
           <div className="acct-setting-copy">
             <h3>{t("Language")}</h3>

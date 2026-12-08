@@ -1,0 +1,164 @@
+import { expect, test, type Page } from "@playwright/test";
+
+const trackIds = ["transition-track-1", "transition-track-2"];
+
+function makeWav(seconds = 30): Buffer {
+  const sampleRate = 22_050;
+  const sampleCount = sampleRate * seconds;
+  const dataSize = sampleCount * 2;
+  const wav = Buffer.alloc(44 + dataSize);
+  wav.write("RIFF", 0);
+  wav.writeUInt32LE(36 + dataSize, 4);
+  wav.write("WAVE", 8);
+  wav.write("fmt ", 12);
+  wav.writeUInt32LE(16, 16);
+  wav.writeUInt16LE(1, 20);
+  wav.writeUInt16LE(1, 22);
+  wav.writeUInt32LE(sampleRate, 24);
+  wav.writeUInt32LE(sampleRate * 2, 28);
+  wav.writeUInt16LE(2, 32);
+  wav.writeUInt16LE(16, 34);
+  wav.write("data", 36);
+  wav.writeUInt32LE(dataSize, 40);
+  for (let index = 0; index < sampleCount; index += 1) {
+    const sample = Math.sin((2 * Math.PI * 440 * index) / sampleRate) * 0.15;
+    wav.writeInt16LE(Math.round(sample * 32_767), 44 + index * 2);
+  }
+  return wav;
+}
+
+async function openLibrary(page: Page, crossfadeEnabled: boolean): Promise<void> {
+  const audio = makeWav();
+  const objectIds = [
+    "11111111-1111-4111-8111-111111111111",
+    "22222222-2222-4222-8222-222222222222",
+  ];
+  await page.addInitScript((enabled) => {
+    localStorage.setItem("vervfy:language", "en");
+    localStorage.setItem("vervfy:crossfade", JSON.stringify({ enabled, seconds: 3 }));
+    const scope = window as Window & { __audioPlayCalls?: HTMLAudioElement[] };
+    scope.__audioPlayCalls = [];
+    const originalPlay = HTMLMediaElement.prototype.play;
+    HTMLMediaElement.prototype.play = function patchedPlay() {
+      if (this instanceof HTMLAudioElement) scope.__audioPlayCalls?.push(this);
+      return originalPlay.call(this);
+    };
+  }, crossfadeEnabled);
+  await page.route("**/api/tracks", (route) => route.fulfill({ json: { tracks: trackIds.map((id, index) => ({
+    id,
+    title: index === 0 ? "Transition first" : "Transition second",
+    artist: "Playback Test",
+    album: "Playback Test",
+    duration: 30,
+    has_cover: false,
+    cover_source: "placeholder",
+    cover_url: `/api/tracks/${id}/cover`,
+    stream_url: `/api/tracks/${id}/stream`,
+    lease_url: `/api/tracks/${id}/playback-lease`,
+  })) } }));
+
+  const leases = new Map<string, number>();
+  const byteRequests = new Map<string, { count: number; bytes: number; ranges: string[] }>();
+  await page.route("**/api/tracks/*/playback-lease", async (route) => {
+    const id = new URL(route.request().url()).pathname.split("/").at(-2) ?? "";
+    leases.set(id, (leases.get(id) ?? 0) + 1);
+    const index = trackIds.indexOf(id);
+    const now = Date.now() / 1000;
+    await route.fulfill({ json: {
+      provider: "b2",
+      url: `/api/b2/objects/${objectIds[index]}/content?signature=test&purpose=playback`,
+      serverTime: now,
+      expiresAt: now + 60,
+    } });
+  });
+  await page.route("**/api/b2/objects/*/content?*", async (route) => {
+    const index = objectIds.findIndex((id) => route.request().url().includes(id));
+    const id = trackIds[index];
+    const range = route.request().headers().range ?? "full";
+    const startEnd = /^bytes=(\d+)-(\d*)$/.exec(range);
+    const start = startEnd ? Number(startEnd[1]) : 0;
+    const end = startEnd && startEnd[2] ? Math.min(Number(startEnd[2]), audio.length - 1) : audio.length - 1;
+    const data = audio.subarray(start, end + 1);
+    const counters = byteRequests.get(id) ?? { count: 0, bytes: 0, ranges: [] };
+    counters.count += 1;
+    counters.bytes += data.length;
+    counters.ranges.push(range);
+    byteRequests.set(id, counters);
+    await route.fulfill({
+      status: startEnd ? 206 : 200,
+      body: data,
+      headers: {
+        "Content-Type": "audio/wav",
+        "Accept-Ranges": "bytes",
+        "Cache-Control": "private, no-store",
+        ...(startEnd ? { "Content-Range": `bytes ${start}-${end}/${audio.length}` } : {}),
+      },
+    });
+  });
+
+  await page.goto("/login");
+  await page.getByLabel("Username").fill("playwright");
+  await page.getByLabel("Password", { exact: true }).fill("playwright-test-password");
+  await page.getByRole("button", { name: "Log in", exact: true }).click();
+  await expect(page).toHaveURL(/\/$/);
+  await expect(page.getByRole("button", { name: "Play Transition first", exact: true })).toBeVisible();
+  await page.locator(".card").filter({ hasText: "Transition first" }).click();
+  await expect(page.locator(".now-title")).toHaveText("Transition first");
+  await expect.poll(() => page.evaluate(() => (window as Window & { __audioPlayCalls?: HTMLAudioElement[] }).__audioPlayCalls?.length ?? 0)).toBeGreaterThan(0);
+
+  await page.evaluate(() => {
+    const audio = (window as Window & { __audioPlayCalls?: HTMLAudioElement[] }).__audioPlayCalls?.at(-1);
+    if (!audio || !Number.isFinite(audio.duration)) throw new Error("Active audio metadata is not ready");
+    audio.currentTime = audio.duration - 7;
+    audio.dispatchEvent(new Event("timeupdate"));
+  });
+  await page.evaluate(() => {
+    const audio = (window as Window & { __audioPlayCalls?: HTMLAudioElement[] }).__audioPlayCalls?.at(-1);
+    if (audio) {
+      audio.currentTime = audio.duration - 3.5;
+      audio.dispatchEvent(new Event("timeupdate"));
+    }
+  });
+  await expect.poll(() => leases.get(trackIds[1]) ?? 0).toBe(1);
+  await expect.poll(() => byteRequests.get(trackIds[1])?.count ?? 0).toBeGreaterThan(0);
+
+  if (crossfadeEnabled) {
+    await page.evaluate(() => {
+      const audio = (window as Window & { __audioPlayCalls?: HTMLAudioElement[] }).__audioPlayCalls?.at(-1);
+      if (audio) {
+        audio.currentTime = audio.duration - 3.2;
+        audio.dispatchEvent(new Event("timeupdate"));
+      }
+    });
+    await expect(page.locator(".now-title")).toHaveText("Transition second", { timeout: 8_000 });
+  } else {
+    await page.evaluate(() => {
+      const audio = (window as Window & { __audioPlayCalls?: HTMLAudioElement[] }).__audioPlayCalls?.at(-1);
+      audio?.dispatchEvent(new Event("ended"));
+    });
+    await expect(page.locator(".now-title")).toHaveText("Transition second");
+  }
+
+  await expect.poll(() => page.evaluate(() => {
+    const calls = (window as Window & { __audioPlayCalls?: HTMLAudioElement[] }).__audioPlayCalls ?? [];
+    return calls.at(-1)?.paused ?? true;
+  })).toBe(false);
+  const outcome = await page.evaluate(() => {
+    const calls = (window as Window & { __audioPlayCalls?: HTMLAudioElement[] }).__audioPlayCalls ?? [];
+    const current = calls.at(-1);
+    return { distinctElements: new Set(calls).size, currentTime: current?.currentTime ?? 0, paused: current?.paused ?? true };
+  });
+  expect(outcome.distinctElements).toBeGreaterThanOrEqual(2);
+  await expect.poll(() => leases.get(trackIds[1]) ?? 0).toBe(1);
+  expect(byteRequests.get(trackIds[1])?.count).toBeGreaterThan(0);
+  expect(byteRequests.get(trackIds[1])?.bytes).toBeLessThanOrEqual(audio.length);
+  expect(outcome.paused).toBe(false);
+}
+
+test("gapless promotion reuses one private B2 lease and one bounded prefetch", async ({ page }) => {
+  await openLibrary(page, false);
+});
+
+test("3-second crossfade promotes the prefetched audio element", async ({ page }) => {
+  await openLibrary(page, true);
+});

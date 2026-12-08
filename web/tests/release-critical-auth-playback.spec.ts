@@ -1,5 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 
+const mockBackend = process.env.PLAYWRIGHT_MOCK_BACKEND_URL ?? "http://127.0.0.1:8100";
+
 function makeWav(seconds = 6): Buffer {
   const sampleRate = 22_050;
   const sampleCount = sampleRate * seconds;
@@ -49,6 +51,23 @@ test("expired or absent session cannot access the account API", async ({ page })
 test("authenticated upload plays, seeks, and returns valid HTTP byte ranges", async ({ page }) => {
   test.setTimeout(180_000);
   await logIn(page);
+  await page.route("https://audio-test.supabase.co/**", async route => {
+    const response = await route.fetch({
+      url: route.request().url().replace("https://audio-test.supabase.co", mockBackend),
+    });
+    await route.fulfill({ response });
+  });
+
+  // Production upload responses include a private playback lease URL. The
+  // mock's generic legacy upload response omits it, so add that field here.
+  await page.route("**/api/library/upload", async route => {
+    const response = await route.fetch();
+    const track = await response.json() as { id: string };
+    await route.fulfill({
+      response,
+      json: { ...track, lease_url: `/api/tracks/${track.id}/playback-lease` },
+    });
+  });
 
   const upload = page.waitForResponse((response) =>
     new URL(response.url()).pathname === "/api/library/upload" && response.ok(),
@@ -64,7 +83,7 @@ test("authenticated upload plays, seeks, and returns valid HTTP byte ranges", as
   await expect(page.locator(".card").filter({ hasText: "release-critical" })).toBeVisible();
 
   const rangeRequest = page.waitForRequest((request) =>
-    request.url().includes(`/api/tracks/${track.id}/stream`) &&
+    request.url().includes(`/storage/v1/object/sign/songs/${track.id}.wav`) &&
     request.headers().range === "bytes=0-",
   );
   await page.locator(".card").filter({ hasText: "release-critical" }).click();

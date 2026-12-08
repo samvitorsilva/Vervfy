@@ -25,8 +25,19 @@ export default function RootProviders({
   useEffect(() => {
     const audioElement = audioRef.current;
     if (!audioElement) return;
+    try {
+      const saved = window.localStorage.getItem("vervfy:crossfade");
+      const value: unknown = saved ? JSON.parse(saved) : null;
+      if (value && typeof value === "object" && "enabled" in value && typeof value.enabled === "boolean" && "seconds" in value && typeof value.seconds === "number") {
+        usePlayerStore.getState().setCrossfade(value.enabled, value.seconds);
+      }
+    } catch { /* Keep the default playback preference. */ }
     setAudioElement(audioElement);
-    const disposePlaybackController = installPlaybackController(audioElement);
+    const standbyAudioElement = new Audio();
+    standbyAudioElement.crossOrigin = "anonymous";
+    standbyAudioElement.preload = "none";
+    standbyAudioElement.setAttribute("playsinline", "");
+    const disposePlaybackController = installPlaybackController(audioElement, standbyAudioElement);
     return () => {
       disposePlaybackController();
       setAudioElement(null);

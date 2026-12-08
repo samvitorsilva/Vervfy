@@ -4,6 +4,7 @@ import { apiFetch, expectOk } from "@/lib/api/client";
 import { usePlayerStore, type TrackRecord } from "@/store/player-store";
 import { AudioLease } from "@/lib/audio-lease";
 import { listenForSessionEnd } from "@/lib/session-events";
+import { planAudioTransition, prefetchQueueIndex } from "@/lib/audio-transition";
 
 interface PlaybackAttempt {
   lease: AudioLease | null;
@@ -62,6 +63,17 @@ export interface PlaybackUiCallbacks {
 }
 
 export class PlaybackController {
+  private audio: HTMLAudioElement;
+  private standbyAudio: HTMLAudioElement;
+  private standbyLease: AudioLease | null = null;
+  private standbyTrackId: string | null = null;
+  private standbySourceKey: string | null = null;
+  private standbySource: string | null = null;
+  private transitionTimer: number | null = null;
+  private transitionStarting = false;
+  private transitionGeneration = 0;
+  private transitionVolume: number | null = null;
+  private crossfadeEnabled = false;
   private attempt: PlaybackAttempt | null = null;
   private startTimer: number | null = null;
   private endTransitionPending = false;
@@ -79,7 +91,9 @@ export class PlaybackController {
   private pendingStartPosition: number | null = null;
   private readonly mediaSession: MediaSession | null;
 
-  constructor(private readonly audio: HTMLAudioElement) {
+  constructor(audio: HTMLAudioElement, standbyAudio: HTMLAudioElement) {
+    this.audio = audio;
+    this.standbyAudio = standbyAudio;
     this.lastPlaybackTime = audio.currentTime;
     this.unsubscribeSession = listenForSessionEnd(() => {
       this.sessionEnded = true;
@@ -93,17 +107,10 @@ export class PlaybackController {
     });
     this.mediaSession = navigator.mediaSession ?? null;
 
-    audio.addEventListener("timeupdate", this.onTimeUpdate);
-    audio.addEventListener("loadedmetadata", this.onMetadata);
-    audio.addEventListener("durationchange", this.onMetadata);
-    audio.addEventListener("seeked", this.onSeeked);
-    audio.addEventListener("playing", this.onPlaying);
-    audio.addEventListener("waiting", this.onBuffering);
-    audio.addEventListener("stalled", this.onBuffering);
-    audio.addEventListener("play", this.onPlay);
-    audio.addEventListener("pause", this.onPause);
-    audio.addEventListener("ended", this.onEnded);
-    audio.addEventListener("error", this.onError);
+    this.attachAudioListeners(audio);
+    this.standbyAudio.volume = 0;
+    this.standbyAudio.preload = "none";
+    this.crossfadeEnabled = usePlayerStore.getState().crossfadeEnabled;
     document.addEventListener("visibilitychange", this.onVisibilityChange);
     window.addEventListener("pageshow", this.onVisibilityChange);
     window.addEventListener("online", this.onOnline);
@@ -120,6 +127,24 @@ export class PlaybackController {
         this.sleepTimerEndsAt = state.sleepTimerEndsAt;
         this.scheduleSleepTimer();
       }
+      if (state.crossfadeEnabled !== this.crossfadeEnabled) {
+        this.crossfadeEnabled = state.crossfadeEnabled;
+        if (!state.crossfadeEnabled && (this.transitionTimer !== null || this.transitionStarting)) {
+          this.transitionGeneration += 1;
+          this.cancelTransition();
+          this.audio.volume = this.transitionVolume ?? this.audio.volume;
+          this.transitionVolume = null;
+          this.standbyAudio.pause();
+          this.standbyAudio.currentTime = 0;
+          this.standbyAudio.volume = 0;
+        }
+      }
+      if (this.standbyTrackId !== null) {
+        const nextIndex = this.nextDeterministicIndex();
+        const nextTrack = nextIndex === null ? null : state.tracks.find((item) => item.id === state.queue[nextIndex]) ?? null;
+        const nextSourceKey = nextTrack ? `${nextTrack.id}\u0000${nextTrack.offlineUrl || nextTrack.streamUrl}\u0000${nextTrack.leaseUrl || ""}` : null;
+        if (!nextTrack || nextTrack.id !== this.standbyTrackId || nextSourceKey !== this.standbySourceKey) this.cancelStandby();
+      }
     });
     const state = usePlayerStore.getState();
     this.activeTrack =
@@ -127,6 +152,34 @@ export class PlaybackController {
     this.sleepTimerEndsAt = state.sleepTimerEndsAt;
     this.updateMediaMetadata();
     this.scheduleSleepTimer();
+  }
+
+  private attachAudioListeners(audio: HTMLAudioElement): void {
+    audio.addEventListener("timeupdate", this.onTimeUpdate);
+    audio.addEventListener("loadedmetadata", this.onMetadata);
+    audio.addEventListener("durationchange", this.onMetadata);
+    audio.addEventListener("seeked", this.onSeeked);
+    audio.addEventListener("playing", this.onPlaying);
+    audio.addEventListener("waiting", this.onBuffering);
+    audio.addEventListener("stalled", this.onBuffering);
+    audio.addEventListener("play", this.onPlay);
+    audio.addEventListener("pause", this.onPause);
+    audio.addEventListener("ended", this.onEnded);
+    audio.addEventListener("error", this.onError);
+  }
+
+  private detachAudioListeners(audio: HTMLAudioElement): void {
+    audio.removeEventListener("timeupdate", this.onTimeUpdate);
+    audio.removeEventListener("loadedmetadata", this.onMetadata);
+    audio.removeEventListener("durationchange", this.onMetadata);
+    audio.removeEventListener("seeked", this.onSeeked);
+    audio.removeEventListener("playing", this.onPlaying);
+    audio.removeEventListener("waiting", this.onBuffering);
+    audio.removeEventListener("stalled", this.onBuffering);
+    audio.removeEventListener("play", this.onPlay);
+    audio.removeEventListener("pause", this.onPause);
+    audio.removeEventListener("ended", this.onEnded);
+    audio.removeEventListener("error", this.onError);
   }
 
   setUiCallbacks(callbacks: PlaybackUiCallbacks | null): void {
@@ -204,6 +257,7 @@ export class PlaybackController {
     automaticTransition = false,
   ): void {
     if (this.sessionEnded) return;
+    if (this.attempt && this.attempt.trackId !== trackId) this.cancelStandby();
     if (this.startTimer !== null) {
       window.clearTimeout(this.startTimer);
       this.startTimer = null;
@@ -230,6 +284,7 @@ export class PlaybackController {
   ): void {
     const trackId = usePlayerStore.getState().queue[index];
     if (!trackId) return;
+    if (!automaticTransition) this.cancelStandby();
     usePlayerStore.getState().setQueueIndex(index);
     this.startTrack(trackId, debounceSkip, automaticTransition);
   }
@@ -310,6 +365,12 @@ export class PlaybackController {
   }
 
   pause(): void {
+    this.cancelTransition();
+    this.standbyAudio.pause();
+    this.audio.volume = this.transitionVolume ?? this.audio.volume;
+    this.transitionVolume = null;
+    this.standbyAudio.volume = 0;
+    if (this.standbyTrackId) this.standbyAudio.currentTime = 0;
     if (this.attempt) {
       this.attempt.wantsPlayback = false;
       this.attempt.recovering = false;
@@ -323,6 +384,7 @@ export class PlaybackController {
   }
 
   stop(): void {
+    this.cancelStandby();
     if (this.startTimer !== null) window.clearTimeout(this.startTimer);
     this.startTimer = null;
     this.cancelAttempt();
@@ -343,17 +405,7 @@ export class PlaybackController {
     if (this.sleepTimer !== null) window.clearTimeout(this.sleepTimer);
     this.sleepTimer = null;
     this.cancelAttempt();
-    this.audio.removeEventListener("timeupdate", this.onTimeUpdate);
-    this.audio.removeEventListener("loadedmetadata", this.onMetadata);
-    this.audio.removeEventListener("durationchange", this.onMetadata);
-    this.audio.removeEventListener("seeked", this.onSeeked);
-    this.audio.removeEventListener("playing", this.onPlaying);
-    this.audio.removeEventListener("waiting", this.onBuffering);
-    this.audio.removeEventListener("stalled", this.onBuffering);
-    this.audio.removeEventListener("play", this.onPlay);
-    this.audio.removeEventListener("pause", this.onPause);
-    this.audio.removeEventListener("ended", this.onEnded);
-    this.audio.removeEventListener("error", this.onError);
+    this.detachAudioListeners(this.audio);
     document.removeEventListener("visibilitychange", this.onVisibilityChange);
     window.removeEventListener("pageshow", this.onVisibilityChange);
     window.removeEventListener("online", this.onOnline);
@@ -525,6 +577,7 @@ export class PlaybackController {
     const madeProgress = currentTime > this.lastPlaybackTime + 0.05;
     this.lastPlaybackTime = currentTime;
     this.updateMediaPosition();
+    this.updateStandbyTransition();
     if (!madeProgress) return;
 
     this.endTransitionPending = false;
@@ -641,6 +694,13 @@ export class PlaybackController {
       return;
     }
     this.clearStallTimer(attempt);
+    if (this.transitionTimer !== null) {
+      this.cancelTransition();
+      this.audio.volume = this.transitionVolume ?? this.audio.volume;
+      this.transitionVolume = null;
+      this.standbyAudio.pause();
+      this.standbyAudio.volume = 0;
+    }
     if (attempt) {
       attempt.wantsPlayback = false;
       attempt.lastListenPosition = null;
@@ -664,6 +724,7 @@ export class PlaybackController {
       state.setPlaybackStatus("paused");
       return;
     }
+    if (this.handoffStandby()) return;
     this.playNext(true);
   };
 
@@ -720,6 +781,141 @@ export class PlaybackController {
       "This track could not be played. Check the file format or your connection.",
     );
   };
+
+  private nextDeterministicIndex(): number | null {
+    const state = usePlayerStore.getState();
+    return prefetchQueueIndex(state.queue, state.queueIndex, state.shuffle, state.repeat, state.sleepTimerEndTrackId);
+  }
+
+  private updateStandbyTransition(): void {
+    const state = usePlayerStore.getState();
+    const index = this.nextDeterministicIndex();
+    if (index === null || !Number.isFinite(this.audio.duration)) { this.cancelStandby(); return; }
+    const trackId = state.queue[index];
+    if (!trackId || trackId === state.queue[state.queueIndex]) { this.cancelStandby(); return; }
+    const track = state.tracks.find((item) => item.id === trackId);
+    if (!track) { this.cancelStandby(); return; }
+    const sourceKey = `${track.id}\u0000${track.offlineUrl || track.streamUrl}\u0000${track.leaseUrl || ""}`;
+    const remaining = this.audio.duration - this.audio.currentTime;
+    const plan = planAudioTransition(this.audio.duration, state.crossfadeEnabled, state.crossfadeSeconds);
+    const fade = plan.crossfadeSeconds;
+    if (remaining > plan.prefetchLeadSeconds) {
+      if (this.standbyTrackId !== null) this.cancelStandby();
+      return;
+    }
+    if (this.standbyTrackId !== trackId || this.standbySourceKey !== sourceKey) {
+      this.cancelStandby();
+      const generation = ++this.transitionGeneration;
+      const lease = !track.offlineUrl && track.leaseUrl ? new AudioLease(track.leaseUrl) : null;
+      this.standbyLease = lease;
+      this.standbyTrackId = trackId;
+      this.standbySourceKey = sourceKey;
+      const setStandbySource = (url: string) => {
+        if (generation !== this.transitionGeneration || this.standbyTrackId !== trackId) return;
+        this.standbySource = url;
+        this.standbyAudio.preload = "auto";
+        this.standbyAudio.src = url;
+        this.standbyAudio.load();
+      };
+      if (lease) {
+        void lease.source().then(setStandbySource).catch(() => {
+          if (generation === this.transitionGeneration) this.cancelStandby();
+        });
+      } else {
+        setStandbySource(new URL(track.offlineUrl || track.streamUrl, window.location.href).href);
+      }
+    }
+    if (this.standbyTrackId === trackId && this.standbyAudio.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA && fade > 0 && remaining <= fade && this.transitionTimer === null) {
+      this.beginCrossfade(index, trackId, fade);
+    }
+  }
+
+  private beginCrossfade(index: number, trackId: string, seconds: number): void {
+    if (this.standbyTrackId !== trackId || this.standbyAudio.readyState < HTMLMediaElement.HAVE_FUTURE_DATA) return;
+    const generation = ++this.transitionGeneration;
+    const outgoing = this.audio;
+    const incoming = this.standbyAudio;
+    this.transitionVolume = outgoing.volume;
+    incoming.muted = outgoing.muted;
+    incoming.currentTime = 0;
+    incoming.volume = 0;
+    this.transitionStarting = true;
+    void incoming.play().then(() => {
+      if (generation !== this.transitionGeneration || this.standbyTrackId !== trackId || !this.transitionStarting) { incoming.pause(); return; }
+      this.transitionStarting = false;
+      const steps = Math.max(1, Math.ceil(seconds * 20));
+      let step = 0;
+      this.transitionTimer = window.setInterval(() => {
+        if (generation !== this.transitionGeneration || this.standbyTrackId !== trackId || outgoing.paused) { this.cancelTransition(); incoming.pause(); return; }
+        step += 1;
+        const progress = Math.min(1, step / steps);
+        outgoing.volume = (this.transitionVolume ?? 1) * (1 - progress);
+        incoming.volume = (this.transitionVolume ?? 1) * progress;
+        if (progress >= 1) this.promoteStandby(index, trackId);
+      }, 50);
+    }).catch(() => { this.transitionStarting = false; /* Preserve the active track if the standby cannot start. */ });
+  }
+
+  private handoffStandby(): boolean {
+    const state = usePlayerStore.getState();
+    const index = this.nextDeterministicIndex();
+    if (index === null || this.standbyTrackId !== state.queue[index] || (!this.standbySource && !this.standbyLease)) return false;
+    this.promoteStandby(index, this.standbyTrackId);
+    return true;
+  }
+
+  private promoteStandby(index: number, trackId: string): void {
+    if (this.standbyTrackId !== trackId) return;
+    this.cancelTransition();
+    const outgoing = this.audio;
+    const incoming = this.standbyAudio;
+    this.cancelAttempt();
+    outgoing.pause();
+    const normalVolume = this.transitionVolume ?? outgoing.volume;
+    incoming.muted = outgoing.muted;
+    incoming.volume = normalVolume;
+    outgoing.volume = normalVolume;
+    this.transitionVolume = null;
+    this.detachAudioListeners(outgoing);
+    this.audio = incoming;
+    this.standbyAudio = outgoing;
+    this.attachAudioListeners(incoming);
+    const state = usePlayerStore.getState();
+    state.setAudioElement(incoming);
+    this.beginTrack(trackId, true);
+    state.setQueueIndex(index);
+    if (this.attempt) {
+      this.attempt.listenedSeconds = Math.max(0, this.audio.currentTime);
+      this.attempt.lastListenPosition = this.audio.currentTime;
+    }
+  }
+
+  private cancelTransition(): void {
+    if (this.transitionTimer !== null) window.clearInterval(this.transitionTimer);
+    this.transitionTimer = null;
+    this.transitionStarting = false;
+  }
+
+  private cancelStandby(): void {
+    const wasTransitioning = this.transitionTimer !== null || this.transitionStarting;
+    this.cancelTransition();
+    if (wasTransitioning) {
+      this.audio.volume = this.transitionVolume ?? this.audio.volume;
+      this.transitionVolume = null;
+      this.standbyAudio.pause();
+    }
+    this.transitionGeneration += 1;
+    this.standbyLease?.dispose();
+    this.standbyLease = null;
+    this.standbyTrackId = null;
+    this.standbySourceKey = null;
+    this.standbySource = null;
+    this.standbyAudio.pause();
+    this.standbyAudio.removeAttribute("src");
+    this.standbyAudio.load();
+    this.standbyAudio.volume = 0;
+    this.standbyAudio.preload = "none";
+  }
 
   private restorePlayback(): void {
     if (this.checkSleepTimer()) return;
@@ -781,11 +977,14 @@ export class PlaybackController {
     }
 
     this.cancelAttempt();
+    const useStandby = this.standbyTrackId === trackId;
+    const preparedLease = useStandby ? this.standbyLease : null;
+    const preparedSource = useStandby ? this.standbySource : null;
     const attempt: PlaybackAttempt = {
-      lease: !track.offlineUrl && track.leaseUrl ? new AudioLease(track.leaseUrl) : null,
+      lease: preparedLease ?? (!track.offlineUrl && track.leaseUrl ? new AudioLease(track.leaseUrl) : null),
       trackId,
       src,
-      retrySource: null,
+      retrySource: preparedSource,
       retryCount: 0,
       retryTimer: null,
       stallTimer: null,
@@ -809,6 +1008,14 @@ export class PlaybackController {
       this.pendingStartPosition = null;
     }
     this.attempt = attempt;
+    if (useStandby) {
+      this.standbyLease = null;
+      this.standbyTrackId = null;
+      this.standbySource = null;
+      this.standbyAudio.volume = 0;
+      this.standbyAudio.removeAttribute("src");
+      this.standbyAudio.load();
+    }
     this.runPlaybackAttempt(attempt);
   }
 
@@ -1069,9 +1276,9 @@ export class PlaybackController {
 
 let activeController: PlaybackController | null = null;
 
-export function installPlaybackController(audio: HTMLAudioElement): () => void {
+export function installPlaybackController(audio: HTMLAudioElement, standbyAudio: HTMLAudioElement): () => void {
   activeController?.dispose();
-  const controller = new PlaybackController(audio);
+  const controller = new PlaybackController(audio, standbyAudio);
   activeController = controller;
   return () => {
     if (activeController === controller) activeController = null;

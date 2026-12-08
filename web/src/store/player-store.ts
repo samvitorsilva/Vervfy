@@ -71,6 +71,8 @@ interface PlayerStore {
   playbackStatus: PlaybackStatus;
   sleepTimerEndsAt: number | null;
   sleepTimerEndTrackId: string | null;
+  crossfadeEnabled: boolean;
+  crossfadeSeconds: number;
   setAudioElement: (audioElement: HTMLAudioElement | null) => void;
   setTracks: (tracks: TrackRecord[]) => void;
   setLibraryMeta: (favorites: string[], playlists: PlaylistRecord[]) => void;
@@ -83,6 +85,7 @@ interface PlayerStore {
   setPlaying: (isPlaying: boolean) => void;
   setPlaybackStatus: (playbackStatus: PlaybackStatus) => void;
   setSleepTimer: (endsAt: number | null, endTrackId: string | null) => void;
+  setCrossfade: (enabled: boolean, seconds: number) => void;
   toggleFavorite: (trackId: string) => void;
   setPlaylists: (playlists: PlaylistRecord[]) => void;
   setTrackLyrics: (trackId: string, lyrics: string) => void;
@@ -105,6 +108,8 @@ export const usePlayerStore = create<PlayerStore>((set) => ({
   playbackStatus: "paused",
   sleepTimerEndsAt: null,
   sleepTimerEndTrackId: null,
+  crossfadeEnabled: false,
+  crossfadeSeconds: 3,
   setAudioElement: (audioElement) => set({ audioElement }),
   setTracks: (tracks) => set({ tracks }),
   setLibraryMeta: (favorites, playlists) => {
@@ -136,6 +141,17 @@ export const usePlayerStore = create<PlayerStore>((set) => ({
   setPlaybackStatus: (playbackStatus) => set({ playbackStatus }),
   setSleepTimer: (sleepTimerEndsAt, sleepTimerEndTrackId) =>
     set({ sleepTimerEndsAt, sleepTimerEndTrackId }),
+  setCrossfade: (crossfadeEnabled, crossfadeSeconds) => {
+    const seconds = Number.isFinite(crossfadeSeconds)
+      ? Math.max(1, Math.min(12, Math.round(crossfadeSeconds)))
+      : 3;
+    set({ crossfadeEnabled, crossfadeSeconds: seconds });
+    if (typeof window !== "undefined") {
+      try {
+        window.localStorage.setItem("vervfy:crossfade", JSON.stringify({ enabled: crossfadeEnabled, seconds }));
+      } catch { /* Keep the in-memory preference for this session. */ }
+    }
+  },
   toggleFavorite: (trackId) =>
     set((state) => ({
       tracks: state.tracks.map((track) =>
