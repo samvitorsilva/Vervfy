@@ -254,8 +254,9 @@ class TrackCoverApiTests(unittest.TestCase):
 
     def test_retry_and_recovery_use_owned_b2_audio_during_supabase_402(self):
         from mutagen.id3 import APIC, ID3
-        from library import Library
+
         import audio_store
+        from library import Library
 
         audio = BytesIO()
         tags = ID3()
@@ -270,7 +271,7 @@ class TrackCoverApiTests(unittest.TestCase):
             patch.dict(os.environ, {"VERVFY_B2_ENABLED": "1", "VERVFY_B2_ACCOUNT_ALLOWLIST": "user-a",
                                     "VERVFY_B2_ARTWORK_ENABLED": "1"}),
             patch("library.Library", return_value=self.library),
-            patch.object(adapter, "track_audio_bytes", create=True, return_value=audio.getvalue()) as read,
+            patch.object(adapter, "track_audio_prefix", create=True, return_value=audio.getvalue()) as read,
             patch.object(audio_store, "read_range", side_effect=audio_store.SupabaseStoragePaymentRequired("HTTP 402")) as legacy,
         ):
             for action in ("recover", "retry"):
@@ -279,7 +280,7 @@ class TrackCoverApiTests(unittest.TestCase):
                     read.reset_mock()
                     result = self.client.post(f"/api/tracks/owned-track/cover/{action}")
                     self.assertEqual(result.status_code, 200, result.text)
-                    read.assert_called_once_with("user-a", "owned-track")
+                    read.assert_called_once_with("user-a", "owned-track", 2 * 1024 * 1024)
                     legacy.assert_not_called()
                     self.assertEqual(len(adapter.uploads), 1)
                     owner, track, picture = adapter.uploads[0]
@@ -335,7 +336,7 @@ class TrackCoverApiTests(unittest.TestCase):
         self.library.audio_info = lambda track_id: ("track.mp3", 100, "legacy-path")
         adapter = FakeB2ArtworkAdapter(self.library)
         with (
-            patch.object(adapter, "track_audio_bytes", create=True) as read,
+            patch.object(adapter, "track_audio_prefix", create=True) as read,
             patch.object(audio_store, "read_range", side_effect=audio_store.SupabaseStoragePaymentRequired("HTTP 402")) as legacy,
         ):
             read.side_effect = B2QuotaError("egress exhausted")

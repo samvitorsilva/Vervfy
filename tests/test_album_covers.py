@@ -4,7 +4,7 @@ import os
 import unittest
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker, undefer
@@ -160,6 +160,27 @@ class AlbumCoverTests(unittest.TestCase):
             "album-user-a/song.mp3", 0, 2 * 1024 * 1024 - 1
         )
         download.assert_called_once()
+
+    def test_b2_embedded_cover_lookup_stays_within_the_bounded_prefix(self) -> None:
+        track_library = library.Library("album-user-a")
+        adapter = Mock()
+        adapter.track_audio_prefix.return_value = b"first slice"
+        with (
+            patch.object(
+                track_library,
+                "audio_info",
+                return_value=("song.mp3", 3 * 1024 * 1024, None),
+            ),
+            patch("cover_art.embedded_cover", return_value=None),
+            patch.object(library.audio_store, "download_to_file") as download,
+        ):
+            result = track_library.embedded_cover("track-id", b2_adapter=adapter)
+
+        self.assertIsNone(result)
+        adapter.track_audio_prefix.assert_called_once_with(
+            "album-user-a", "track-id", 2 * 1024 * 1024
+        )
+        download.assert_not_called()
 
     def test_album_cover_requires_an_existing_track_and_non_empty_album(self) -> None:
         album_library = library.Library("album-user-a")

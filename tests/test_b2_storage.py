@@ -24,6 +24,7 @@ from b2_storage import (
     STORAGE_CEILING,
     B2Error,
     B2StorageAdapter,
+    B2TrackUnmapped,
     Object,
     PlaybackSigner,
     PostgresLedger,
@@ -102,8 +103,6 @@ class MemoryLedger:
             raise B2TrackUnmapped("Track audio unavailable")
         return self.owned(owner, object_id)
 
-
-from b2_storage import B2TrackUnmapped
 
 class B2MockTests(unittest.TestCase):
     def setUp(self):
@@ -344,6 +343,22 @@ class B2MockTests(unittest.TestCase):
         self.assertEqual(after_first_gets, before_gets + 1)
         self.assertEqual(self.client.get_object.call_count, after_first_gets)
         self.assertEqual(len(self.ledger.charges), before_charges + 1)
+
+    def test_track_audio_prefix_uses_a_bounded_verification_range(self):
+        object_id = self.adapter.upload("a", DATA)
+        self.ledger.track_objects[("a", "track")] = object_id
+
+        self.assertEqual(self.adapter.track_audio_prefix("a", "track", 4), DATA[:4])
+        self.assertEqual(self.client.get_object.call_args.kwargs["Range"], "bytes=0-3")
+        self.assertEqual(self.ledger.charge_purposes[-1], "verification")
+
+    def test_track_audio_prefix_rejects_unbounded_or_invalid_size(self):
+        object_id = self.adapter.upload("a", DATA)
+        self.ledger.track_objects[("a", "track")] = object_id
+
+        for invalid in (0, -1, True, 1.5):
+            with self.subTest(invalid=invalid), self.assertRaises(B2Error):
+                self.adapter.track_audio_prefix("a", "track", invalid)
 
     def test_playback_cache_is_account_scoped(self):
         object_id = self.uploaded()

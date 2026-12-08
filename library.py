@@ -902,11 +902,23 @@ class Library:
                 b2_audio = None
                 if b2_adapter is not None:
                     try:
-                        b2_audio = b2_adapter.track_audio_bytes(self.user_id, track_id)
+                        b2_audio = b2_adapter.track_audio_prefix(
+                            self.user_id, track_id, 2 * 1024 * 1024
+                        )
                     except B2TrackUnmapped:
                         pass  # Continue with the track’s existing storage reference.
                 if b2_audio is not None:
                     audio_file.write(b2_audio)
+                    audio_file.flush()
+                    try:
+                        image = embedded_cover(path)
+                    except (OSError, ValueError):
+                        image = None
+                    if image is not None:
+                        return image
+                    # Artwork lookup must stay bounded on B2. A missing cover
+                    # is cheaper to report than downloading the whole track.
+                    return None
                 elif storage_path:
                     slice_size = 2 * 1024 * 1024
                     first_slice = (

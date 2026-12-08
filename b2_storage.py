@@ -762,6 +762,13 @@ class B2StorageAdapter:
         obj = self.ledger.track_object(owner, track_id)
         return self._read(obj, purpose="verification")
 
+    def track_audio_prefix(self, owner, track_id, max_bytes):
+        """Read a bounded prefix for embedded-cover lookup; charge verification egress."""
+        if type(max_bytes) is not int or not 1 <= max_bytes <= MAX_OBJECT:
+            raise B2Error("Invalid audio prefix size")
+        obj = self.ledger.track_object(owner, track_id)
+        return self._read(obj, (0, min(max_bytes, obj.size) - 1), purpose="verification")
+
     def _upload(self, owner, data, content_type, track_id, *, prepared=False):
         # Provider ACL and complete inventory checks happen before quota is
         # committed. These failures are certain to precede object-store writes.
