@@ -54,6 +54,32 @@ self.addEventListener("activate", (event) => {
 self.addEventListener("fetch", (event) => {
   const request = event.request;
   const url = new URL(request.url);
+
+  const b2PlaybackPath =
+    request.method === "GET" &&
+    url.origin === self.location.origin &&
+    /^\/api\/b2\/objects\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/content$/.test(url.pathname) &&
+    url.searchParams.get("purpose") === "playback";
+  if (b2PlaybackPath) {
+    event.respondWith(
+      fetch(request).then(async (response) => {
+        if (response.status === 429 && event.clientId) {
+          try {
+            const client = await self.clients.get(event.clientId);
+            client?.postMessage({
+              type: "vervfy:b2-playback-bandwidth-limit",
+              path: url.pathname,
+            });
+          } catch {
+            // A notification failure must not change the original media response.
+          }
+        }
+        return response;
+      }),
+    );
+    return;
+  }
+
   if (isExcludedRequest(request, url)) return;
 
   if (request.mode === "navigate") {

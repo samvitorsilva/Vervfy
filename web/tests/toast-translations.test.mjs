@@ -54,7 +54,8 @@ const notificationKeys = [
   "The track could not restart. Please try again.",
   "The track could not start. Please try again.",
   "Playback stopped while buffering. Check your connection and try again.",
-  "Press play to start."
+  "Press play to start.",
+  "Playback is temporarily unavailable because the B2 bandwidth limit has been reached."
 ];
 
 test("notification keys exist in Brazilian Portuguese, French and Spanish", () => {

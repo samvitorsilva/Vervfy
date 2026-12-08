@@ -13,6 +13,7 @@ interface PlaybackAttempt {
   retrySource: string | null;
   retryCount: number;
   retryTimer: number | null;
+  errorTimer?: number | null;
   stallTimer: number | null;
   restoreMetadataListener: (() => void) | null;
   requestId: number;
@@ -108,6 +109,7 @@ export class PlaybackController {
     this.mediaSession = navigator.mediaSession ?? null;
 
     this.attachAudioListeners(audio);
+    navigator.serviceWorker?.addEventListener("message", this.onServiceWorkerMessage);
     this.standbyAudio.volume = 0;
     this.standbyAudio.preload = "none";
     this.crossfadeEnabled = usePlayerStore.getState().crossfadeEnabled;
@@ -406,6 +408,7 @@ export class PlaybackController {
     this.sleepTimer = null;
     this.cancelAttempt();
     this.detachAudioListeners(this.audio);
+    navigator.serviceWorker?.removeEventListener("message", this.onServiceWorkerMessage);
     document.removeEventListener("visibilitychange", this.onVisibilityChange);
     window.removeEventListener("pageshow", this.onVisibilityChange);
     window.removeEventListener("online", this.onOnline);
@@ -761,6 +764,7 @@ export class PlaybackController {
     const attempt = this.attempt;
     if (
       !attempt ||
+      attempt.failed ||
       (this.audio.src !== attempt.src && this.audio.src !== attempt.retrySource) ||
       (attempt.recovering &&
         this.audio.error?.code === MediaError.MEDIA_ERR_ABORTED)
@@ -775,10 +779,59 @@ export class PlaybackController {
           ? "NotSupportedError"
           : "MediaError";
     logAudioFailure("audio error event", this.audio, error);
+    if (attempt.errorTimer !== null && attempt.errorTimer !== undefined) return;
+    // The service worker reports B2's HTTP status through a message. Give that
+    // message a short window to arrive before using the media element's generic
+    // network/decode error.
+    attempt.errorTimer = window.setTimeout(() => {
+      attempt.errorTimer = null;
+      if (this.attempt !== attempt || attempt.failed) return;
+      this.handlePlaybackFailure(
+        attempt,
+        error,
+        "This track could not be played. Check the file format or your connection.",
+      );
+    }, 250);
+  };
+
+  private readonly onServiceWorkerMessage = (event: MessageEvent<unknown>): void => {
+    if (
+      !event.data ||
+      typeof event.data !== "object" ||
+      !("type" in event.data) ||
+      event.data.type !== "vervfy:b2-playback-bandwidth-limit" ||
+      !("path" in event.data) ||
+      typeof event.data.path !== "string"
+    ) {
+      return;
+    }
+    const attempt = this.attempt;
+    if (!attempt || attempt.failed || !attempt.wantsPlayback) return;
+    let currentPaths: string[];
+    try {
+      currentPaths = [attempt.src, attempt.retrySource]
+        .filter((source): source is string => source !== null)
+        .map((source) => new URL(source, window.location.href).pathname);
+    } catch {
+      return;
+    }
+    if (!currentPaths.includes(event.data.path)) return;
+
+    if (attempt.errorTimer !== null && attempt.errorTimer !== undefined) {
+      window.clearTimeout(attempt.errorTimer);
+      attempt.errorTimer = null;
+    }
+    if (attempt.retryTimer !== null) {
+      window.clearTimeout(attempt.retryTimer);
+      attempt.retryTimer = null;
+    }
+
+    const error = new Error("B2 playback bandwidth limit reached");
+    error.name = "B2BandwidthLimitError";
     this.handlePlaybackFailure(
       attempt,
       error,
-      "This track could not be played. Check the file format or your connection.",
+      "Playback is temporarily unavailable because the B2 bandwidth limit has been reached.",
     );
   };
 
@@ -1145,11 +1198,13 @@ export class PlaybackController {
         ? error.name
         : "";
     const mediaErrorCode = this.audio.error?.code;
+    const bandwidthLimited = errorName === "B2BandwidthLimitError";
     const retryableNetworkError =
-      failureKind === "stalled" ||
-      errorName === "NetworkError" ||
-      mediaErrorCode === MediaError.MEDIA_ERR_ABORTED ||
-      mediaErrorCode === MediaError.MEDIA_ERR_NETWORK;
+      !bandwidthLimited &&
+      (failureKind === "stalled" ||
+        errorName === "NetworkError" ||
+        mediaErrorCode === MediaError.MEDIA_ERR_ABORTED ||
+        mediaErrorCode === MediaError.MEDIA_ERR_NETWORK);
     const unsupportedMediaError =
       errorName === "NotSupportedError" ||
       mediaErrorCode === MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED;
@@ -1259,6 +1314,10 @@ export class PlaybackController {
   }
 
   private clearAttemptTimers(attempt: PlaybackAttempt): void {
+    if (attempt.errorTimer !== null && attempt.errorTimer !== undefined) {
+      window.clearTimeout(attempt.errorTimer);
+      attempt.errorTimer = null;
+    }
     if (attempt.retryTimer !== null) {
       window.clearTimeout(attempt.retryTimer);
       attempt.retryTimer = null;
