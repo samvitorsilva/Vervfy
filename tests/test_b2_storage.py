@@ -919,6 +919,81 @@ class B2PostgresTests(unittest.TestCase):
         with self.assertRaises(B2Error):
             self.ledger.owned("a", account_b.id)
 
+    def test_04d_postgres_shared_inventory_function_validates_arrays_and_isolation(self):
+        account_a = self.ledger.reserve("a", DATA)
+        account_b = self.ledger.reserve("b", b"account-b-audio")
+        self.ledger.ready(account_a, "account-a-version")
+        self.ledger.ready(account_b, "account-b-version")
+
+        ids = [account_a.id, account_b.id]
+        sizes = [account_a.size, account_b.size]
+        versions = ["account-a-version", "account-b-version"]
+
+        # The real SECURITY DEFINER function must accept one shared bucket
+        # inventory containing objects owned by different accounts.
+        self.assertTrue(self.ledger.inventory_matches("a", ids, sizes, versions))
+
+        # Shared inventory validation must not grant cross-account object access.
+        self.assertFalse(
+            self.ledger.inventory_match(
+                "a", account_b.id, account_b.size, "account-b-version"
+            )
+        )
+        with self.assertRaises(B2Error):
+            self.ledger.owned("a", account_b.id)
+
+        self.assertFalse(
+            self.ledger.inventory_matches(
+                "a", ids, [sizes[0], sizes[1] + 1], versions
+            )
+        )
+        self.assertFalse(
+            self.ledger.inventory_matches(
+                "a", ids, sizes, ["account-a-version", "wrong-version"]
+            )
+        )
+
+        # Exercise malformed inputs against PostgreSQL itself, not MemoryLedger.
+        invalid_inputs = (
+            (ids, sizes[:1], versions),
+            ([account_a.id, account_a.id], [account_a.size] * 2,
+             ["account-a-version"] * 2),
+            ([account_a.id, None], [account_a.size, 1],
+             ["account-a-version", "other-version"]),
+            ([account_a.id], [0], ["account-a-version"]),
+            ([account_a.id], [account_a.size], ["null"]),
+            (None, sizes, versions),
+            (ids, None, versions),
+            (ids, sizes, None),
+            ([uuid.uuid4() for _ in range(1001)], [1] * 1001,
+             ["v"] * 1001),
+        )
+        for bad_ids, bad_sizes, bad_versions in invalid_inputs:
+            with self.subTest(
+                ids_length=None if bad_ids is None else len(bad_ids),
+                sizes_length=None if bad_sizes is None else len(bad_sizes),
+                versions_length=None if bad_versions is None else len(bad_versions),
+            ):
+                with self.runtime.begin() as c:
+                    c.execute(
+                        sa.text("SELECT set_config('app.current_user_id','a',true)")
+                    )
+                    result = c.execute(
+                        sa.text("""
+                            SELECT vervfy_b2.inventory_matches(
+                                CAST(:ids AS uuid[]),
+                                CAST(:sizes AS bigint[]),
+                                CAST(:versions AS text[])
+                            )
+                        """),
+                        {
+                            "ids": bad_ids,
+                            "sizes": bad_sizes,
+                            "versions": bad_versions,
+                        },
+                    ).scalar_one()
+                    self.assertFalse(result)
+
     def test_05_invalid_accounts_and_isolation_fail_closed(self):
         for owner in ("missing", "bad/owner", ""):
             with self.assertRaises(B2Error):
