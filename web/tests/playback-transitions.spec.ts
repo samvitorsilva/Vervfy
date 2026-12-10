@@ -1,8 +1,9 @@
 import { expect, test, type Page } from "@playwright/test";
 
 const trackIds = ["transition-track-1", "transition-track-2"];
+const MAX_PREFETCH_BYTES = 256 * 1024;
 
-function makeWav(seconds = 30): Buffer {
+function makeWav(seconds = 180): Buffer {
   const sampleRate = 22_050;
   const sampleCount = sampleRate * seconds;
   const dataSize = sampleCount * 2;
@@ -36,11 +37,18 @@ async function openLibrary(page: Page, crossfadeEnabled: boolean): Promise<void>
   await page.addInitScript((enabled) => {
     localStorage.setItem("vervfy:language", "en");
     localStorage.setItem("vervfy:crossfade", JSON.stringify({ enabled, seconds: 3 }));
-    const scope = window as Window & { __audioPlayCalls?: HTMLAudioElement[] };
+    const scope = window as Window & {
+      __audioPlayCalls?: HTMLAudioElement[];
+      __standbyPlayPreloads?: string[];
+    };
     scope.__audioPlayCalls = [];
+    scope.__standbyPlayPreloads = [];
     const originalPlay = HTMLMediaElement.prototype.play;
     HTMLMediaElement.prototype.play = function patchedPlay() {
-      if (this instanceof HTMLAudioElement) scope.__audioPlayCalls?.push(this);
+      if (this instanceof HTMLAudioElement) {
+        scope.__audioPlayCalls?.push(this);
+        if (!this.isConnected) scope.__standbyPlayPreloads?.push(this.preload);
+      }
       return originalPlay.call(this);
     };
   }, crossfadeEnabled);
@@ -49,7 +57,7 @@ async function openLibrary(page: Page, crossfadeEnabled: boolean): Promise<void>
     title: index === 0 ? "Transition first" : "Transition second",
     artist: "Playback Test",
     album: "Playback Test",
-    duration: 30,
+    duration: 180,
     has_cover: false,
     cover_source: "placeholder",
     cover_url: `/api/tracks/${id}/cover`,
@@ -71,27 +79,38 @@ async function openLibrary(page: Page, crossfadeEnabled: boolean): Promise<void>
       expiresAt: now + 60,
     } });
   });
-  await page.route("**/api/b2/objects/*/content?*", async (route) => {
+  await page.context().route("**/api/b2/objects/*/content?*", async (route) => {
     const index = objectIds.findIndex((id) => route.request().url().includes(id));
     const id = trackIds[index];
     const range = route.request().headers().range ?? "full";
-    const startEnd = /^bytes=(\d+)-(\d*)$/.exec(range);
-    const start = startEnd ? Number(startEnd[1]) : 0;
-    const end = startEnd && startEnd[2] ? Math.min(Number(startEnd[2]), audio.length - 1) : audio.length - 1;
+    const rangeMatch = /^bytes=(\d*)-(\d*)$/.exec(range);
+    let start = 0;
+    let end = audio.length - 1;
+    if (rangeMatch) {
+      if (rangeMatch[1]) {
+        start = Number(rangeMatch[1]);
+        const requestedEnd = rangeMatch[2] ? Number(rangeMatch[2]) : audio.length - 1;
+        end = Math.min(requestedEnd, start + MAX_PREFETCH_BYTES - 1, audio.length - 1);
+      } else {
+        start = Math.max(0, audio.length - Number(rangeMatch[2]));
+        start = Math.max(start, audio.length - MAX_PREFETCH_BYTES);
+      }
+    }
     const data = audio.subarray(start, end + 1);
     const counters = byteRequests.get(id) ?? { count: 0, bytes: 0, ranges: [] };
     counters.count += 1;
     counters.bytes += data.length;
     counters.ranges.push(range);
     byteRequests.set(id, counters);
+    if (index === 1) await new Promise((resolve) => setTimeout(resolve, 100));
     await route.fulfill({
-      status: startEnd ? 206 : 200,
+      status: rangeMatch ? 206 : 200,
       body: data,
       headers: {
         "Content-Type": "audio/wav",
         "Accept-Ranges": "bytes",
         "Cache-Control": "private, no-store",
-        ...(startEnd ? { "Content-Range": `bytes ${start}-${end}/${audio.length}` } : {}),
+        ...(rangeMatch ? { "Content-Range": `bytes ${start}-${end}/${audio.length}` } : {}),
       },
     });
   });
@@ -115,17 +134,24 @@ async function openLibrary(page: Page, crossfadeEnabled: boolean): Promise<void>
   await page.evaluate(() => {
     const audio = (window as Window & { __audioPlayCalls?: HTMLAudioElement[] }).__audioPlayCalls?.at(-1);
     if (audio) {
+      audio.playbackRate = 0.0625;
       audio.currentTime = audio.duration - 3.5;
       audio.dispatchEvent(new Event("timeupdate"));
     }
   });
   await expect.poll(() => leases.get(trackIds[1]) ?? 0).toBe(1);
   await expect.poll(() => byteRequests.get(trackIds[1])?.count ?? 0).toBeGreaterThan(0);
+  await page.waitForTimeout(4_000);
+  expect(audio.length).toBeGreaterThan(MAX_PREFETCH_BYTES * 10);
+  expect(byteRequests.get(trackIds[1])?.bytes).toBeLessThanOrEqual(MAX_PREFETCH_BYTES * 2);
+  expect(byteRequests.get(trackIds[1])?.bytes).toBeLessThan(audio.length);
+  expect(byteRequests.get(trackIds[1])?.ranges.every((range) => range !== "full")).toBe(true);
 
   if (crossfadeEnabled) {
     await page.evaluate(() => {
       const audio = (window as Window & { __audioPlayCalls?: HTMLAudioElement[] }).__audioPlayCalls?.at(-1);
       if (audio) {
+        audio.playbackRate = 1;
         audio.currentTime = audio.duration - 3.2;
         audio.dispatchEvent(new Event("timeupdate"));
       }
@@ -134,6 +160,7 @@ async function openLibrary(page: Page, crossfadeEnabled: boolean): Promise<void>
   } else {
     await page.evaluate(() => {
       const audio = (window as Window & { __audioPlayCalls?: HTMLAudioElement[] }).__audioPlayCalls?.at(-1);
+      if (audio) audio.playbackRate = 1;
       audio?.dispatchEvent(new Event("ended"));
     });
     await expect(page.locator(".now-title")).toHaveText("Transition second");
@@ -149,9 +176,12 @@ async function openLibrary(page: Page, crossfadeEnabled: boolean): Promise<void>
     return { distinctElements: new Set(calls).size, currentTime: current?.currentTime ?? 0, paused: current?.paused ?? true };
   });
   expect(outcome.distinctElements).toBeGreaterThanOrEqual(2);
+  const standbyPreloads = await page.evaluate(() =>
+    (window as Window & { __standbyPlayPreloads?: string[] }).__standbyPlayPreloads ?? [],
+  );
+  expect(standbyPreloads).toContain("metadata");
   await expect.poll(() => leases.get(trackIds[1]) ?? 0).toBe(1);
   expect(byteRequests.get(trackIds[1])?.count).toBeGreaterThan(0);
-  expect(byteRequests.get(trackIds[1])?.bytes).toBeLessThanOrEqual(audio.length);
   expect(outcome.paused).toBe(false);
 }
 

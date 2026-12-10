@@ -31,6 +31,7 @@ PREFIX = "media/"
 FOLDER_MARKER = ".bzEmpty"
 STORAGE_CEILING = 9_000_000_000  # decimal GB, including all retained attempts
 MAX_OBJECT = 64 * 1024 * 1024
+MAX_PLAYBACK_RANGE_BYTES = 256 * 1024
 AUDIO_TYPES = {
     "audio/mpeg",
     "audio/mp4",
@@ -521,9 +522,11 @@ class PlaybackSigner:
             raise B2Error("Playback lease invalid")
 
 
-def parse_range(value, size):
+def parse_range(value, size, max_length=None):
     if value is None:
         return None
+    if max_length is not None and (type(max_length) is not int or max_length < 1):
+        raise B2RangeError(size)
     if not isinstance(value, str) or len(value) > 80:
         raise B2RangeError(size)
     match = re.fullmatch(r"bytes=(\d*)-(\d*)", value)
@@ -539,6 +542,11 @@ def parse_range(value, size):
         start, end = max(0, size - suffix), size - 1
     if not 0 <= start <= end < size:
         raise B2RangeError(size)
+    if max_length is not None and end - start + 1 > max_length:
+        if first:
+            end = start + max_length - 1
+        else:
+            start = end - max_length + 1
     return start, end
 
 
@@ -909,7 +917,11 @@ class B2StorageAdapter:
     def content(self, owner, object_id, expires, purpose, signature, range_header=None):
         obj = self.ledger.owned(owner, object_id)
         self.signer.verify(owner, obj, expires, purpose, signature)
-        byte_range = parse_range(range_header, obj.size)
+        byte_range = parse_range(
+            range_header,
+            obj.size,
+            max_length=MAX_PLAYBACK_RANGE_BYTES if purpose == "playback" else None,
+        )
         if purpose == "offline" and byte_range is not None:
             raise B2Error("Offline download requires complete verified content")
         try:

@@ -866,7 +866,7 @@ export class PlaybackController {
       const setStandbySource = (url: string) => {
         if (generation !== this.transitionGeneration || this.standbyTrackId !== trackId) return;
         this.standbySource = url;
-        this.standbyAudio.preload = "auto";
+        this.standbyAudio.preload = "metadata";
         this.standbyAudio.src = url;
         this.standbyAudio.load();
       };
@@ -878,13 +878,21 @@ export class PlaybackController {
         setStandbySource(new URL(track.offlineUrl || track.streamUrl, window.location.href).href);
       }
     }
-    if (this.standbyTrackId === trackId && this.standbyAudio.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA && fade > 0 && remaining <= fade && this.transitionTimer === null) {
+    if (
+      this.standbyTrackId === trackId &&
+      this.standbySource &&
+      fade > 0 &&
+      remaining <= fade &&
+      !this.audio.paused &&
+      this.transitionTimer === null &&
+      !this.transitionStarting
+    ) {
       this.beginCrossfade(index, trackId, fade);
     }
   }
 
   private beginCrossfade(index: number, trackId: string, seconds: number): void {
-    if (this.standbyTrackId !== trackId || this.standbyAudio.readyState < HTMLMediaElement.HAVE_FUTURE_DATA) return;
+    if (this.standbyTrackId !== trackId) return;
     const generation = ++this.transitionGeneration;
     const outgoing = this.audio;
     const incoming = this.standbyAudio;
@@ -1064,10 +1072,12 @@ export class PlaybackController {
     if (useStandby) {
       this.standbyLease = null;
       this.standbyTrackId = null;
+      this.standbySourceKey = null;
       this.standbySource = null;
       this.standbyAudio.volume = 0;
       this.standbyAudio.removeAttribute("src");
       this.standbyAudio.load();
+      this.standbyAudio.preload = "none";
     }
     this.runPlaybackAttempt(attempt);
   }

@@ -21,6 +21,7 @@ from b2_routes import build_router, build_track_router
 from b2_storage import (
     BUCKET,
     CACHE_CONTROL,
+    MAX_PLAYBACK_RANGE_BYTES,
     STORAGE_CEILING,
     B2Error,
     B2StorageAdapter,
@@ -331,6 +332,41 @@ class B2MockTests(unittest.TestCase):
         )
         self.assertEqual(self.client.get_object.call_count, 3)
 
+    def test_playback_range_response_and_egress_reservation_are_capped(self):
+        data = b"x" * (MAX_PLAYBACK_RANGE_BYTES * 4)
+        obj = self.ledger.reserve("a", data)
+        self.ledger.ready(obj, "v1")
+        values = self.lease(obj.id)
+
+        def ranged_response(**params):
+            start, end = map(int, params["Range"][6:].split("-"))
+            body = data[start : end + 1]
+            return {
+                "Body": io.BytesIO(body),
+                "VersionId": "v1",
+                "ContentLength": len(body),
+                "ContentRange": f"bytes {start}-{end}/{len(data)}",
+                "ResponseMetadata": {"HTTPStatusCode": 206},
+            }
+
+        self.client.get_object.side_effect = ranged_response
+        result, status, headers = self.adapter.content(
+            "a", obj.id, **values, range_header="bytes=0-"
+        )
+
+        self.assertEqual(status, 206)
+        self.assertEqual(len(result), MAX_PLAYBACK_RANGE_BYTES)
+        self.assertEqual(
+            headers["Content-Range"],
+            f"bytes 0-{MAX_PLAYBACK_RANGE_BYTES - 1}/{len(data)}",
+        )
+        self.assertEqual(headers["Content-Length"], str(MAX_PLAYBACK_RANGE_BYTES))
+        self.assertEqual(
+            self.client.get_object.call_args.kwargs["Range"],
+            f"bytes=0-{MAX_PLAYBACK_RANGE_BYTES - 1}",
+        )
+        self.assertEqual(self.ledger.charges, [("a", MAX_PLAYBACK_RANGE_BYTES)])
+
     def test_repeat_full_playback_uses_version_pinned_cache(self):
         object_id = self.uploaded()
         values = self.lease(object_id)
@@ -531,6 +567,9 @@ class B2MockTests(unittest.TestCase):
         ):
             with self.assertRaises(B2Error):
                 parse_range(header, 10)
+        self.assertEqual(parse_range("bytes=2-", 10, max_length=3), (2, 4))
+        self.assertEqual(parse_range("bytes=0-9", 10, max_length=3), (0, 2))
+        self.assertEqual(parse_range("bytes=-5", 10, max_length=3), (7, 9))
 
     def test_http_requires_current_session_even_for_previously_signed_url(self):
         object_id = self.uploaded()
