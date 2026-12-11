@@ -12,7 +12,7 @@ async function library(page: Page, leaseEndpoint = "/api/tracks/playwright-track
     const response = await route.fetch({ url: route.request().url().replace("https://audio-test.supabase.co", mockBackend) });
     await route.fulfill({ response });
   });
-  await page.route("**/api/tracks", route => route.fulfill({ json: { tracks: [{
+  await page.context().route("**/api/tracks", route => route.fulfill({ json: { tracks: [{
     id: "playwright-track-1", title: "Security fixture", artist: "Test", album: "Test",
     duration: 30, has_cover: false, cover_source: "placeholder",
     cover_url: "/api/tracks/playwright-track-1/cover",
@@ -99,10 +99,21 @@ test("downloaded audio works offline and logout unloads its blob without deletin
 
 test("B2 offline playback unlocks saved bytes until local logout", async ({ page, context }) => {
   const object = "/api/b2/objects/11111111-1111-4111-8111-111111111111";
-  await page.route(/\/api\/tracks\/playwright-track-1\/playback-lease(?:\?purpose=offline)?$/, route => route.fulfill({ json: {
-    provider: "b2", url: object + "/content?signature=mock&purpose=" + (new URL(route.request().url()).searchParams.get("purpose") ?? "playback"), serverTime: 100, expiresAt: 160,
-  } }));
-  await page.route("**" + object + "/content?*", async route => {
+  await context.route(
+    /\/api\/tracks\/playwright-track-1\/playback-lease(?:\?purpose=offline)?$/,
+    route => {
+      const now = Date.now() / 1000;
+      return route.fulfill({
+        json: {
+          provider: "b2",
+          url: object + "/content?signature=mock&purpose=" + (new URL(route.request().url()).searchParams.get("purpose") ?? "playback"),
+          serverTime: now,
+          expiresAt: now + 60,
+        },
+      });
+    },
+  );
+  await context.route("**" + object + "/content?*", async route => {
     const media = await route.fetch({ url: `${mockBackend}/storage/v1/object/sign/songs/playwright-track-1.wav?token=local-b2-fixture`, maxRedirects: 0 });
     await route.fulfill({ response: media });
   });
