@@ -21,10 +21,12 @@ services:
         value: production
       - key: VERVFY_HTTPS_ONLY
         value: "1"
+      # Supabase Storage is the active audio provider. B2 is retained but disabled
+      # so existing Supabase songs continue to play without B2 bandwidth limits.
       - key: VERVFY_B2_ENABLED
-        value: "1"
+        value: "0"
       - key: VERVFY_B2_ARTWORK_ENABLED
-        value: "1"
+        value: "0"
       - key: VERVFY_B2_KEY_ID
         sync: false
       - key: VERVFY_B2_APPLICATION_KEY
