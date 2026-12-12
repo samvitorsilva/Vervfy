@@ -161,8 +161,8 @@ class NativeB2Transport:
             not isinstance(token, str)
             or not token
             or not _REQUIRED_CAPABILITIES.issubset(capabilities)
-            or allowed_bucket_id not in (None, self.bucket_id)
-            or allowed.get("namePrefix") not in (None, PREFIX)
+            or allowed_bucket_id != self.bucket_id
+            or allowed.get("namePrefix") != PREFIX
         ):
             raise B2Error("B2 key scope or capabilities are insufficient")
         self._api_url = api_url
