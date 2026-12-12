@@ -154,6 +154,10 @@ class NativeB2Transport:
             download_url = _https_url(storage["downloadUrl"])
             token = storage["authorizationToken"]
             raw_capabilities = allowed["capabilities"]
+            if not isinstance(raw_capabilities, list) or not all(
+                isinstance(item, str) for item in raw_capabilities
+            ):
+                raise TypeError
             capabilities = set(raw_capabilities)
             allowed_buckets = allowed["buckets"]
         except (ValueError, KeyError, TypeError):
