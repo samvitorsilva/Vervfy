@@ -609,11 +609,24 @@ class B2StorageAdapter:
             seen = set()
             object_ids, sizes, versions = [], [], []
             for row in rows:
-                if not isinstance(row, dict) or row.get("action") != "upload":
+                if not isinstance(row, dict):
                     raise B2Error("Unaccounted B2 inventory")
                 key = row.get("fileName")
-                version = row.get("fileId")
                 size = row.get("contentLength")
+                # Match the legacy adapter's narrow exception for harmless,
+                # zero-byte Backblaze folder markers. They are not media objects.
+                if (
+                    isinstance(key, str)
+                    and key.startswith(PREFIX)
+                    and key.endswith("/" + FOLDER_MARKER)
+                    and type(size) is int
+                    and size == 0
+                    and row.get("action") == "upload"
+                ):
+                    continue
+                if row.get("action") != "upload":
+                    raise B2Error("Unaccounted B2 inventory")
+                version = row.get("fileId")
                 try:
                     object_id = uuid.UUID(key.removeprefix(PREFIX))
                 except (ValueError, TypeError, AttributeError):
