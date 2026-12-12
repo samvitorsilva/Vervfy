@@ -583,7 +583,7 @@ class B2StorageAdapter:
             return removed
 
     def _private(self):
-        if getattr(self.client, "native_api", False):
+        if getattr(self.client, "native_api", False) is True:
             self.client.private_bucket()
             return
         response = self.client.get_bucket_acl(Bucket=BUCKET)
@@ -602,7 +602,7 @@ class B2StorageAdapter:
             raise B2Error("B2 bucket must be private")
 
     def _inventory(self, owner):
-        if getattr(self.client, "native_api", False):
+        if getattr(self.client, "native_api", False) is True:
             rows = self.client.list_versions()
             if not isinstance(rows, list) or len(rows) > 1000:
                 raise B2Error("B2 inventory needs reconciliation")
@@ -703,7 +703,7 @@ class B2StorageAdapter:
         # separate tenant budgets, while the ledger enforces one shared cap.
         charge_purpose = "verification" if purpose == "verification" else "playback"
         self.ledger.charge(obj.owner, expected, charge_purpose)
-        native = getattr(self.client, "native_api", False)
+        native = getattr(self.client, "native_api", False) is True
         if native:
             response = self.client.get_object(
                 file_id=obj.version, byte_range=byte_range
@@ -894,7 +894,7 @@ class B2StorageAdapter:
         # new key and a new retained charge. Never overwrite a previous key.
         stage = "PUT"
         try:
-            if getattr(self.client, "native_api", False):
+            if getattr(self.client, "native_api", False) is True:
                 response = self.client.put_object(
                     key=obj.key, data=data, content_type=obj.content_type,
                     cache_control=CACHE_CONTROL, sha256=obj.digest,
@@ -931,7 +931,7 @@ class B2StorageAdapter:
                 version,
                 obj.content_type,
             )
-            if not getattr(self.client, "native_api", False):
+            if not getattr(self.client, "native_api", False) is True:
                 stage = "read_verification"
                 self._read(verified, purpose="verification")
             return version
