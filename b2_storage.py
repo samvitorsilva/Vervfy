@@ -682,6 +682,8 @@ class B2StorageAdapter:
 
     def _read(self, obj, byte_range=None, *, purpose="playback"):
         expected = obj.size if byte_range is None else byte_range[1] - byte_range[0] + 1
+        if byte_range is not None:
+            start, end = byte_range
         cache_key = (obj.owner, obj.id, obj.version)
         cache_epoch = None
         if purpose in {"playback", "offline"}:
