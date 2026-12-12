@@ -25,7 +25,9 @@ _KEY_ID_RE = re.compile(r"[A-Za-z0-9]{1,64}")
 _OBJECT_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 
 
-def _https_url(value: str, *, path_prefix: str | None = None) -> str:
+def _https_url(
+    value: str, *, path_prefix: str | None = None, allow_upload_pod: bool = False
+) -> str:
     if not isinstance(value, str) or len(value) > 2048:
         raise B2Error("Invalid B2 service URL")
     parts = urlsplit(value)
@@ -33,7 +35,15 @@ def _https_url(value: str, *, path_prefix: str | None = None) -> str:
     if (
         parts.scheme != "https"
         or not host
-        or not (host == "backblazeb2.com" or host.endswith(".backblazeb2.com"))
+        or not (
+            host == "backblazeb2.com"
+            or host.endswith(".backblazeb2.com")
+            or (
+                allow_upload_pod
+                and host.endswith(".backblaze.com")
+                and parts.path.startswith("/b2api/v4/b2_upload_file")
+            )
+        )
         or parts.username
         or parts.password
         or parts.fragment
@@ -208,7 +218,9 @@ class NativeB2Transport:
             target = self._json(
                 "b2_get_upload_url", body={"bucketId": self.bucket_id}
             )
-            self._upload_url = _https_url(target.get("uploadUrl"))
+            self._upload_url = _https_url(
+                target.get("uploadUrl"), allow_upload_pod=True
+            )
             self._upload_token = target.get("authorizationToken")
         if not isinstance(self._upload_token, str) or not self._upload_token:
             raise B2Error("B2 upload authorization is invalid")
