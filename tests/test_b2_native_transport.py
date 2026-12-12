@@ -45,18 +45,23 @@ class NativeTransportTests(unittest.TestCase):
                             "capabilities": [
                                 "listBuckets", "listFiles", "readFiles", "writeFiles"
                             ],
-                            "buckets": [{"id": BUCKET_ID, "name": "vervfy-aiudio"}],
+                            "bucketId": BUCKET_ID,
+                            "bucketName": "vervfy-aiudio",
                             "namePrefix": "media/",
                         },
                     }}
                 })
             if path.endswith("b2_list_buckets"):
+                if request.method != "POST" or json.loads(request.content).get("bucketId") != BUCKET_ID:
+                    return httpx.Response(400)
                 return httpx.Response(200, json={"buckets": [{
                     "bucketId": BUCKET_ID,
                     "bucketName": "vervfy-aiudio",
                     "bucketType": "allPrivate",
                 }]})
             if path.endswith("b2_get_upload_url"):
+                if request.method != "POST" or json.loads(request.content).get("bucketId") != BUCKET_ID:
+                    return httpx.Response(400)
                 return httpx.Response(200, json={
                     "bucketId": BUCKET_ID,
                     "uploadUrl": "https://pod-001.backblazeb2.com/b2api/v4/b2_upload_file",
@@ -69,6 +74,8 @@ class NativeTransportTests(unittest.TestCase):
                 self.upload_body = request.content
                 return httpx.Response(200, json=self.upload_result)
             if path.endswith("b2_list_file_versions"):
+                if request.method != "POST":
+                    return httpx.Response(400)
                 return httpx.Response(200, json={"files": []})
             if path.endswith("b2_download_file_by_id"):
                 return httpx.Response(200, content=DATA, headers={
@@ -135,7 +142,8 @@ class NativeTransportTests(unittest.TestCase):
                 "authorizationToken": "token",
                 "allowed": {
                     "capabilities": ["listBuckets", "listFiles", "readFiles"],
-                    "buckets": [{"id": BUCKET_ID}],
+                    "bucketId": BUCKET_ID,
+                    "bucketName": "vervfy-aiudio",
                     "namePrefix": "media/",
                 },
             }}})
