@@ -152,6 +152,32 @@ class NativeTransportTests(unittest.TestCase):
         with self.assertRaises(B2Error):
             NativeB2Transport(KEY_ID, KEY, BUCKET_ID, client=client)
 
+    def test_rejects_unrestricted_bucket_or_filename_prefix(self):
+        for scope in (
+            {"bucketId": None, "namePrefix": "media/"},
+            {"bucketId": BUCKET_ID, "namePrefix": None},
+            {"bucketId": BUCKET_ID, "namePrefix": ""},
+            {"bucketId": "otherbucketid0123456789", "namePrefix": "media/"},
+            {"bucketId": BUCKET_ID, "namePrefix": "other/"},
+        ):
+            with self.subTest(scope=scope):
+                def invalid_scope(request):
+                    return httpx.Response(200, json={"apiInfo": {"storageApi": {
+                        "apiUrl": "https://api001.backblazeb2.com",
+                        "downloadUrl": "https://f001.backblazeb2.com",
+                        "authorizationToken": "token",
+                        "allowed": {
+                            "capabilities": [
+                                "listBuckets", "listFiles", "readFiles", "writeFiles"
+                            ],
+                            **scope,
+                        },
+                    }}})
+                client = httpx.Client(transport=httpx.MockTransport(invalid_scope))
+                with self.assertRaises(B2Error):
+                    NativeB2Transport(KEY_ID, KEY, BUCKET_ID, client=client)
+                client.close()
+
     def test_rejects_public_bucket_and_unapproved_hosts(self):
         self.transport._json = lambda *args, **kwargs: {"buckets": [{
             "bucketId": BUCKET_ID, "bucketName": "vervfy-aiudio",
