@@ -218,6 +218,23 @@ class B2MockTests(unittest.TestCase):
         self.assertEqual(self.ledger.charges, [("a", len(DATA))])
         self.assertEqual(self.ledger.charge_purposes, ["playback"])
 
+        adapter.clear_playback_cache("a")
+        ranged = Mock()
+        ranged.status_code = 206
+        ranged.headers = {
+            "X-Bz-File-Id": "native-file-id",
+            "Content-Length": "4",
+            "Content-Range": f"bytes 2-5/{len(DATA)}",
+        }
+        ranged.iter_bytes.return_value = iter([DATA[2:6]])
+        native.get_object.return_value = ranged
+        part = adapter.content("a", object_id, **values, range_header="bytes=2-5")
+        self.assertEqual((part[0], part[1]), (DATA[2:6], 206))
+        native.get_object.assert_called_with(
+            file_id="native-file-id", byte_range=(2, 5)
+        )
+        self.assertEqual(self.ledger.charges[-1], ("a", 4))
+
     def test_upload_is_one_put_private_no_store_and_exact_version_verified(self):
         object_id = self.uploaded()
         self.assertEqual(self.ledger.owned("a", object_id).version, "v1")
