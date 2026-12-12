@@ -1028,11 +1028,13 @@ def configured_adapter():
     key_id = os.environ.get("VERVFY_B2_KEY_ID", "")
     application_key = os.environ.get("VERVFY_B2_APPLICATION_KEY", "")
     signing_key = os.environ.get("VERVFY_B2_PLAYBACK_SIGNING_KEY_B64", "")
+    bucket_id = os.environ.get("VERVFY_B2_BUCKET_ID", "")
     if (
         not re.fullmatch(r"[A-Za-z0-9]{1,64}", key_id)
         or not application_key
         or len(application_key) > 128
         or any(ord(char) < 33 or ord(char) > 126 for char in application_key)
+        or re.fullmatch(r"[A-Za-z0-9]{20,64}", bucket_id) is None
         or re.fullmatch(r"[A-Za-z0-9_-]{43}", signing_key) is None
     ):
         raise B2Error("B2 explicit credentials are missing or invalid")
@@ -1048,10 +1050,10 @@ def configured_adapter():
 
     client = None
     try:
-        from b2_s3 import build_s3_transport
+        from b2_native import build_native_transport
         from database import engine
 
-        client = build_s3_transport(key_id, application_key)
+        client = build_native_transport(key_id, application_key, bucket_id)
         ledger = PostgresLedger(engine)
         return B2StorageAdapter(ledger, client, PlaybackSigner(signing_secret))
     except B2Error:
