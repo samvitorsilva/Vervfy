@@ -13,6 +13,7 @@ class B2MultiAccountInventoryMigrationTests(unittest.TestCase):
             {
                 "0043_read_track_artwork_holds",
                 "0044_b2_multi_account_inventory",
+                "0045_recording_upload_recovery",
             }
             <= ACL_CHECK_REVISIONS
         )

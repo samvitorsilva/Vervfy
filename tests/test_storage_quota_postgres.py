@@ -284,25 +284,274 @@ class StorageQuotaPostgresTests(unittest.TestCase):
                 )
                 transaction.rollback()
 
-    def test_durable_recording_claims_serialize_and_isolate_tenants(self):
+    def test_recording_claims_serialize_duplicate_metadata_and_isolate_tenants(self):
         barrier = threading.Barrier(2)
-        content = uuid.uuid4().hex * 2
+        title = f"recovery-{uuid.uuid4().hex}"
 
-        def claim(actor, digest, duration=100):
-            with self.runtime.begin() as c:
-                c.execute(sa.text("SELECT set_config('app.current_user_id',:actor,true)"), {"actor": actor})
-                return c.execute(sa.text(
-                    "SELECT vervfy_storage.claim_recording(:digest,:title,'artist',:duration)"
-                ), {"digest": digest, "title": content, "duration": duration}).scalar_one()
+        def claim(index):
+            digest = str(index) * 64
+            try:
+                self.begin_recording(
+                    digest,
+                    title=title,
+                    duration=100 + index,
+                )
+                return True
+            except DBAPIError as exc:
+                if exc.orig.sqlstate == "23505":
+                    return False
+                raise
 
         def attempt(index):
             barrier.wait(timeout=5)
-            return claim('a', str(index) * 64, 100 + index)
+            return claim(index)
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
             self.assertEqual(sorted(pool.map(attempt, range(2))), [False, True])
-        # A disconnected process cannot reclaim the committed obligation.
-        self.assertFalse(claim('a', content, 101))
-        self.assertTrue(claim('b', content, 101))
+        # A tenant may upload the same content independently.
+        content = uuid.uuid4().hex * 2
+        self.assertNotEqual(
+            self.begin_recording(content, actor="a").object_id,
+            self.begin_recording(content, actor="b").object_id,
+        )
+        with self.assertRaises(DBAPIError), self.runtime.begin() as c:
+            c.execute(sa.text("SELECT set_config('app.current_user_id','a',true)"))
+            c.execute(sa.text("""
+                SELECT vervfy_storage.claim_recording(
+                    :content,'legacy title','artist',10
+                )
+            """), {"content": content})
         with self.assertRaises(DBAPIError), self.runtime.begin() as c:
             c.exec_driver_sql("DELETE FROM vervfy_storage.recording_claims")
+
+    def begin_recording(
+        self, content, *, actor="a", provider="supabase", title=None, duration=100
+    ):
+        title = title or f"recovery-{content}"
+        with self.runtime.begin() as c:
+            c.execute(
+                sa.text("SELECT set_config('app.current_user_id',:actor,true)"),
+                {"actor": actor},
+            )
+            return c.execute(
+                sa.text("""
+                    SELECT * FROM vervfy_storage.begin_recording_upload(
+                        :content,:title,'recovery artist',:duration,
+                        :provider,5,:digest,'audio/mpeg','mp3',20
+                    )
+                """),
+                {
+                    "content": content,
+                    "title": title,
+                    "duration": duration,
+                    "provider": provider,
+                    "digest": "a" * 64,
+                },
+            ).one()
+
+    def test_recording_retry_reuses_one_supabase_allocation_and_fences_concurrency(self):
+        content = uuid.uuid4().hex * 2
+        first = self.begin_recording(content)
+
+        with self.assertRaises(DBAPIError) as busy:
+            self.begin_recording(content)
+        self.assertEqual(busy.exception.orig.sqlstate, "55P03")
+
+        with self.engine.begin() as c:
+            c.execute(
+                sa.text("""
+                    UPDATE vervfy_storage.recording_claims
+                       SET lease_expires_at=clock_timestamp()-interval '1 second'
+                     WHERE tenant_id='a' AND content_id=:content
+                """),
+                {"content": content},
+            )
+        crashed_retry = self.begin_recording(content)
+        self.assertEqual(crashed_retry.object_id, first.object_id)
+
+        with self.runtime.begin() as c:
+            c.execute(sa.text("SELECT set_config('app.current_user_id','a',true)"))
+            c.execute(
+                sa.text("""
+                    SELECT vervfy_storage.prepare_recording_upload(:content,:lease)
+                """),
+                {"content": content, "lease": crashed_retry.lease_token},
+            )
+            c.execute(
+                sa.text("""
+                    SELECT vervfy_storage.release_recording_upload(:content,:lease)
+                """),
+                {"content": content, "lease": crashed_retry.lease_token},
+            )
+        retry = self.begin_recording(content)
+        self.assertEqual(retry.object_id, first.object_id)
+        self.assertEqual(retry.object_path, first.object_path)
+        self.assertEqual(retry.reservation_token, first.reservation_token)
+        self.assertNotEqual(retry.lease_token, first.lease_token)
+        with self.engine.connect() as c:
+            self.assertEqual(
+                c.exec_driver_sql(
+                    "SELECT count(*) FROM vervfy_storage.objects WHERE tenant_id='a'"
+                ).scalar_one(),
+                1,
+            )
+            self.assertEqual(
+                c.execute(
+                    sa.text("SELECT state FROM vervfy_storage.objects WHERE id=:id"),
+                    {"id": first.object_id},
+                ).scalar_one(),
+                "hold",
+            )
+
+    def test_concurrent_recording_attempts_share_one_lease_and_allocation(self):
+        content = uuid.uuid4().hex * 2
+        barrier = threading.Barrier(2)
+
+        def attempt(_):
+            barrier.wait(timeout=5)
+            try:
+                row = self.begin_recording(content)
+                return ("claimed", row.object_id)
+            except DBAPIError as exc:
+                return ("denied", exc.orig.sqlstate)
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(attempt, range(2)))
+        self.assertEqual(
+            sorted(kind for kind, _ in results),
+            ["claimed", "denied"],
+        )
+        self.assertEqual(
+            next(value for kind, value in results if kind == "denied"),
+            "55P03",
+        )
+        with self.engine.connect() as c:
+            self.assertEqual(
+                c.exec_driver_sql(
+                    "SELECT count(*) FROM vervfy_storage.objects WHERE tenant_id='a'"
+                ).scalar_one(),
+                1,
+            )
+
+    def test_z_b2_recording_retry_reuses_one_private_ledger_allocation(self):
+        content = uuid.uuid4().hex * 2
+        with self.engine.begin() as c:
+            c.exec_driver_sql(
+                "UPDATE vervfy_b2.policy SET enabled=true WHERE id=1"
+            )
+        try:
+            first = self.begin_recording(content, provider="b2")
+            with self.runtime.begin() as c:
+                c.execute(
+                    sa.text("SELECT set_config('app.current_user_id','a',true)")
+                )
+                c.execute(
+                    sa.text("""
+                        SELECT vervfy_storage.release_recording_upload(:content,:lease)
+                    """),
+                    {"content": content, "lease": first.lease_token},
+                )
+            retry = self.begin_recording(content, provider="b2")
+            self.assertEqual(retry.object_id, first.object_id)
+            self.assertIsNone(retry.object_path)
+            self.assertIsNone(retry.reservation_token)
+            with self.engine.connect() as c:
+                self.assertEqual(
+                    c.execute(
+                        sa.text("""
+                            SELECT count(*) FROM vervfy_b2.objects
+                             WHERE id=:id AND owner='a' AND state='held'
+                        """),
+                        {"id": first.object_id},
+                    ).scalar_one(),
+                    1,
+                )
+        finally:
+            with self.engine.begin() as c:
+                c.exec_driver_sql(
+                    "UPDATE vervfy_b2.policy SET enabled=false WHERE id=1"
+                )
+
+    def test_supabase_ambiguous_success_is_verified_and_finalized_on_retry(self):
+        content = uuid.uuid4().hex * 2
+        first = self.begin_recording(content)
+        with self.runtime.begin() as c:
+            c.execute(sa.text("SELECT set_config('app.current_user_id','a',true)"))
+            c.execute(
+                sa.text("""
+                    SELECT vervfy_storage.prepare_recording_upload(:content,:lease)
+                """),
+                {"content": content, "lease": first.lease_token},
+            )
+        # Simulate provider success immediately before the process loses its
+        # response; the durable allocation remains the only reusable identity.
+        with self.engine.begin() as c:
+            c.execute(
+                sa.text("""
+                    UPDATE vervfy_storage.objects
+                       SET state='ready',upload_verified=true WHERE id=:id
+                """),
+                {"id": first.object_id},
+            )
+        with self.runtime.begin() as c:
+            c.execute(sa.text("SELECT set_config('app.current_user_id','a',true)"))
+            c.execute(
+                sa.text("""
+                    SELECT vervfy_storage.release_recording_upload(:content,:lease)
+                """),
+                {"content": content, "lease": first.lease_token},
+            )
+        retry = self.begin_recording(content)
+        self.assertEqual(retry.object_id, first.object_id)
+        with self.runtime.begin() as c:
+            c.execute(sa.text("SELECT set_config('app.current_user_id','a',true)"))
+            c.execute(
+                sa.text("""
+                    SELECT vervfy_storage.prepare_recording_upload(:content,:lease)
+                """),
+                {"content": content, "lease": retry.lease_token},
+            )
+            c.execute(
+                sa.text("""
+                    SELECT vervfy_storage.complete_recording_storage(:content,:lease)
+                """),
+                {"content": content, "lease": retry.lease_token},
+            )
+            c.execute(sa.text("""
+                INSERT INTO tracks
+                (id,user_id,filename,title,artist,album,duration,has_cover,storage_path)
+                VALUES (:id,'a','recovery.mp3',:title,'recovery artist',
+                        'recovery album',100,false,:path)
+            """), {
+                "id": content,
+                "title": f"recovery-{content}",
+                "path": retry.object_path,
+            })
+            stored = c.execute(
+                sa.text("""
+                    SELECT tenant_id,path,state,upload_verified
+                      FROM vervfy_storage.objects WHERE id=:id
+                """),
+                {"id": retry.object_id},
+            ).one()
+            self.assertEqual(
+                tuple(stored),
+                ("a", retry.object_path, "live", True),
+            )
+            c.execute(
+                sa.text("""
+                    SELECT vervfy_storage.finalize_recording_upload(:content,:lease)
+                """),
+                {"content": content, "lease": retry.lease_token},
+            )
+        with self.engine.connect() as c:
+            self.assertEqual(
+                c.execute(
+                    sa.text("""
+                        SELECT state FROM vervfy_storage.recording_claims
+                         WHERE tenant_id='a' AND content_id=:content
+                    """),
+                    {"content": content},
+                ).scalar_one(),
+                "complete",
+            )

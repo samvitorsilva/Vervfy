@@ -25,6 +25,7 @@ ACL_CHECK_REVISIONS = SUPPORTED_REVISIONS | {
     "0042_b2_transfer_budgets",
     "0043_read_track_artwork_holds",
     "0044_b2_multi_account_inventory",
+    "0045_recording_upload_recovery",
 }
 TARGETS = {
     "alembic_version": (),

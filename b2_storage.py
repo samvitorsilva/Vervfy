@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import base64
 import binascii
+import dataclasses
 import hashlib
 import hmac
 import io
@@ -231,6 +232,18 @@ class PostgresLedger:
                     {"id": obj.id, "version": version},
                 )
         except DBAPIError as exc:
+            try:
+                existing = self.owned(obj.owner, obj.id)
+            except B2Error:
+                self._translate_policy_error(exc)
+            if (
+                existing.state == "ready"
+                and existing.size == obj.size
+                and existing.digest == obj.digest
+                and existing.content_type == obj.content_type
+                and existing.version == version
+            ):
+                return
             self._translate_policy_error(exc)
 
     def owned(self, owner, object_id):
@@ -751,6 +764,78 @@ class B2StorageAdapter:
             owner, data, content_type, track_id=track_id, prepared=_prepared
         )
 
+    def upload_recording(self, owner, reservation, data):
+        """Recover one durable recording allocation without creating another."""
+        if (
+            reservation.provider_id != "b2"
+            or reservation.path is not None
+            or reservation.token is not None
+            or not isinstance(data, bytes)
+            or len(data) != reservation.size
+            or hashlib.sha256(data).hexdigest() != reservation.digest
+        ):
+            raise B2Error("B2 recording allocation mismatch")
+        obj = Object(
+            reservation.object_id,
+            owner,
+            reservation.size,
+            reservation.digest,
+            "held",
+            None,
+            reservation.content_type,
+        )
+        version = self._existing_recording_version(obj)
+        if version is None:
+            version = self._upload_verified(obj, data)
+        try:
+            self.ledger.ready(obj, version)
+        except B2QuotaError:
+            raise
+        except Exception:  # noqa: BLE001 - readiness errors must not leak driver details.
+            raise B2Error("B2 upload unconfirmed; allocation retained") from None
+        return obj.id
+
+    def _existing_recording_version(self, obj):
+        """Return a single byte-verified version, or None only for true absence."""
+        try:
+            response = self.client.list_object_versions(
+                Bucket=BUCKET, Prefix=obj.key, MaxKeys=3
+            )
+        except Exception:  # noqa: BLE001 - provider errors may contain secrets.
+            raise B2Error("B2 allocation verification failed") from None
+        if response.get("IsTruncated"):
+            raise B2ReconciliationRequired(
+                "B2 recording allocation requires reconciliation"
+            )
+        versions = [
+            item
+            for item in response.get("Versions", [])
+            if item.get("Key") == obj.key
+        ]
+        markers = [
+            item
+            for item in response.get("DeleteMarkers", [])
+            if item.get("Key") == obj.key
+        ]
+        if not versions and not markers:
+            return None
+        if len(versions) != 1 or markers:
+            raise B2ReconciliationRequired(
+                "B2 recording allocation requires reconciliation"
+            )
+        version = versions[0].get("VersionId")
+        if (
+            not isinstance(version, str)
+            or not 0 < len(version) <= 1024
+            or version == "null"
+            or versions[0].get("Size") != obj.size
+        ):
+            raise B2ReconciliationRequired(
+                "B2 recording allocation requires reconciliation"
+            )
+        self._read(dataclasses.replace(obj, version=version), purpose="verification")
+        return version
+
     def upload_artwork_for_track(self, owner, track_id, data, *, expected_version, source):
         data = encode_artwork(data)
         self.prepare_upload(owner)
@@ -831,8 +916,8 @@ class B2StorageAdapter:
             raise B2UploadNotStarted("B2 upload was not started") from None
 
     def _upload_verified(self, obj, data):
-        # No retries: a timeout may have stored a version. A new attempt gets a
-        # new key and a new retained charge. Never overwrite a previous key.
+        # Ordinary uploads are single-attempt. Recording retries use their
+        # persisted allocation and inspect its exact version before writing.
         stage = "PUT"
         try:
             response = self.client.put_object(

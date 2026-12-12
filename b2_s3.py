@@ -52,8 +52,13 @@ class S3Boundary:
     def check_scope(self, params, model, **kwargs):
         if params.get("Bucket") != BUCKET:
             raise B2Error("B2 bucket escape blocked")
-        if model.name == "ListObjectVersions" and params.get("Prefix") != PREFIX:
-            raise B2Error("B2 inventory prefix required")
+        if model.name == "ListObjectVersions":
+            prefix = params.get("Prefix", "")
+            if prefix != PREFIX and not re.fullmatch(
+                r"media/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",
+                prefix,
+            ):
+                raise B2Error("B2 inventory prefix required")
         if model.name in {"PutObject", "GetObject"}:
             key = params.get("Key", "")
             if not key.startswith(PREFIX) or not all(

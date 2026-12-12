@@ -46,6 +46,7 @@ def validate_chain():
         "0042_b2_transfer_budgets",
         "0043_read_track_artwork_holds",
         "0044_b2_multi_account_inventory",
+        "0045_recording_upload_recovery",
     }
     while heads != [TARGET] and chain and chain[0].revision in later_revisions:
         chain.pop(0)

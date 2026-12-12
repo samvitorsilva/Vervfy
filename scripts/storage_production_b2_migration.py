@@ -41,6 +41,7 @@ def validate_b2_migration_chain() -> None:
     # Later additive revisions may follow the B2 rollout target while this
     # runner still validates the exact 0039 -> 0040 rollout segment.
     later_revisions = (
+        "0045_recording_upload_recovery",
         "0044_b2_multi_account_inventory",
         "0043_read_track_artwork_holds",
         "0042_b2_transfer_budgets",

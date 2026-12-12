@@ -73,8 +73,12 @@ def inventory_connection(
     held_artwork_api = revision in (
         "0043_read_track_artwork_holds",
         "0044_b2_multi_account_inventory",
+        "0045_recording_upload_recovery",
     )
-    multi_account_inventory = revision == "0044_b2_multi_account_inventory"
+    multi_account_inventory = revision in (
+        "0044_b2_multi_account_inventory",
+        "0045_recording_upload_recovery",
+    )
     rows = [
         acl(OWNER, "SCHEMA", "vervfy_storage", "USAGE"),
         acl(OWNER, "SCHEMA", "public", "USAGE"),
@@ -98,6 +102,27 @@ def inventory_connection(
         acl(OWNER, "FUNCTION", f"vervfy_storage.{signature}", "EXECUTE")
         for signature in OWNER_FUNCTIONS
     )
+    if revision == "0045_recording_upload_recovery":
+        rows.extend(
+            acl(
+                OWNER,
+                "COLUMN",
+                f"vervfy_storage.recording_claims.{column}",
+                "UPDATE",
+            )
+            for column in (
+                "state",
+                "provider_id",
+                "object_id",
+                "object_path",
+                "reservation_token",
+                "size_bytes",
+                "sha256",
+                "content_type",
+                "lease_token",
+                "lease_expires_at",
+            )
+        )
     rows.extend(
         acl(EXECUTOR, "FUNCTION", f"vervfy_storage.{signature}", "EXECUTE")
         for signature in EXECUTOR_FUNCTIONS
@@ -139,6 +164,7 @@ def inventory_connection(
                 "0042_b2_transfer_budgets",
                 "0043_read_track_artwork_holds",
                 "0044_b2_multi_account_inventory",
+                "0045_recording_upload_recovery",
             )
             else ("charge_egress(p_bytes bigint)",)
         ),
@@ -158,6 +184,7 @@ def inventory_connection(
         "0042_b2_transfer_budgets",
         "0043_read_track_artwork_holds",
         "0044_b2_multi_account_inventory",
+        "0045_recording_upload_recovery",
     ):
         b2_functions += (
             "reserve_track_artwork(p_id uuid, p_track text, p_size bigint, p_digest text, p_content_type text)",
@@ -171,6 +198,7 @@ def inventory_connection(
         "0042_b2_transfer_budgets",
         "0043_read_track_artwork_holds",
         "0044_b2_multi_account_inventory",
+        "0045_recording_upload_recovery",
     ):
         b2_functions += (
             "reset_track_artwork_if_version(p_track text, p_version uuid)",
@@ -183,6 +211,7 @@ def inventory_connection(
         "0042_b2_transfer_budgets",
         "0043_read_track_artwork_holds",
         "0044_b2_multi_account_inventory",
+        "0045_recording_upload_recovery",
     ):
         b2_functions += ("link_ready_track(track text, obj uuid)",)
     if b2_runtime_api:
@@ -251,6 +280,7 @@ def inventory_connection(
             "0042_b2_transfer_budgets",
             "0043_read_track_artwork_holds",
             "0044_b2_multi_account_inventory",
+            "0045_recording_upload_recovery",
         ):
             artwork_direct = MagicMock()
             artwork_direct.scalar_one.return_value = False
@@ -350,6 +380,31 @@ class QuotaAclInventoryTests(unittest.TestCase):
                 b2_runtime_api=True,
             )
         )
+
+    def test_accepts_exact_recording_recovery_capability(self):
+        check(
+            inventory_connection(
+                revision="0045_recording_upload_recovery",
+                b2_runtime_api=True,
+            )
+        )
+
+    def test_recording_claim_owner_does_not_get_table_wide_update(self):
+        with self.assertRaisesRegex(RuntimeError, "Unexpected direct storage"):
+            check(
+                inventory_connection(
+                    revision="0045_recording_upload_recovery",
+                    extra_acl=(
+                        acl(
+                            OWNER,
+                            "TABLE",
+                            "vervfy_storage.recording_claims",
+                            "UPDATE",
+                        ),
+                    ),
+                    b2_runtime_api=True,
+                )
+            )
 
     def test_accepts_exact_disabled_b2_track_runtime_capability(self):
         check(

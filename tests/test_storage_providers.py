@@ -1,12 +1,17 @@
 """Provider dispatch and real, disposable PostgreSQL admission regressions."""
 
+import asyncio
 import concurrent.futures
 import dataclasses
+import hashlib
+import io
 import threading
 import unittest
 import uuid
+from contextlib import asynccontextmanager
 from unittest.mock import Mock, patch
 
+import httpx
 import sqlalchemy as sa
 import test_staging_migrations as fixtures
 from alembic.config import Config
@@ -90,6 +95,133 @@ class ProviderInterfaceTests(unittest.TestCase):
                 [call.args[2] for call in advance.call_args_list], ["uploading", "hold"]
             )
             provider.return_value.delete.assert_not_called()
+
+    def test_supabase_retries_verify_before_post_and_recover_ambiguous_success(self):
+        import storage_lifecycle as lifecycle
+
+        binding = NamespaceBinding(
+            uuid.uuid4(), "test", "https://vervfy.invalid", "synthetic"
+        )
+        for scenario in ("existing", "ambiguous", "rejected"):
+            with self.subTest(scenario=scenario):
+                state = {"present": scenario == "existing"}
+                calls = []
+                client_holder = {}
+
+                async def provider(
+                    request, scenario=scenario, calls=calls, state=state
+                ):
+                    calls.append(request.method)
+                    if request.method == "GET":
+                        return httpx.Response(
+                            200 if state["present"] else 404,
+                            content=b"synthetic" if state["present"] else b"",
+                            headers={"content-encoding": "identity"},
+                        )
+                    self.assertEqual(await request.aread(), b"synthetic")
+                    if scenario == "ambiguous":
+                        state["present"] = True
+                    return httpx.Response(
+                        500 if scenario != "existing" else 201
+                    )
+
+                @asynccontextmanager
+                async def network(
+                    _binding,
+                    *,
+                    verification_only=False,
+                    client_holder=client_holder,
+                ):
+                    del _binding, verification_only
+                    yield client_holder["client"]
+
+                async def run(client_holder=client_holder):
+                    async with httpx.AsyncClient(
+                        base_url=binding.endpoint,
+                        transport=httpx.MockTransport(provider),
+                    ) as client:
+                        client_holder["client"] = client
+                        with patch.object(lifecycle, "_network", network):
+                            await lifecycle._transfer(
+                                binding,
+                                "v2/path",
+                                io.BytesIO(b"synthetic"),
+                                "audio/mpeg",
+                                9,
+                                hashlib.sha256(b"synthetic").digest(),
+                            )
+
+                if scenario == "rejected":
+                    with self.assertRaises(audio_store.StorageError):
+                        asyncio.run(run())
+                    self.assertEqual(calls, ["GET", "POST", "GET"])
+                elif scenario == "existing":
+                    asyncio.run(run())
+                    self.assertEqual(calls, ["GET"])
+                else:
+                    asyncio.run(run())
+                    self.assertEqual(calls, ["GET", "POST", "GET"])
+
+    def test_recording_allocation_is_fenced_and_released_after_provider_failure(self):
+        import tempfile
+
+        import storage_lifecycle as lifecycle
+
+        binding = NamespaceBinding(
+            uuid.uuid4(), "test", "https://vervfy.invalid", "synthetic"
+        )
+        with tempfile.NamedTemporaryFile() as source:
+            source.write(b"synthetic")
+            source.flush()
+            reservation = lifecycle.RecordingReservation(
+                uuid.uuid4(),
+                "v2/user/audio/recording.mp3",
+                uuid.uuid4(),
+                uuid.uuid4(),
+                "supabase",
+                9,
+                hashlib.sha256(b"synthetic").hexdigest(),
+                "audio/mpeg",
+            )
+            for failed in (False, True):
+                with (
+                    self.subTest(failed=failed),
+                    patch.object(lifecycle, "local_storage_selected", return_value=False),
+                    patch.object(lifecycle, "_prepare_recording_storage") as prepare,
+                    patch.object(lifecycle, "_binding", return_value=binding),
+                    patch.object(lifecycle, "get_provider") as get_provider,
+                    patch.object(lifecycle, "_complete_recording_storage") as complete,
+                    patch.object(lifecycle, "_recording_transition") as transition,
+                ):
+                    upload = get_provider.return_value.upload_verified
+                    if failed:
+                        upload.side_effect = audio_store.StorageError(
+                            "provider unavailable"
+                        )
+                        with self.assertRaises(audio_store.StorageError):
+                            lifecycle.upload_recording_file(
+                                "a", "recording", reservation, source.name
+                            )
+                        transition.assert_called_once_with(
+                            "a",
+                            "recording",
+                            reservation.lease_token,
+                            "release_recording_upload",
+                        )
+                    else:
+                        self.assertEqual(
+                            lifecycle.upload_recording_file(
+                                "a", "recording", reservation, source.name
+                            ),
+                            reservation.path,
+                        )
+                        complete.assert_called_once_with(
+                            "a", "recording", reservation.lease_token
+                        )
+                        transition.assert_not_called()
+                    prepare.assert_called_once_with(
+                        "a", "recording", reservation.lease_token
+                    )
 
 
 class ProviderQuotaPostgresTests(unittest.TestCase):

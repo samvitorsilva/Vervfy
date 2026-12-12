@@ -29,7 +29,13 @@ FUNCTION = "vervfy_b2.inventory_matches(uuid[],bigint[],text[])"
 def validate_chain():
     script = ScriptDirectory.from_config(Config(str(core.ROOT / "alembic.ini")))
     chain = list(script.walk_revisions())
-    if script.get_heads() != [TARGET] or len(chain) != 44:
+    if (
+        script.get_heads() == ["0045_recording_upload_recovery"]
+        and chain
+        and chain[0].down_revision == TARGET
+    ):
+        chain = chain[1:]
+    if len(chain) != 44 or chain[0].revision != TARGET:
         raise core.MigrationBlocked("Local history must end at reviewed 0044")
     if chain[0].down_revision != START or any(
         newer.down_revision != older.revision

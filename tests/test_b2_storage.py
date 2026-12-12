@@ -158,6 +158,66 @@ class B2MockTests(unittest.TestCase):
     def uploaded(self):
         return self.adapter.upload("a", DATA)
 
+    def test_recording_retry_verifies_existing_b2_version_without_second_put(self):
+        from storage_lifecycle import RecordingReservation
+
+        reservation = RecordingReservation(
+            uuid.uuid4(),
+            None,
+            None,
+            uuid.uuid4(),
+            "b2",
+            len(DATA),
+            hashlib.sha256(DATA).hexdigest(),
+            "audio/mpeg",
+        )
+        key = f"media/{reservation.object_id}"
+        absent = {"Versions": [], "DeleteMarkers": [], "IsTruncated": False}
+        present = {
+            "Versions": [{"Key": key, "Size": len(DATA), "VersionId": "v1"}],
+            "DeleteMarkers": [],
+            "IsTruncated": False,
+        }
+        self.client.list_object_versions.side_effect = [absent, present]
+        self.client.put_object.side_effect = TimeoutError("ambiguous response")
+
+        with self.assertRaisesRegex(B2Error, "allocation retained"):
+            self.adapter.upload_recording("a", reservation, DATA)
+        self.assertEqual(self.client.put_object.call_count, 1)
+
+        self.client.list_object_versions.return_value = present
+        object_id = self.adapter.upload_recording("a", reservation, DATA)
+        self.assertEqual(object_id, reservation.object_id)
+        self.assertEqual(self.client.put_object.call_count, 1)
+        self.assertEqual(self.ledger.owned("a", object_id).state, "ready")
+
+    def test_b2_recording_retry_rejects_mismatched_provider_objects(self):
+        from storage_lifecycle import RecordingReservation
+
+        reservation = RecordingReservation(
+            uuid.uuid4(),
+            None,
+            None,
+            uuid.uuid4(),
+            "b2",
+            len(DATA),
+            hashlib.sha256(DATA).hexdigest(),
+            "audio/mpeg",
+        )
+        self.client.list_object_versions.return_value = {
+            "Versions": [{
+                "Key": f"media/{reservation.object_id}",
+                "Size": len(DATA) + 1,
+                "VersionId": "v1",
+            }],
+            "DeleteMarkers": [],
+            "IsTruncated": False,
+        }
+
+        with self.assertRaises(B2Error):
+            self.adapter.upload_recording("a", reservation, DATA)
+        self.client.put_object.assert_not_called()
+
     def lease(self, object_id, owner="a", purpose="playback"):
         url = self.adapter.playback_url(owner, object_id, purpose)
         self.assertTrue(url.startswith("/api/b2/objects/"))
@@ -866,7 +926,7 @@ class B2PostgresTests(unittest.TestCase):
             self.policy(storage_limit=storage + 8, daily_limit=bandwidth + admission)
             barrier = threading.Barrier(2)
 
-            def admit(owner, barrier=barrier, kind=kind):
+            def admit(owner, barrier=barrier, kind=kind, admission=admission):
                 barrier.wait(timeout=5)
                 try:
                     if kind == "storage":
@@ -1008,30 +1068,32 @@ class B2PostgresTests(unittest.TestCase):
              ["v"] * 1001),
         )
         for bad_ids, bad_sizes, bad_versions in invalid_inputs:
-            with self.subTest(
-                ids_length=None if bad_ids is None else len(bad_ids),
-                sizes_length=None if bad_sizes is None else len(bad_sizes),
-                versions_length=None if bad_versions is None else len(bad_versions),
+            with (
+                self.subTest(
+                    ids_length=None if bad_ids is None else len(bad_ids),
+                    sizes_length=None if bad_sizes is None else len(bad_sizes),
+                    versions_length=None if bad_versions is None else len(bad_versions),
+                ),
+                self.runtime.begin() as c,
             ):
-                with self.runtime.begin() as c:
-                    c.execute(
-                        sa.text("SELECT set_config('app.current_user_id','a',true)")
-                    )
-                    result = c.execute(
-                        sa.text("""
+                c.execute(
+                    sa.text("SELECT set_config('app.current_user_id','a',true)")
+                )
+                result = c.execute(
+                    sa.text("""
                             SELECT vervfy_b2.inventory_matches(
                                 CAST(:ids AS uuid[]),
                                 CAST(:sizes AS bigint[]),
                                 CAST(:versions AS text[])
                             )
                         """),
-                        {
-                            "ids": bad_ids,
-                            "sizes": bad_sizes,
-                            "versions": bad_versions,
-                        },
-                    ).scalar_one()
-                    self.assertFalse(result)
+                    {
+                        "ids": bad_ids,
+                        "sizes": bad_sizes,
+                        "versions": bad_versions,
+                    },
+                ).scalar_one()
+                self.assertFalse(result)
 
     def test_05_invalid_accounts_and_isolation_fail_closed(self):
         for owner in ("missing", "bad/owner", ""):

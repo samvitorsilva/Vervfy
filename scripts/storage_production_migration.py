@@ -43,6 +43,7 @@ AUTH_SESSIONS_PRESENT_REVISIONS = (
     "0042_b2_transfer_budgets",
     "0043_read_track_artwork_holds",
     "0044_b2_multi_account_inventory",
+    "0045_recording_upload_recovery",
 )
 AUTHORIZATION = f"{START_REVISION}..{TARGET_REVISION}"
 AUTHORIZATION_TTL = timedelta(minutes=15)
@@ -82,6 +83,7 @@ QUOTA_REVISIONS = (
     ["0042_b2_transfer_budgets"],
     ["0043_read_track_artwork_holds"],
     ["0044_b2_multi_account_inventory"],
+    ["0045_recording_upload_recovery"],
 )
 B2_RUNTIME_REVISIONS = (
     ["0037_b2_track_runtime_api"],
@@ -103,6 +105,7 @@ TRANSFER_REVISIONS = (
     ["0042_b2_transfer_budgets"],
     ["0043_read_track_artwork_holds"],
     ["0044_b2_multi_account_inventory"],
+    ["0045_recording_upload_recovery"],
 )
 
 
@@ -252,6 +255,9 @@ def validate_migration_chain() -> None:
     heads = script.get_heads()
     # Recognize only the reviewed additive source revisions. This runner still
     # upgrades explicitly to 0034; database pre/postflight rejects 0035 and later.
+    if heads == ["0045_recording_upload_recovery"] and chain and chain[0].down_revision == "0044_b2_multi_account_inventory":
+        chain = chain[1:]
+        heads = ["0044_b2_multi_account_inventory"]
     if heads == ["0044_b2_multi_account_inventory"] and chain and chain[0].down_revision == "0043_read_track_artwork_holds":
         chain = chain[1:]
         heads = ["0043_read_track_artwork_holds"]
@@ -845,6 +851,28 @@ def _check_storage_acl_inventory(
         allowed.add((owner, "FUNCTION", "vervfy_storage.claim_recording(p_content text, p_title text, p_artist text, p_duration double precision)", "EXECUTE", False))
         for privilege in ("SELECT", "INSERT"):
             allowed.add((owner, "TABLE", "vervfy_storage.recording_claims", privilege, False))
+        if installed_revision == ["0045_recording_upload_recovery"]:
+            allowed.update(
+                (
+                    owner,
+                    "COLUMN",
+                    f"vervfy_storage.recording_claims.{column}",
+                    "UPDATE",
+                    False,
+                )
+                for column in (
+                    "state",
+                    "provider_id",
+                    "object_id",
+                    "object_path",
+                    "reservation_token",
+                    "size_bytes",
+                    "sha256",
+                    "content_type",
+                    "lease_token",
+                    "lease_expires_at",
+                )
+            )
 
     if quota_aware:
         for privilege in ("SELECT", "UPDATE"):
@@ -932,6 +960,14 @@ def _check_storage_acl_inventory(
         lifecycle_functions += (
             "reserve_sized_object(p_kind text, p_extension text, p_bytes bigint, p_limit bigint)",
             "retained_bytes()",
+        )
+    if installed_revision == ["0045_recording_upload_recovery"]:
+        lifecycle_functions += (
+            "begin_recording_upload(p_content text, p_title text, p_artist text, p_duration double precision, p_provider text, p_size bigint, p_sha256 text, p_content_type text, p_extension text, p_limit bigint)",
+            "prepare_recording_upload(p_content text, p_lease uuid)",
+            "complete_recording_storage(p_content text, p_lease uuid)",
+            "release_recording_upload(p_content text, p_lease uuid)",
+            "finalize_recording_upload(p_content text, p_lease uuid)",
         )
     if provider_aware:
         lifecycle_functions += (
@@ -1145,7 +1181,10 @@ def _check_storage_acl_inventory(
                 "inventory_match(p_id uuid, p_size bigint, p_version text)",
                 "charge_egress(p_bytes bigint)",
                 *(("inventory_matches(p_ids uuid[], p_sizes bigint[], p_versions text[])",)
-                  if installed_revision == ["0044_b2_multi_account_inventory"] else ()),
+                  if installed_revision in (
+                      ["0044_b2_multi_account_inventory"],
+                      ["0045_recording_upload_recovery"],
+                  ) else ()),
                 *(("charge_egress(p_bytes bigint, p_purpose text)",)
                   if installed_revision in TRANSFER_REVISIONS
                   else ("charge_egress(p_bytes bigint)",)),
@@ -1157,7 +1196,10 @@ def _check_storage_acl_inventory(
                   if installed_revision in ARTWORK_REVISIONS else ()),
             )
         )
-        if installed_revision == ["0044_b2_multi_account_inventory"]:
+        if installed_revision in (
+            ["0044_b2_multi_account_inventory"],
+            ["0045_recording_upload_recovery"],
+        ):
             expected_function_access.add(
                 (
                     "app_runtime",
@@ -1167,6 +1209,7 @@ def _check_storage_acl_inventory(
     if installed_revision in (
         ["0043_read_track_artwork_holds"],
         ["0044_b2_multi_account_inventory"],
+        ["0045_recording_upload_recovery"],
     ):
         for role in (owner, "app_runtime"):
             expected_function_access.add(
@@ -1193,8 +1236,25 @@ def _check_storage_acl_inventory(
             expected_function_access.add((owner, "vervfy_b2." + signature))
             expected_function_access.add(("app_runtime", "vervfy_b2." + signature))
     if installed_revision in QUOTA_REVISIONS:
-        for role in (owner, "app_runtime"):
+        claim_roles = (
+            (owner,)
+            if installed_revision == ["0045_recording_upload_recovery"]
+            else (owner, "app_runtime")
+        )
+        for role in claim_roles:
             expected_function_access.add((role, "vervfy_storage.claim_recording(p_content text, p_title text, p_artist text, p_duration double precision)"))
+    if installed_revision == ["0045_recording_upload_recovery"]:
+        for role in (owner, "app_runtime"):
+            expected_function_access.update(
+                (role, "vervfy_storage." + signature)
+                for signature in (
+                    "begin_recording_upload(p_content text, p_title text, p_artist text, p_duration double precision, p_provider text, p_size bigint, p_sha256 text, p_content_type text, p_extension text, p_limit bigint)",
+                    "prepare_recording_upload(p_content text, p_lease uuid)",
+                    "complete_recording_storage(p_content text, p_lease uuid)",
+                    "release_recording_upload(p_content text, p_lease uuid)",
+                    "finalize_recording_upload(p_content text, p_lease uuid)",
+                )
+            )
     actual_function_access = {
         (row.role_name, row.object_name) for row in effective_functions
     }
@@ -1231,7 +1291,10 @@ def _check_storage_acl_inventory(
                 "get_object(p_id uuid)",
                 "inventory_match(p_id uuid, p_size bigint, p_version text)",
                 *(("inventory_matches(p_ids uuid[], p_sizes bigint[], p_versions text[])",)
-                  if installed_revision == ["0044_b2_multi_account_inventory"] else ()),
+                  if installed_revision in (
+                      ["0044_b2_multi_account_inventory"],
+                      ["0045_recording_upload_recovery"],
+                  ) else ()),
                 *(("charge_egress(p_bytes bigint, p_purpose text)",)
                   if installed_revision in TRANSFER_REVISIONS
                   else ("charge_egress(p_bytes bigint)",)),
@@ -1239,13 +1302,17 @@ def _check_storage_acl_inventory(
                 "get_track_object(p_track text)",
             )
         }
-        if installed_revision == ["0044_b2_multi_account_inventory"]:
+        if installed_revision in (
+            ["0044_b2_multi_account_inventory"],
+            ["0045_recording_upload_recovery"],
+        ):
             expected_runtime_functions.add(
                 "vervfy_b2.inventory_matches(p_ids uuid[], p_sizes bigint[], p_versions text[])"
             )
         if installed_revision in (
             ["0043_read_track_artwork_holds"],
             ["0044_b2_multi_account_inventory"],
+            ["0045_recording_upload_recovery"],
         ):
             expected_runtime_functions.add(
                 "vervfy_b2.has_held_track_artwork(p_track text)"
@@ -1363,7 +1430,10 @@ def _check_storage_acl_inventory(
                 "inventory_match(p_id uuid, p_size bigint, p_version text)",
                 "charge_egress(p_bytes bigint)",
                 *(("inventory_matches(p_ids uuid[], p_sizes bigint[], p_versions text[])",)
-                  if installed_revision == ["0044_b2_multi_account_inventory"] else ()),
+                  if installed_revision in (
+                      ["0044_b2_multi_account_inventory"],
+                      ["0045_recording_upload_recovery"],
+                  ) else ()),
                 *(("charge_egress(p_bytes bigint, p_purpose text)",)
                   if installed_revision in TRANSFER_REVISIONS
                   else ("charge_egress(p_bytes bigint)",)),
@@ -1380,6 +1450,7 @@ def _check_storage_acl_inventory(
     if installed_revision in (
         ["0043_read_track_artwork_holds"],
         ["0044_b2_multi_account_inventory"],
+        ["0045_recording_upload_recovery"],
     ):
         expected_owned_functions.add(
             "vervfy_b2.has_held_track_artwork(p_track text)"
@@ -1390,6 +1461,17 @@ def _check_storage_acl_inventory(
         )
     if installed_revision in QUOTA_REVISIONS:
         expected_owned_functions.add("vervfy_storage.claim_recording(p_content text, p_title text, p_artist text, p_duration double precision)")
+    if installed_revision == ["0045_recording_upload_recovery"]:
+        expected_owned_functions.update(
+            "vervfy_storage." + signature
+            for signature in (
+                "begin_recording_upload(p_content text, p_title text, p_artist text, p_duration double precision, p_provider text, p_size bigint, p_sha256 text, p_content_type text, p_extension text, p_limit bigint)",
+                "prepare_recording_upload(p_content text, p_lease uuid)",
+                "complete_recording_storage(p_content text, p_lease uuid)",
+                "release_recording_upload(p_content text, p_lease uuid)",
+                "finalize_recording_upload(p_content text, p_lease uuid)",
+            )
+        )
     unexpected_ownership = [
         (row.role_name, row.object_type, row.object_name)
         for row in ownership

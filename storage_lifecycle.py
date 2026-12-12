@@ -1,7 +1,8 @@
 """Immutable storage operations with short SQL transactions and bounded network I/O.
 
 Every reservation/outbox obligation commits before I/O. No operation can delete
-objects. Unknown completion stays held and retries allocate fresh identities.
+objects. Recording retries reuse their original allocation only after verifying
+provider bytes; ambiguous legacy claims remain held for reconciliation.
 """
 
 from __future__ import annotations
@@ -30,6 +31,7 @@ from storage_adapters import (
     LOCAL_STORAGE_BUCKET,
     LOCAL_STORAGE_ENDPOINT,
     FilesystemStorageAdapter,
+    LocalObjectNotFound,
     LocalStorageConfigurationError,
     LocalStorageError,
     local_storage_selected,
@@ -222,6 +224,18 @@ class Reservation:
     token: uuid.UUID
 
 
+@dataclass(frozen=True)
+class RecordingReservation:
+    object_id: uuid.UUID
+    path: str | None
+    token: uuid.UUID | None
+    lease_token: uuid.UUID
+    provider_id: str
+    size: int
+    digest: str
+    content_type: str
+
+
 def _advance(user_id, reservation, state):
     with tenant_session(user_id) as session:
         validate_local_session(session)
@@ -235,6 +249,130 @@ def _advance(user_id, reservation, state):
 
 class RetainedStorageQuotaExceeded(audio_store.StorageError):
     """A committed retained-byte ceiling prevents another allocation."""
+
+
+def begin_recording_upload(
+    user_id,
+    content_id,
+    title,
+    artist,
+    duration,
+    provider_id,
+    file_path,
+    content_type,
+    extension,
+):
+    """Atomically claim and bind one immutable provider allocation."""
+    require_storage_writes_enabled()
+    size = os.path.getsize(file_path)
+    digest = _digest(file_path).hex()
+    if not re.fullmatch(r"[a-f0-9]{64}", content_id):
+        raise audio_store.StorageError("Invalid recording identity")
+    try:
+        with tenant_session(user_id) as session:
+            if session.bind.dialect.name != "postgresql":
+                raise audio_store.StorageError(
+                    "Recording upload recovery requires PostgreSQL"
+                )
+            validate_local_session(session)
+            bound_transaction(session)
+            row = session.execute(
+                text("""
+                    SELECT * FROM vervfy_storage.begin_recording_upload(
+                        :content,:title,:artist,:duration,:provider,:size,:digest,
+                        :content_type,:extension,:limit
+                    )
+                """),
+                {
+                    "content": content_id,
+                    "title": title,
+                    "artist": artist,
+                    "duration": duration,
+                    "provider": provider_id,
+                    "size": size,
+                    "digest": digest,
+                    "content_type": content_type,
+                    "extension": extension,
+                    "limit": min(
+                        int(os.environ.get("VERVFY_USER_QUOTA_MB", "1024")), 1024
+                    )
+                    * 1024
+                    * 1024,
+                },
+            ).one()
+            if provider_id == "supabase":
+                _validate(session, row.object_path)
+            session.commit()
+        return RecordingReservation(
+            row.object_id,
+            row.object_path,
+            row.reservation_token,
+            row.lease_token,
+            row.provider_id,
+            size,
+            digest,
+            content_type,
+        )
+    except SQLAlchemyError as exc:
+        state = getattr(getattr(exc, "orig", None), "sqlstate", None)
+        if state == "23505":
+            raise audio_store.StorageError("Duplicate recording") from None
+        if state == "55P03":
+            raise audio_store.StorageError(
+                "Recording upload is already in progress"
+            ) from None
+        if state in {"55000", "42501"}:
+            raise audio_store.StorageError(
+                "Recording upload requires reconciliation"
+            ) from None
+        raise audio_store.StorageError("Recording upload reservation failed") from None
+
+
+def _recording_transition(user_id, content_id, lease_token, function):
+    with tenant_session(user_id) as session:
+        validate_local_session(session)
+        bound_transaction(session)
+        session.execute(
+            text(f"SELECT vervfy_storage.{function}(:content,:lease)"),
+            {"content": content_id, "lease": lease_token},
+        )
+        session.commit()
+
+
+def _prepare_recording_storage(user_id, content_id, lease_token):
+    _recording_transition(
+        user_id, content_id, lease_token, "prepare_recording_upload"
+    )
+
+
+def prepare_recording_upload(user_id, content_id, lease_token):
+    _prepare_recording_storage(user_id, content_id, lease_token)
+
+
+def _complete_recording_storage(user_id, content_id, lease_token):
+    _recording_transition(
+        user_id, content_id, lease_token, "complete_recording_storage"
+    )
+
+
+def complete_recording_storage(user_id, content_id, lease_token):
+    _complete_recording_storage(user_id, content_id, lease_token)
+
+
+def release_recording_upload(user_id, content_id, lease_token):
+    try:
+        _recording_transition(
+            user_id, content_id, lease_token, "release_recording_upload"
+        )
+    except Exception:
+        log.exception("Could not release recording upload lease")
+
+
+def finalize_recording_upload(session, content_id, lease_token):
+    session.execute(
+        text("SELECT vervfy_storage.finalize_recording_upload(:content,:lease)"),
+        {"content": content_id, "lease": lease_token},
+    )
 
 
 def _reserve(user_id, kind, extension, size):
@@ -305,35 +443,128 @@ async def _transfer(binding, path, source, content_type, size, expected_digest):
             await asyncio.sleep(0)
             yield chunk
 
-    async with _network(binding) as client:
-        async with client.stream(
-            "POST",
-            _url(binding, path),
-            content=chunks(),
-            headers={
-                "Content-Type": content_type,
-                "Content-Length": str(size),
-                "x-upsert": "false",
-                "Cache-Control": audio_security.upload_cache_control(path),
-            },
-        ) as response:
-            if response.status_code >= 300:
-                raise audio_store.StorageError("Create-only upload was not confirmed")
+    if await _verify_remote_object(binding, path, size, expected_digest):
+        return
+    upload_confirmed = False
+    async with _network(binding) as client, client.stream(
+        "POST",
+        _url(binding, path),
+        content=chunks(),
+        headers={
+            "Content-Type": content_type,
+            "Content-Length": str(size),
+            "x-upsert": "false",
+            "Cache-Control": audio_security.upload_cache_control(path),
+        },
+    ) as response:
+        upload_confirmed = response.status_code < 300
+    if not upload_confirmed and await _verify_remote_object(
+        binding, path, size, expected_digest
+    ):
+        return
+    if not upload_confirmed:
+        raise audio_store.StorageError("Create-only upload was not confirmed")
+    if not await _verify_remote_object(binding, path, size, expected_digest):
+        raise audio_store.StorageError("Storage verification failed")
+
+
+async def _verify_remote_object(binding, path, size, expected_digest):
+    async with _network(binding, verification_only=True) as client, client.stream(
+        "GET", _url(binding, path, read=True)
+    ) as response:
+        if response.status_code in {404}:
+            return False
+        if response.status_code == 400:
+            body = await response.aread()
+            try:
+                error = json.loads(body)
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                error = {}
+            if (
+                isinstance(error, dict)
+                and error.get("statusCode") in {"404", 404}
+                and error.get("error") == "not_found"
+            ):
+                return False
+        if (
+            response.status_code != 200
+            or response.headers.get("content-encoding", "identity") != "identity"
+        ):
+            raise audio_store.StorageError("Storage verification failed")
         digest = hashlib.sha256()
         count = 0
-        async with client.stream("GET", _url(binding, path, read=True)) as response:
-            if (
-                response.status_code != 200
-                or response.headers.get("content-encoding", "identity") != "identity"
-            ):
-                raise audio_store.StorageError("Storage verification failed")
-            async for chunk in response.aiter_bytes():
-                count += len(chunk)
-                if count > size:
-                    raise audio_store.StorageError("Storage verification size mismatch")
-                digest.update(chunk)
-        if count != size or digest.digest() != expected_digest:
-            raise audio_store.StorageError("Storage verification digest mismatch")
+        async for chunk in response.aiter_bytes():
+            count += len(chunk)
+            if count > size:
+                raise audio_store.StorageError(
+                    "Storage verification size mismatch"
+                )
+            digest.update(chunk)
+    if count != size or digest.digest() != expected_digest:
+        raise audio_store.StorageError("Storage verification digest mismatch")
+    return True
+
+
+def upload_recording_file(user_id, content_id, reservation, file_path):
+    """Verify an existing allocation before create-only upload or reuse."""
+    require_storage_writes_enabled()
+    if reservation.provider_id != "supabase" or not reservation.path or not reservation.token:
+        raise audio_store.StorageError("Supabase recording allocation is invalid")
+    try:
+        local_backend = local_storage_selected()
+    except LocalStorageConfigurationError as exc:
+        raise audio_store.StorageError(str(exc)) from None
+    try:
+        _prepare_recording_storage(user_id, content_id, reservation.lease_token)
+        if local_backend:
+            try:
+                validate_local_source(file_path)
+                adapter = FilesystemStorageAdapter.from_environment()
+                try:
+                    adapter.verify(
+                        reservation.path,
+                        reservation.size,
+                        bytes.fromhex(reservation.digest),
+                    )
+                except LocalObjectNotFound:
+                    with open(file_path, "rb") as source:
+                        adapter.upload_file(
+                            reservation.path,
+                            source,
+                            reservation.size,
+                            bytes.fromhex(reservation.digest),
+                        )
+                    adapter.verify(
+                        reservation.path,
+                        reservation.size,
+                        bytes.fromhex(reservation.digest),
+                    )
+            except LocalStorageError as exc:
+                raise audio_store.StorageError(str(exc)) from None
+        else:
+            binding = _binding(user_id, reservation.path)
+            with open(file_path, "rb") as source:
+                get_provider(binding.provider_id).upload_verified(
+                    binding,
+                    reservation.path,
+                    source,
+                    reservation.content_type,
+                    reservation.size,
+                    bytes.fromhex(reservation.digest),
+                )
+        _complete_recording_storage(user_id, content_id, reservation.lease_token)
+        return reservation.path
+    except BaseException:
+        try:
+            _recording_transition(
+                user_id,
+                content_id,
+                reservation.lease_token,
+                "release_recording_upload",
+            )
+        except Exception:
+            log.exception("Could not persist failed recording upload state")
+        raise
 
 
 def upload_file(user_id, kind, file_path, content_type, extension):

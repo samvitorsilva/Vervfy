@@ -41,6 +41,13 @@ def validate_chain():
     chain = list(script.walk_revisions())
     heads = script.get_heads()
     if (
+        heads == ["0045_recording_upload_recovery"]
+        and chain
+        and chain[0].down_revision == "0044_b2_multi_account_inventory"
+    ):
+        chain = chain[1:]
+        heads = ["0044_b2_multi_account_inventory"]
+    if (
         heads == ["0044_b2_multi_account_inventory"]
         and chain
         and chain[0].down_revision == "0043_read_track_artwork_holds"
