@@ -96,7 +96,7 @@ class NativeB2Transport:
             self._client.close()
 
     def _request(self, method, url, *, headers=None, params=None, content=None):
-        _https_url(url, allow_upload_pod=(url == self._upload_url))
+        _https_url(url, allow_upload_pod=(url == getattr(self, "_upload_url", None)))
         try:
             response = self._client.request(
                 method, url, headers=headers, params=params, content=content,
