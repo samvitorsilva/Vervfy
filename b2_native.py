@@ -73,7 +73,12 @@ class NativeB2Transport:
         self._download_url = None
         self._upload_url = None
         self._upload_token = None
-        self._authorize(key_id, application_key)
+        try:
+            self._authorize(key_id, application_key)
+        except Exception:
+            if self._owns_client:
+                self._client.close()
+            raise
 
     def close(self):
         if self._owns_client:
@@ -89,8 +94,10 @@ class NativeB2Transport:
         except httpx.HTTPError:
             raise B2Error("B2 request failed") from None
         if response.is_redirect:
+            response.close()
             raise B2Error("B2 redirects are blocked")
         if response.status_code < 200 or response.status_code >= 300:
+            response.close()
             raise B2Error("B2 request was not confirmed")
         return response
 
