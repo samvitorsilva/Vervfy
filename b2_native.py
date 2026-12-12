@@ -61,6 +61,7 @@ class NativeB2Transport:
         ):
             raise B2Error("Explicit B2 credentials and bucket ID required")
         self.bucket_id = bucket_id
+        self.native_api = True
         self._client = client or httpx.Client(
             timeout=httpx.Timeout(connect=3, read=30, write=30, pool=3),
             follow_redirects=False,
