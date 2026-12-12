@@ -736,13 +736,14 @@ class B2StorageAdapter:
             ):
                 raise B2Error("B2 ignored byte range")
             output = io.BytesIO()
+            native_chunks = iter(body.iter_bytes()) if native else None
             deadline = time.monotonic() + 30
             while True:
                 if time.monotonic() > deadline:
                     raise B2Error("B2 read deadline exceeded")
                 chunk = (
                     body.read(min(65536, expected + 1 - output.tell()))
-                    if not native else body.iter_bytes().__next__()
+                    if not native else next(native_chunks, b"")
                 )
                 if not chunk:
                     break
