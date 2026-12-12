@@ -43,10 +43,10 @@ class NativeTransportTests(unittest.TestCase):
                         "authorizationToken": "account-token-secret",
                         "allowed": {
                             "capabilities": [
-                                "listBuckets", "listFiles", "readFiles", "writeFiles"
+                                "listBuckets", "listFiles", "readFiles", "writeFiles",
+                                "deleteFiles",
                             ],
-                            "bucketId": BUCKET_ID,
-                            "bucketName": "vervfy-aiudio",
+                            "buckets": [{"id": BUCKET_ID, "name": "vervfy-aiudio"}],
                             "namePrefix": "media/",
                         },
                     }}
@@ -142,8 +142,7 @@ class NativeTransportTests(unittest.TestCase):
                 "authorizationToken": "token",
                 "allowed": {
                     "capabilities": ["listBuckets", "listFiles", "readFiles"],
-                    "bucketId": BUCKET_ID,
-                    "bucketName": "vervfy-aiudio",
+                    "buckets": [{"id": BUCKET_ID, "name": "vervfy-aiudio"}],
                     "namePrefix": "media/",
                 },
             }}})
@@ -153,13 +152,23 @@ class NativeTransportTests(unittest.TestCase):
             NativeB2Transport(KEY_ID, KEY, BUCKET_ID, client=client)
 
     def test_rejects_unrestricted_bucket_or_filename_prefix(self):
-        for scope in (
-            {"bucketId": None, "namePrefix": "media/"},
-            {"bucketId": BUCKET_ID, "namePrefix": None},
-            {"bucketId": BUCKET_ID, "namePrefix": ""},
-            {"bucketId": "otherbucketid0123456789", "namePrefix": "media/"},
-            {"bucketId": BUCKET_ID, "namePrefix": "other/"},
-        ):
+        invalid_scopes = (
+            {"buckets": None, "namePrefix": "media/"},
+            {"buckets": [], "namePrefix": "media/"},
+            {"buckets": [{"id": "otherbucketid0123456789", "name": "vervfy-aiudio"}],
+             "namePrefix": "media/"},
+            {"buckets": [
+                {"id": BUCKET_ID, "name": "vervfy-aiudio"},
+                {"id": "otherbucketid0123456789", "name": "other"},
+            ], "namePrefix": "media/"},
+            {"buckets": [{"id": BUCKET_ID, "name": "vervfy-aiudio"}],
+             "namePrefix": None},
+            {"buckets": [{"id": BUCKET_ID, "name": "vervfy-aiudio"}],
+             "namePrefix": ""},
+            {"buckets": [{"id": BUCKET_ID, "name": "vervfy-aiudio"}],
+             "namePrefix": "other/"},
+        )
+        for scope in invalid_scopes:
             with self.subTest(scope=scope):
                 def invalid_scope(request):
                     return httpx.Response(200, json={"apiInfo": {"storageApi": {
@@ -177,6 +186,17 @@ class NativeTransportTests(unittest.TestCase):
                 with self.assertRaises(B2Error):
                     NativeB2Transport(KEY_ID, KEY, BUCKET_ID, client=client)
                 client.close()
+
+    def test_accepts_api_v4_bucket_array_and_scoped_key_with_extra_capabilities(self):
+        # Backblaze's dashboard "Read and Write" preset can include deleteFiles.
+        # The adapter never exposes a delete operation; the extra permission remains
+        # a key-compromise risk and is not represented as least privilege.
+        self.assertTrue(self.transport.private_bucket())
+        allowed = self.calls[0]
+        self.assertEqual(
+            urlsplit(str(allowed.url)).path,
+            "/b2api/v4/b2_authorize_account",
+        )
 
     def test_rejects_public_bucket_and_unapproved_hosts(self):
         self.transport._json = lambda *args, **kwargs: {"buckets": [{
