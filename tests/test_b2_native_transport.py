@@ -64,7 +64,7 @@ class NativeTransportTests(unittest.TestCase):
                     return httpx.Response(400)
                 return httpx.Response(200, json={
                     "bucketId": BUCKET_ID,
-                    "uploadUrl": "https://pod-001.backblazeb2.com/b2api/v4/b2_upload_file",
+                    "uploadUrl": "https://pod-000-1005-03.backblaze.com/b2api/v4/b2_upload_file",
                     "authorizationToken": "upload-token-secret",
                 })
             if path.endswith("b2_upload_file"):
