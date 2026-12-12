@@ -214,7 +214,7 @@ class NativeB2Transport:
             "Content-Length": str(len(data)),
             "X-Bz-Content-Sha1": hashlib.sha1(data).hexdigest(),
             "X-Bz-Info-sha256": sha256,
-            "Cache-Control": cache_control,
+            "X-Bz-Info-b2-cache-control": quote(cache_control, safe=""),
         }
         response = self._request("POST", self._upload_url, headers=headers, content=data)
         try:
