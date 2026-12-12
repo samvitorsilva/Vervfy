@@ -170,8 +170,6 @@ class NativeB2Transport:
 
     def list_versions(self):
         rows = []
-        start_name = None
-        start_id = None
         # Preserve the old fail-closed 1000-row inventory ceiling. We do not
         # silently validate a partial inventory or accept an unbounded scan.
         result = self._json(
@@ -216,25 +214,29 @@ class NativeB2Transport:
             "X-Bz-Info-sha256": sha256,
             "X-Bz-Info-b2-cache-control": quote(cache_control, safe=""),
         }
-        response = self._request("POST", self._upload_url, headers=headers, content=data)
         try:
-            result = response.json()
-        except ValueError:
-            raise B2Error("B2 upload response is invalid") from None
-        if (
-            not isinstance(result, dict)
-            or result.get("bucketId") != self.bucket_id
-            or result.get("fileName") != key
-            or result.get("contentLength") != len(data)
-            or result.get("contentSha1") != hashlib.sha1(data).hexdigest()
-            or not isinstance(result.get("fileId"), str)
-            or not result["fileId"]
-        ):
-            raise B2Error("B2 upload checksum or identity differs")
-        # Upload URLs are single-target credentials. Discard them after use;
-        # do not retry an ambiguous upload.
-        self._upload_url = self._upload_token = None
-        return result
+            response = self._request(
+                "POST", self._upload_url, headers=headers, content=data
+            )
+            try:
+                result = response.json()
+            except ValueError:
+                raise B2Error("B2 upload response is invalid") from None
+            if (
+                not isinstance(result, dict)
+                or result.get("bucketId") != self.bucket_id
+                or result.get("fileName") != key
+                or result.get("contentLength") != len(data)
+                or result.get("contentSha1") != hashlib.sha1(data).hexdigest()
+                or not isinstance(result.get("fileId"), str)
+                or not result["fileId"]
+            ):
+                raise B2Error("B2 upload checksum or identity differs")
+            return result
+        finally:
+            # Upload URLs are single-attempt credentials, even after ambiguous
+            # failures. The next operation must obtain a fresh URL explicitly.
+            self._upload_url = self._upload_token = None
 
     def get_object(self, *, file_id: str, byte_range: tuple[int, int] | None = None):
         if not isinstance(file_id, str) or not file_id or len(file_id) > 1024:
