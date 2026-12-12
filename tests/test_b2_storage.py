@@ -177,6 +177,47 @@ class B2MockTests(unittest.TestCase):
         self.assertFalse(hasattr(self.adapter, "delete"))
         self.assertFalse(hasattr(self.adapter, "delete_if_present"))
 
+    def test_native_upload_uses_provider_checksum_without_verification_download(self):
+        native = Mock()
+        native.native_api = True
+        native.private_bucket.return_value = True
+        native.list_versions.return_value = []
+        native.put_object.return_value = {"fileId": "native-file-id"}
+        adapter = B2StorageAdapter(
+            self.ledger, native,
+            PlaybackSigner(b"synthetic-signing-secret-32-bytes!"),
+        )
+
+        object_id = adapter.upload("a", DATA)
+
+        self.assertEqual(self.ledger.owned("a", object_id).version, "native-file-id")
+        native.private_bucket.assert_called_once_with()
+        native.list_versions.assert_called_once_with()
+        native.put_object.assert_called_once_with(
+            key=f"media/{object_id}", data=DATA, content_type="audio/mpeg",
+            cache_control=CACHE_CONTROL, sha256=hashlib.sha256(DATA).hexdigest(),
+        )
+        native.get_object.assert_not_called()
+        self.assertEqual(self.ledger.charges, [])
+
+        response = Mock()
+        response.status_code = 200
+        response.headers = {
+            "X-Bz-File-Id": "native-file-id",
+            "Content-Length": str(len(DATA)),
+        }
+        response.iter_bytes.return_value = iter([DATA])
+        native.get_object.return_value = response
+        values = self.lease(object_id)
+        played = adapter.content("a", object_id, **values)
+        self.assertEqual(played[0], DATA)
+        native.get_object.assert_called_once_with(
+            file_id="native-file-id", byte_range=None
+        )
+        native.close_response.assert_called_once_with(response)
+        self.assertEqual(self.ledger.charges, [("a", len(DATA))])
+        self.assertEqual(self.ledger.charge_purposes, ["playback"])
+
     def test_upload_is_one_put_private_no_store_and_exact_version_verified(self):
         object_id = self.uploaded()
         self.assertEqual(self.ledger.owned("a", object_id).version, "v1")
