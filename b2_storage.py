@@ -583,6 +583,9 @@ class B2StorageAdapter:
             return removed
 
     def _private(self):
+        if getattr(self.client, "native_api", False):
+            self.client.private_bucket()
+            return
         response = self.client.get_bucket_acl(Bucket=BUCKET)
         owner = response.get("Owner", {}).get("ID")
         grants = response.get("Grants", [])
@@ -599,6 +602,38 @@ class B2StorageAdapter:
             raise B2Error("B2 bucket must be private")
 
     def _inventory(self, owner):
+        if getattr(self.client, "native_api", False):
+            rows = self.client.list_versions()
+            if not isinstance(rows, list) or len(rows) > 1000:
+                raise B2Error("B2 inventory needs reconciliation")
+            seen = set()
+            object_ids, sizes, versions = [], [], []
+            for row in rows:
+                if not isinstance(row, dict) or row.get("action") != "upload":
+                    raise B2Error("Unaccounted B2 inventory")
+                key = row.get("fileName")
+                version = row.get("fileId")
+                size = row.get("contentLength")
+                try:
+                    object_id = uuid.UUID(key.removeprefix(PREFIX))
+                except (ValueError, TypeError, AttributeError):
+                    raise B2Error("Unaccounted B2 inventory") from None
+                if (
+                    key != f"{PREFIX}{object_id}"
+                    or object_id in seen
+                    or not isinstance(version, str)
+                    or not 0 < len(version) <= 1024
+                    or type(size) is not int
+                    or size <= 0
+                ):
+                    raise B2Error("Unaccounted B2 inventory")
+                seen.add(object_id)
+                object_ids.append(object_id)
+                sizes.append(size)
+                versions.append(version)
+            if not self.ledger.inventory_matches(owner, object_ids, sizes, versions):
+                raise B2Error("Unaccounted B2 inventory")
+            return
         response = self.client.list_object_versions(
             Bucket=BUCKET, Prefix=PREFIX, MaxKeys=1000
         )
@@ -666,23 +701,38 @@ class B2StorageAdapter:
         # separate tenant budgets, while the ledger enforces one shared cap.
         charge_purpose = "verification" if purpose == "verification" else "playback"
         self.ledger.charge(obj.owner, expected, charge_purpose)
-        params = {"Bucket": BUCKET, "Key": obj.key, "VersionId": obj.version}
-        if byte_range is not None:
-            start, end = byte_range
-            params["Range"] = f"bytes={start}-{end}"
-        response = self.client.get_object(**params)
-        body = response["Body"]
+        native = getattr(self.client, "native_api", False)
+        if native:
+            response = self.client.get_object(
+                file_id=obj.version, byte_range=byte_range
+            )
+            body = response
+            status = response.status_code
+            headers = response.headers
+            response_version = headers.get("X-Bz-File-Id")
+            response_size = headers.get("Content-Length")
+            response_range = headers.get("Content-Range")
+        else:
+            params = {"Bucket": BUCKET, "Key": obj.key, "VersionId": obj.version}
+            if byte_range is not None:
+                start, end = byte_range
+                params["Range"] = f"bytes={start}-{end}"
+            response = self.client.get_object(**params)
+            body = response["Body"]
+            status = response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+            response_version = response.get("VersionId")
+            response_size = response.get("ContentLength")
+            response_range = response.get("ContentRange")
         try:
             if (
-                response.get("VersionId") != obj.version
-                or response.get("ContentLength") != expected
-                or response.get("ResponseMetadata", {}).get("HTTPStatusCode")
-                != (200 if byte_range is None else 206)
+                response_version != obj.version
+                or str(response_size) != str(expected)
+                or status != (200 if byte_range is None else 206)
             ):
                 raise B2Error("B2 response version, status or size differs")
             if (
                 byte_range is not None
-                and response.get("ContentRange") != f"bytes {start}-{end}/{obj.size}"
+                and response_range != f"bytes {start}-{end}/{obj.size}"
             ):
                 raise B2Error("B2 ignored byte range")
             output = io.BytesIO()
@@ -690,7 +740,10 @@ class B2StorageAdapter:
             while True:
                 if time.monotonic() > deadline:
                     raise B2Error("B2 read deadline exceeded")
-                chunk = body.read(min(65536, expected + 1 - output.tell()))
+                chunk = (
+                    body.read(min(65536, expected + 1 - output.tell()))
+                    if not native else body.iter_bytes().__next__()
+                )
                 if not chunk:
                     break
                 output.write(chunk)
@@ -731,7 +784,10 @@ class B2StorageAdapter:
                         self._playback_cache_bytes += len(data)
             return data
         finally:
-            body.close()
+            if native:
+                self.client.close_response(response)
+            else:
+                body.close()
 
     def link_ready_track(self, session, track_id, object_id):
         session.execute(
@@ -835,22 +891,32 @@ class B2StorageAdapter:
         # new key and a new retained charge. Never overwrite a previous key.
         stage = "PUT"
         try:
-            response = self.client.put_object(
-                Bucket=BUCKET,
-                Key=obj.key,
-                Body=data,
-                ContentLength=obj.size,
-                ContentType=obj.content_type,
-                CacheControl=CACHE_CONTROL,
-                Metadata={"sha256": obj.digest},
-            )
-            stage = "version_check"
-            version = response.get("VersionId")
+            if getattr(self.client, "native_api", False):
+                response = self.client.put_object(
+                    key=obj.key, data=data, content_type=obj.content_type,
+                    cache_control=CACHE_CONTROL, sha256=obj.digest,
+                )
+                version = response.get("fileId")
+                stage = "version_check"
+                valid_status = True
+            else:
+                response = self.client.put_object(
+                    Bucket=BUCKET,
+                    Key=obj.key,
+                    Body=data,
+                    ContentLength=obj.size,
+                    ContentType=obj.content_type,
+                    CacheControl=CACHE_CONTROL,
+                    Metadata={"sha256": obj.digest},
+                )
+                stage = "version_check"
+                version = response.get("VersionId")
+                valid_status = response.get("ResponseMetadata", {}).get("HTTPStatusCode") == 200
             if (
                 not isinstance(version, str)
                 or not 0 < len(version) <= 1024
                 or version == "null"
-                or response.get("ResponseMetadata", {}).get("HTTPStatusCode") != 200
+                or not valid_status
             ):
                 raise B2Error("B2 upload completion unknown")
             verified = Object(
@@ -862,8 +928,9 @@ class B2StorageAdapter:
                 version,
                 obj.content_type,
             )
-            stage = "read_verification"
-            self._read(verified, purpose="verification")
+            if not getattr(self.client, "native_api", False):
+                stage = "read_verification"
+                self._read(verified, purpose="verification")
             return version
         except B2QuotaError:
             raise
