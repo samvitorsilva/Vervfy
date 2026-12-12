@@ -153,15 +153,20 @@ class NativeB2Transport:
             api_url = _https_url(storage["apiUrl"])
             download_url = _https_url(storage["downloadUrl"])
             token = storage["authorizationToken"]
-            capabilities = set(allowed["capabilities"])
-            allowed_bucket_id = allowed.get("bucketId")
+            raw_capabilities = allowed["capabilities"]
+            capabilities = set(raw_capabilities)
+            allowed_buckets = allowed["buckets"]
         except (ValueError, KeyError, TypeError):
             raise B2Error("B2 authorization response is invalid") from None
         if (
             not isinstance(token, str)
             or not token
             or not _REQUIRED_CAPABILITIES.issubset(capabilities)
-            or allowed_bucket_id != self.bucket_id
+            or not isinstance(allowed_buckets, list)
+            or len(allowed_buckets) != 1
+            or not isinstance(allowed_buckets[0], dict)
+            or allowed_buckets[0].get("id") != self.bucket_id
+            or allowed_buckets[0].get("name") != BUCKET
             or allowed.get("namePrefix") != PREFIX
         ):
             raise B2Error("B2 key scope or capabilities are insufficient")
