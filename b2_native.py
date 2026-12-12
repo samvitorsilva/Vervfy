@@ -40,6 +40,7 @@ def _https_url(
             or host.endswith(".backblazeb2.com")
             or (
                 allow_upload_pod
+                and host.startswith("pod-")
                 and host.endswith(".backblaze.com")
                 and parts.path.startswith("/b2api/v4/b2_upload_file")
             )
