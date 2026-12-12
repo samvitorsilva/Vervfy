@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import json
 import re
 from urllib.parse import quote, urlsplit
 
@@ -97,15 +98,17 @@ class NativeB2Transport:
             raise B2Error("Invalid B2 operation")
         return f"{self._api_url}/b2api/{_API_VERSION}/{operation}"
 
-    def _json(self, operation, *, params=None, body=None):
+    def _json(self, operation, *, body):
+        if not isinstance(body, dict):
+            raise B2Error("Invalid B2 request")
         response = self._request(
-            "GET" if body is None else "POST",
+            "POST",
             self._api(operation),
-            headers={"Authorization": self._auth_token},
-            params=params,
-            content=None if body is None else __import__("json").dumps(
-                body, separators=(",", ":")
-            ),
+            headers={
+                "Authorization": self._auth_token,
+                "Content-Type": "application/json",
+            },
+            content=json.dumps(body, separators=(",", ":")),
         )
         try:
             result = response.json()
@@ -132,18 +135,14 @@ class NativeB2Transport:
             download_url = _https_url(storage["downloadUrl"])
             token = storage["authorizationToken"]
             capabilities = set(allowed["capabilities"])
-            buckets = allowed.get("buckets", [])
+            allowed_bucket_id = allowed.get("bucketId")
         except (ValueError, KeyError, TypeError):
             raise B2Error("B2 authorization response is invalid") from None
         if (
             not isinstance(token, str)
             or not token
             or not _REQUIRED_CAPABILITIES.issubset(capabilities)
-            or not isinstance(buckets, list)
-            or not any(
-                isinstance(item, dict) and item.get("id") == self.bucket_id
-                for item in buckets
-            )
+            or allowed_bucket_id not in (None, self.bucket_id)
             or allowed.get("namePrefix") not in (None, PREFIX)
         ):
             raise B2Error("B2 key scope or capabilities are insufficient")
@@ -154,7 +153,7 @@ class NativeB2Transport:
     def private_bucket(self):
         result = self._json(
             "b2_list_buckets",
-            params={"bucketId": self.bucket_id, "bucketName": BUCKET},
+            body={"bucketId": self.bucket_id},
         )
         buckets = result.get("buckets")
         if not isinstance(buckets, list) or len(buckets) != 1:
@@ -176,8 +175,8 @@ class NativeB2Transport:
         # silently validate a partial inventory or accept an unbounded scan.
         result = self._json(
             "b2_list_file_versions",
-            params={"bucketId": self.bucket_id, "prefix": PREFIX,
-                    "maxFileCount": 1000},
+            body={"bucketId": self.bucket_id, "prefix": PREFIX,
+                  "maxFileCount": 1000},
         )
         versions = result.get("files")
         if not isinstance(versions, list) or len(versions) > 1000:
@@ -201,7 +200,7 @@ class NativeB2Transport:
             raise B2Error("Invalid B2 upload object")
         if self._upload_url is None or self._upload_token is None:
             target = self._json(
-                "b2_get_upload_url", params={"bucketId": self.bucket_id}
+                "b2_get_upload_url", body={"bucketId": self.bucket_id}
             )
             self._upload_url = _https_url(target.get("uploadUrl"))
             self._upload_token = target.get("authorizationToken")
