@@ -177,6 +177,46 @@ class B2MockTests(unittest.TestCase):
         self.assertFalse(hasattr(self.adapter, "delete"))
         self.assertFalse(hasattr(self.adapter, "delete_if_present"))
 
+    def test_native_inventory_ignores_only_zero_byte_folder_markers(self):
+        native = Mock()
+        native.native_api = True
+        native.list_versions.return_value = [
+            {
+                "action": "upload",
+                "fileName": "media/.bzEmpty",
+                "fileId": "folder-marker",
+                "contentLength": 0,
+            },
+            {
+                "action": "upload",
+                "fileName": "media/nested/.bzEmpty",
+                "fileId": "nested-folder-marker",
+                "contentLength": 0,
+            },
+        ]
+        adapter = B2StorageAdapter(
+            self.ledger, native,
+            PlaybackSigner(b"synthetic-signing-secret-32-bytes!"),
+        )
+
+        adapter._inventory("a")
+
+        native.list_versions.assert_called_once_with()
+
+        for invalid in (
+            {"fileName": "media/.bzEmpty", "contentLength": 1},
+            {"fileName": "media/.bzEmpty", "contentLength": 0, "action": "hide"},
+            {"fileName": "media/not-a-marker", "contentLength": 0},
+        ):
+            native.list_versions.return_value = [{
+                "action": invalid.get("action", "upload"),
+                "fileName": invalid["fileName"],
+                "fileId": "unexpected",
+                "contentLength": invalid["contentLength"],
+            }]
+            with self.assertRaises(B2Error):
+                adapter._inventory("a")
+
     def test_native_upload_uses_provider_checksum_without_verification_download(self):
         native = Mock()
         native.native_api = True
