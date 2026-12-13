@@ -1,0 +1,31 @@
+# Account RLS trust boundary
+
+Migration `0046_account_rls_remediation` scopes direct account-table access for
+`app_runtime` with PostgreSQL row-level security. Tenant and session policies
+read `app.current_user_id` and `app.current_session_id`.
+
+The backend supplies those values through SQLAlchemy session metadata. The
+`after_begin` listener in `db.py` binds the values as parameters to
+`set_config(..., true)`, making them transaction-local. Each transaction
+reapplies the context from its own session metadata; PostgreSQL clears the
+values when that transaction ends. Tenant-scoped backend code creates a
+separate session with the authenticated user ID, and session lookups provide
+both the user and session IDs.
+
+These settings are context, not database-authenticated identity. A principal
+with the `app_runtime` database credentials can set either custom GUC itself.
+RLS therefore protects ordinary backend query paths, but does not defend
+against arbitrary SQL execution as `app_runtime` or a compromised backend
+credential. Treat `app_runtime` as a trusted server-side principal; never
+expose its credentials to clients.
+
+## Artwork cache behavior
+
+`artist_images_for_names` accepts batches of at most 500 names. The backend
+splits larger sets into bounded calls, preserving behavior for large libraries.
+
+The current PostgreSQL backend writes `track_cover_cache` through its narrow
+upsert function but has no runtime reader. The table is consequently
+write-only at present. Migration 0046 does not add a read API because there is
+no existing caller requiring one; introducing one should be a separate,
+explicit feature decision.
