@@ -16,7 +16,6 @@ from alembic.config import Config
 from alembic import command
 from scripts.production_migration import (
     REQUIRED_TABLES,
-    TARGET_REVISION,
     MigrationBlocked,
     ProductionTarget,
     preflight,
@@ -113,7 +112,7 @@ class ProductionProvisioningPostgresTests(unittest.TestCase):
                 raise unittest.SkipTest("Requires PostgreSQL 16 or newer")
         with cls.admin_engine.begin() as connection:
             connection.exec_driver_sql(
-                "CREATE ROLE app_runtime NOLOGIN NOINHERIT NOSUPERUSER "
+                "CREATE ROLE app_runtime LOGIN INHERIT NOSUPERUSER "
                 "NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION"
             )
 
@@ -291,8 +290,10 @@ class ProductionProvisioningPostgresTests(unittest.TestCase):
             self.assertTrue(sequence_privileges)
             self.assertTrue(all(sequence_privileges), sequence_privileges)
 
-    def test_migrator_passes_runner_preflight_and_upgrades_0020_to_0028(self):
-        # Verify the historical reviewed migration chain separately.
+    def test_migrator_passes_0045_preflight_after_historical_chain(self):
+        # Verify that truncating migration history cannot expand production
+        # authorization. The 0019->0028 compatibility chain is exercised below
+        # before advancing the disposable database to the 0045 runner baseline.
         with tempfile.TemporaryDirectory(
             prefix="vervfy-historical-migrations-"
         ) as tmp:
@@ -328,29 +329,47 @@ class ProductionProvisioningPostgresTests(unittest.TestCase):
                 "scripts.production_migration.ROOT",
                 historical_root,
             ):
-                validate_migration_chain()
+                with self.assertRaisesRegex(MigrationBlocked, "reviewed linear chain"):
+                    validate_migration_chain()
 
         with self.migration_engine.connect() as connection:
-            preflight(connection, self.target)
-
-            session_target = ProductionTarget(
-                url=self.migration_url,
-                project_ref=self.target.project_ref,
-                database="postgres",
-                username="vervfy_prod_migrator",
-                connection_mode="session",
-            )
-            preflight(connection, session_target)
-
-            qualified_login_target = ProductionTarget(
-                url=self.migration_url,
-                project_ref=self.target.project_ref,
-                database="postgres",
-                username=f"vervfy_prod_migrator.{self.target.project_ref}",
-                connection_mode="session",
-            )
-            with self.assertRaisesRegex(MigrationBlocked, "Connected login"):
-                preflight(connection, qualified_login_target)
+            with self.admin_engine.begin() as admin:
+                for name, login in (
+                    ("vervfy_storage_lifecycle_owner", "NOLOGIN"),
+                    ("vervfy_storage_cleanup", "NOLOGIN"),
+                    ("storage_cleanup_worker", "LOGIN"),
+                ):
+                    exists = admin.execute(
+                        sa.text(
+                            "SELECT 1 FROM pg_catalog.pg_roles "
+                            "WHERE rolname=:name"
+                        ),
+                        {"name": name},
+                    ).scalar_one_or_none()
+                    if exists is None:
+                        admin.exec_driver_sql(
+                            f"CREATE ROLE {name} {login} NOINHERIT "
+                            "NOSUPERUSER NOBYPASSRLS NOCREATEDB "
+                            "NOCREATEROLE NOREPLICATION"
+                        )
+                admin.exec_driver_sql(
+                    "GRANT vervfy_storage_lifecycle_owner "
+                    "TO vervfy_prod_migrator "
+                    "WITH ADMIN FALSE, INHERIT FALSE, SET TRUE"
+                )
+                admin.exec_driver_sql(
+                    "GRANT vervfy_storage_cleanup "
+                    "TO storage_cleanup_worker "
+                    "WITH ADMIN FALSE, INHERIT TRUE, SET FALSE"
+                )
+                admin.exec_driver_sql(
+                    "GRANT vervfy_storage_lifecycle_owner TO postgres "
+                    "WITH ADMIN TRUE, INHERIT FALSE, SET FALSE"
+                )
+                admin.exec_driver_sql(
+                    "GRANT vervfy_storage_cleanup TO postgres "
+                    "WITH ADMIN TRUE, INHERIT FALSE, SET FALSE"
+                )
 
             config = Config(str(ROOT / "alembic.ini"))
             config.attributes["connection"] = connection
@@ -368,14 +387,58 @@ class ProductionProvisioningPostgresTests(unittest.TestCase):
             ):
                 os.environ.pop("VERVFY_ENVIRONMENT", None)
                 os.environ.pop("VERVFY_STAGING_PROFILE", None)
-                command.upgrade(config, TARGET_REVISION)
-
+                command.upgrade(config, "0028_webauthn_enrollment")
+            connection.commit()
             self.assertEqual(
                 connection.execute(
                     sa.text("SELECT version_num FROM public.alembic_version")
                 ).scalars().all(),
-                [TARGET_REVISION],
+                ["0028_webauthn_enrollment"],
             )
+
+            with patch.dict(
+                os.environ,
+                {
+                    "DATABASE_URL": self.migration_url.render_as_string(
+                        hide_password=False
+                    ),
+                    "MIGRATION_DATABASE_URL": self.migration_url.render_as_string(
+                        hide_password=False
+                    ),
+                },
+            ):
+                os.environ.pop("VERVFY_ENVIRONMENT", None)
+                os.environ.pop("VERVFY_STAGING_PROFILE", None)
+                command.upgrade(config, "0045_recording_upload_recovery")
+            connection.commit()
+            self.assertEqual(
+                connection.execute(
+                    sa.text("SELECT version_num FROM public.alembic_version")
+                ).scalars().all(),
+                ["0045_recording_upload_recovery"],
+            )
+
+            with self.migration_engine.connect() as preflight_connection:
+                preflight(preflight_connection, self.target)
+
+                session_target = ProductionTarget(
+                    url=self.migration_url,
+                    project_ref=self.target.project_ref,
+                    database="postgres",
+                    username="vervfy_prod_migrator",
+                    connection_mode="session",
+                )
+                preflight(preflight_connection, session_target)
+
+                qualified_login_target = ProductionTarget(
+                    url=self.migration_url,
+                    project_ref=self.target.project_ref,
+                    database="postgres",
+                    username=f"vervfy_prod_migrator.{self.target.project_ref}",
+                    connection_mode="session",
+                )
+                with self.assertRaisesRegex(MigrationBlocked, "Connected login"):
+                    preflight(preflight_connection, qualified_login_target)
 
 if __name__ == "__main__":
     unittest.main()

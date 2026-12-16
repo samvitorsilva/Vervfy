@@ -30,6 +30,7 @@ from sqlalchemy import (
     make_url,
     text,
 )
+from sqlalchemy.exc import ArgumentError, SQLAlchemyError
 from sqlalchemy.orm import (
     DeclarativeBase,
     Mapped,
@@ -39,8 +40,8 @@ from sqlalchemy.orm import (
     sessionmaker,
 )
 
-from runtime_environment import runtime_environment
 from credential_redaction import install_database_log_redaction
+from runtime_environment import runtime_environment
 
 install_database_log_redaction()
 
@@ -63,18 +64,20 @@ def database_url() -> str:
     try:
         parsed_url = make_url(value)
         # Validate ports here too: SQLAlchemy otherwise exposes invalid text.
-        parsed_url.port
-    except Exception:
+        _ = parsed_url.port
+    except (ArgumentError, ValueError):
         raise RuntimeError("Invalid DATABASE_URL configuration") from None
-    if runtime_environment() == "production":
-        if parsed_url.get_backend_name() == "postgresql":
-            # Explicit parameters override libpq environment defaults. The system
-            # trust store is used unless a deployment supplies its reviewed CA.
-            # Missing/untrusted certificates fail at connection time.
-            query = dict(parsed_url.query)
-            query.update(sslmode="verify-full", gssencmode="disable")
-            query.setdefault("sslrootcert", "system")
-            value = parsed_url.set(query=query).render_as_string(hide_password=False)
+    if (
+        runtime_environment() == "production"
+        and parsed_url.get_backend_name() == "postgresql"
+    ):
+        # Explicit parameters override libpq environment defaults. The system
+        # trust store is used unless a deployment supplies its reviewed CA.
+        # Missing/untrusted certificates fail at connection time.
+        query = dict(parsed_url.query)
+        query.update(sslmode="verify-full", gssencmode="disable")
+        query.setdefault("sslrootcert", "system")
+        value = parsed_url.set(query=query).render_as_string(hide_password=False)
     return value
 
 
@@ -92,7 +95,7 @@ try:
         hide_parameters=True,
         connect_args=engine_connect_args(DATABASE_URL),
     )
-except Exception:
+except SQLAlchemyError:
     raise RuntimeError("Database engine configuration failed") from None
 SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
 
@@ -108,11 +111,19 @@ def tenant_session(tenant_id: str) -> Session:
 def set_database_tenant(session: Session, transaction, connection) -> None:
     """Pass the session's explicit tenant into PostgreSQL RLS policies."""
     del transaction
+    if connection.dialect.name != "postgresql":
+        return
     tenant_id = session.info.get("tenant_id")
-    if isinstance(tenant_id, str) and tenant_id and connection.dialect.name == "postgresql":
+    if isinstance(tenant_id, str) and tenant_id:
         connection.execute(
             text("SELECT set_config('app.current_user_id', :tenant_id, true)"),
             {"tenant_id": tenant_id},
+        )
+    session_id = session.info.get("session_id")
+    if isinstance(session_id, str) and session_id:
+        connection.execute(
+            text("SELECT set_config('app.current_session_id', :session_id, true)"),
+            {"session_id": session_id},
         )
 
 

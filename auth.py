@@ -30,12 +30,17 @@ from db import (
     TrackRecord,
     UploadJob,
     User,
-    tenant_session,
 )
 
 USERNAME_RE = re.compile(r"^[a-zA-Z0-9_.-]{3,32}$")
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 _DUMMY_HASH = "$2b$12$16SzrlA/CFIYsvKCPGxg4e/G5yv59dknprQQazXEHPgIyzm3pjpgm"
+
+
+def tenant_session(user_id: str):
+    if not user_id:
+        raise ValueError("tenant_id must not be empty")
+    return SessionLocal(info={"tenant_id": user_id})
 
 try:
     import redis
@@ -129,6 +134,20 @@ class PasswordResetCommitUncertain(RuntimeError):
 class UserStore:
     """Small SQLAlchemy store.  Rows remain mapping-compatible with routes."""
 
+    @staticmethod
+    def _email_in_use(session, email: str, user_id: str | None = None) -> bool:
+        if session.get_bind().dialect.name == "postgresql":
+            return bool(
+                session.scalar(
+                    text("SELECT vervfy_rls.email_in_use(:email, :user_id)"),
+                    {"email": email.lower(), "user_id": user_id},
+                )
+            )
+        query = select(User.id).where(func.lower(User.email) == email.lower())
+        if user_id is not None:
+            query = query.where(User.id != user_id)
+        return session.scalar(query) is not None
+
     def create_user(self, username: str, email: str | None, password: str) -> dict:
         user_id = uuid.uuid4().hex
         password_hash = hash_password(password)
@@ -136,7 +155,7 @@ class UserStore:
         # emails would otherwise collide on the second account that skips email.
         if email is not None:
             email = email.strip().lower() or None
-        with SessionLocal() as session:
+        with tenant_session(user_id) as session:
             try:
                 session.add(User(id=user_id, username=username, username_key=username.lower(), email=email,
                                  password_hash=password_hash, created_at=time.time()))
@@ -148,10 +167,19 @@ class UserStore:
 
     def get_by_username(self, username: str):
         with SessionLocal() as session:
+            if session.get_bind().dialect.name == "postgresql":
+                row = session.execute(
+                    text("""
+                        SELECT id, username, password_hash, session_version
+                        FROM vervfy_rls.lookup_user_for_login(:username)
+                    """),
+                    {"username": username.lower()},
+                ).mappings().one_or_none()
+                return dict(row) if row is not None else None
             return session.scalar(select(User).where(User.username_key == username.lower()))
 
     def get_by_id(self, user_id: str):
-        with SessionLocal() as session:
+        with tenant_session(user_id) as session:
             return session.get(User, user_id)
 
     def get_password_reset_account(self, email: str) -> tuple[str, bool] | None:
@@ -160,6 +188,19 @@ class UserStore:
         if not normalized:
             return None
         with SessionLocal() as session:
+            if session.get_bind().dialect.name == "postgresql":
+                row = session.execute(
+                    text("""
+                        SELECT user_id, email_verified
+                        FROM vervfy_rls.password_reset_account(:email)
+                    """),
+                    {"email": normalized},
+                ).mappings().one_or_none()
+                return (
+                    (row["user_id"], bool(row["email_verified"]))
+                    if row is not None
+                    else None
+                )
             row = session.scalar(
                 select(User).where(func.lower(User.email) == normalized)
             )
@@ -180,7 +221,7 @@ class UserStore:
         self, user_id: str, *, expected_email: str | None = None,
         expected_email_digest: str | None = None, verified: bool = True,
     ) -> str | None:
-        with SessionLocal() as session:
+        with tenant_session(user_id) as session:
             row = session.get(User, user_id)
             if row is None or not row.password_hash or not row.email or bool(row.email_verified) != verified:
                 return None
@@ -202,7 +243,7 @@ class UserStore:
 
     def verify_password_reset_email(self, user_id: str, binding: str) -> str:
         """Verify unchanged recovery state, returning the post-verification binding."""
-        with SessionLocal() as session:
+        with tenant_session(user_id) as session:
             row = session.scalar(
                 select(User).where(User.id == user_id).with_for_update()
             )
@@ -233,7 +274,7 @@ class UserStore:
         if error:
             raise ValueError(error)
         new_password_hash = hash_password(new_password)
-        with SessionLocal() as session:
+        with tenant_session(user_id) as session:
             row = session.scalar(
                 select(User).where(User.id == user_id).with_for_update()
             )
@@ -256,7 +297,7 @@ class UserStore:
             return row.session_version
 
     def update_password(self, user_id: str, new_password_hash: str) -> None:
-        with SessionLocal() as session:
+        with tenant_session(user_id) as session:
             row = session.get(User, user_id)
             if row:
                 row.password_hash = new_password_hash
@@ -264,21 +305,14 @@ class UserStore:
                 session.commit()
 
     def update_email(self, user_id: str, email: str | None) -> int:
-        with SessionLocal() as session:
+        with tenant_session(user_id) as session:
             row = session.scalar(
                 select(User).where(User.id == user_id).with_for_update()
             )
             if not row:
                 raise ValueError("Account not found")
-            if email:
-                existing_user_id = session.scalar(
-                    select(User.id).where(
-                        func.lower(User.email) == email.lower(),
-                        User.id != user_id,
-                    )
-                )
-                if existing_user_id:
-                    raise ValueError("That email is already in use")
+            if email and self._email_in_use(session, email, user_id):
+                raise ValueError("That email is already in use")
             try:
                 row.email = email
                 row.email_verified = False
@@ -316,11 +350,9 @@ class UserStore:
         user_id = uuid.uuid4().hex
         if email is not None:
             email = email.strip().lower() or None
-        with SessionLocal(info={"tenant_id": user_id}) as session:
+        with tenant_session(user_id) as session:
             try:
-                if email and session.scalar(
-                    select(User.id).where(func.lower(User.email) == email)
-                ):
+                if email and self._email_in_use(session, email):
                     raise ValueError("Could not create an account with this Google account")
                 session.add(
                     User(
@@ -442,7 +474,7 @@ class UserStore:
             return row.session_version
 
     def bump_session_version(self, user_id: str) -> int:
-        with SessionLocal() as session:
+        with tenant_session(user_id) as session:
             session.execute(
                 text("UPDATE users SET session_version = session_version + 1 WHERE id = :id"),
                 {"id": user_id},
@@ -452,7 +484,7 @@ class UserStore:
             return value if value is not None else 0
 
     def update_profile_photo(self, user_id: str, photo_data: bytes | None, photo_mime: str | None) -> None:
-        with SessionLocal() as session:
+        with tenant_session(user_id) as session:
             row = session.get(User, user_id)
             if row:
                 row.photo_data = photo_data
@@ -460,11 +492,11 @@ class UserStore:
                 session.commit()
 
     def has_profile_photo(self, user_id: str) -> bool:
-        with SessionLocal() as session:
+        with tenant_session(user_id) as session:
             return session.scalar(select(User.photo_mime).where(User.id == user_id)) is not None
 
     def get_profile_photo(self, user_id: str) -> tuple[bytes | None, str | None]:
-        with SessionLocal() as session:
+        with tenant_session(user_id) as session:
             row = session.execute(
                 select(User.photo_data, User.photo_mime).where(User.id == user_id)
             ).one_or_none()
@@ -495,8 +527,9 @@ class UserStore:
 
     def count(self) -> int:
         with SessionLocal() as session:
+            if session.get_bind().dialect.name == "postgresql":
+                return session.scalar(text("SELECT vervfy_rls.count_users()")) or 0
             return session.scalar(select(func.count()).select_from(User)) or 0
-
 
 # ---------------------------------------------------------- password hashing
 
@@ -637,7 +670,7 @@ class SessionStore:
         expires_at = now + self.TTL_SECONDS
         if self._postgres:
             try:
-                with SessionLocal() as session:
+                with tenant_session(user_id) as session:
                     session.add(
                         AuthSession(
                             id=session_id,
@@ -664,7 +697,9 @@ class SessionStore:
         if self._postgres:
             now = time.time()
             try:
-                with SessionLocal() as session:
+                with SessionLocal(
+                    info={"tenant_id": user_id, "session_id": session_id}
+                ) as session:
                     row = session.get(AuthSession, session_id)
                     if row is None:
                         return False
@@ -689,7 +724,7 @@ class SessionStore:
     def revoke(self, session_id: str) -> None:
         if self._postgres:
             try:
-                with SessionLocal() as session:
+                with SessionLocal(info={"session_id": session_id}) as session:
                     session.execute(
                         delete(AuthSession).where(AuthSession.id == session_id)
                     )
@@ -704,7 +739,7 @@ class SessionStore:
     def revoke_user(self, user_id: str) -> None:
         if self._postgres:
             try:
-                with SessionLocal() as session:
+                with tenant_session(user_id) as session:
                     session.execute(
                         delete(AuthSession).where(AuthSession.user_id == user_id)
                     )

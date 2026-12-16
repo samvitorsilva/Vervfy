@@ -39,6 +39,8 @@ class FakeLibrary:
                 has_cover=False,
                 cover_source="placeholder",
                 cover_url=None,
+                embedded_cover_checked=False,
+                cover_checked_at=None,
             )
         } if user_id == "user-a" else {}
 
@@ -84,6 +86,9 @@ class FakeLibrary:
     def embedded_cover(self, track_id: str, *, b2_adapter=None):
         return b"embedded-cover" if self.get(track_id) else None
 
+    def claim_cover_resolution(self, track_id: str, force: bool = False):
+        return self.get(track_id) is not None
+
     def set_track_cover(
         self, track_id: str, cover_data: bytes, *, source: str, require_managed=False, expected_version=None
     ):
@@ -105,6 +110,9 @@ class FakeB2ArtworkAdapter:
         self.library = library
         self.uploads = []
         self.fail_read = False
+
+    def existing_track_artwork(self, owner: str, track_id: str):
+        return None
 
     def upload_artwork_for_track(self, owner: str, track_id: str, data: bytes, *, expected_version, source):
         self.library.mark_retained_cover(track_id, source=source)

@@ -84,7 +84,8 @@ def assert_role_memberships(bind, role_name, explicit_memberships):
     if len(actual) != len(expected) or set(actual) != expected:
         raise RuntimeError(
             f"Unexpected membership graph for {role_name}; only reviewed grants "
-            "and an optional Supabase-managed postgres edge are allowed"
+            "and an optional Supabase-managed postgres edge are allowed; "
+            f"expected={sorted(expected)!r}, actual={actual!r}"
         )
 
 

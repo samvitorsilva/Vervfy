@@ -78,6 +78,7 @@ if _webauthn_enabled == "1":
 from artist_images import (
     TheAudioDBQueue,
     artists_from_credit,
+    load_artist_image_cache,
     normalize_artist_name,
 )
 from artist_images import (
@@ -86,13 +87,10 @@ from artist_images import (
 from cover_art import schedule_cover_resolution
 from database import engine
 from db import (
-    ArtistImage,
     ArtistPhoto,
     Favorite,
     Playlist,
     PlaylistTrack,
-    ProviderIdentity,
-    SessionLocal,
     TrackListen,
     TrackRecord,
     UploadJob,
@@ -4225,13 +4223,7 @@ def artist_images(
         return {"artists": {}}
 
     keys = set(normalized_names)
-    with SessionLocal() as session:
-        image_rows = session.scalars(
-            select(ArtistImage).where(
-                ArtistImage.normalized_artist_name.in_(keys)
-            )
-        ).all()
-    cached_by_key = {row.normalized_artist_name: row for row in image_rows}
+    cached_by_key = load_artist_image_cache(keys)
 
     user_photo_names = {
         _artist_search_key(name): name for name in artist_names
@@ -4251,11 +4243,11 @@ def artist_images(
         cached = cached_by_key.get(key)
         cached_value = (
             {
-                "audiodb_id": cached.audiodb_id,
-                "image_url": cached.image_url,
-                "banner_url": cached.banner_url,
-                "status": cached.status,
-                "fetched_at": cached.fetched_at.isoformat(),
+                "audiodb_id": cached["audiodb_id"],
+                "image_url": cached["image_url"],
+                "banner_url": cached["banner_url"],
+                "status": cached["status"],
+                "fetched_at": cached["fetched_at"].isoformat(),
             }
             if cached is not None
             else {
@@ -4268,8 +4260,8 @@ def artist_images(
         )
         pending = artist_image_is_stale(
             {
-                "status": cached.status,
-                "fetched_at": cached.fetched_at,
+                "status": cached["status"],
+                "fetched_at": cached["fetched_at"],
             }
             if cached is not None
             else None

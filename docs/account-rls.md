@@ -4,6 +4,25 @@ Migration `0046_account_rls_remediation` scopes direct account-table access for
 `app_runtime` with PostgreSQL row-level security. Tenant and session policies
 read `app.current_user_id` and `app.current_session_id`.
 
+Migration 0046 also accounts for the two provider-managed Supabase roles
+`supabase_etl_admin` and `supabase_read_only_user`. It preserves their exact
+existing `pg_read_all_data` memberships but validates that the membership
+edges are granted by `supabase_admin` with `ADMIN=false`, `INHERIT=true`, and
+`SET=true`. No membership or option is revoked or modified.
+
+The private-schema check permits only those exact provider membership edges.
+It independently rejects `app_runtime`, `anon`, `authenticated`, `service_role`,
+and other application-facing roles if they inherit or can assume
+`pg_read_all_data` or either provider role. Arbitrary roles cannot inherit or
+assume private-schema access merely because a provider role is known.
+
+Residual provider risk remains: `pg_read_all_data` itself grants schema
+`USAGE` and read-all table privileges. The migration does not weaken or
+redefine that predefined role. It relies on exact private-schema ACLs, exact
+function ACLs, no private-schema tables, and the absence of application-facing
+paths to the provider roles. Future private-schema objects or role memberships
+require a separate security review.
+
 The backend supplies those values through SQLAlchemy session metadata. The
 `after_begin` listener in `db.py` binds the values as parameters to
 `set_config(..., true)`, making them transaction-local. Each transaction

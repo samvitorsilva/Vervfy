@@ -4,13 +4,20 @@ import os
 
 from alembic import context
 
+
+def _environment_name() -> str:
+    return os.environ.get("VERVFY_ENVIRONMENT", "").strip().lower()
+
+
+environment = _environment_name()
+
 # A local profile is prohibited even when the general environment selector is absent or mis-set.
 if os.environ.get("VERVFY_STAGING_PROFILE") == "local-disposable":
     from staging_guard import require_alembic_execution_enabled
     require_alembic_execution_enabled()
 
 # Validate staging before importing db (which constructs an application engine).
-if os.environ.get("VERVFY_ENVIRONMENT", "").strip().lower() == "staging":
+if environment == "staging":
     from staging_guard import require_alembic_execution_enabled, validate
     validate(operation="upgrade")
     require_alembic_execution_enabled()
@@ -20,7 +27,7 @@ from db import DATABASE_URL, Base, normalize_database_url
 config = context.config
 production_runner = config.attributes.get("vervfy_production_migration_runner") is True
 production_connection = config.attributes.get("connection")
-if os.environ.get("VERVFY_ENVIRONMENT", "").strip().lower() == "production" and (
+if environment == "production" and (
     not production_runner or production_connection is None or context.is_offline_mode()
 ):
     raise RuntimeError(
@@ -42,7 +49,7 @@ def run_migrations_online() -> None:
     from sqlalchemy import engine_from_config, pool
 
     def run(connection) -> None:
-        if os.environ.get("VERVFY_ENVIRONMENT") == "staging":
+        if environment == "staging":
             connection.exec_driver_sql("SET search_path TO public")
             connection.commit()
         context.configure(connection=connection, target_metadata=target_metadata)

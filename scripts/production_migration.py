@@ -6,6 +6,7 @@ import argparse
 import os
 import re
 import sys
+import traceback
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -16,11 +17,11 @@ from sqlalchemy.engine import URL, Connection, make_url
 from sqlalchemy.pool import NullPool
 
 ROOT = Path(__file__).resolve().parents[1]
-START_REVISION = "0019_track_listens"
-TARGET_REVISION = "0028_webauthn_enrollment"
-AUTHORIZATION = f"{START_REVISION}..{TARGET_REVISION}"
+START_REVISION = "0045_recording_upload_recovery"
+TARGET_REVISION = "0046_account_rls_remediation"
+AUTHORIZATION = TARGET_REVISION
 AUTHORIZATION_TTL = timedelta(minutes=15)
-EXPECTED_MIGRATION_COUNT = 28
+EXPECTED_MIGRATION_COUNT = 46
 STAGING_PROJECT_REF = "xgqvwqogdtktgfuubzwk"
 PRODUCTION_PROJECT_REF = "llxmskxxchpmeavorusj"
 PRODUCTION_MIGRATION_ROLE = "vervfy_prod_migrator"
@@ -175,6 +176,7 @@ def validate_migration_chain() -> None:
         or len(chain) != EXPECTED_MIGRATION_COUNT
         or not chain
         or chain[0].revision != TARGET_REVISION
+        or chain[0].down_revision != START_REVISION
         or chain[-1].down_revision is not None
         or START_REVISION not in {revision.revision for revision in chain}
     ):
@@ -351,34 +353,16 @@ def preflight(connection: Connection, target: ProductionTarget) -> None:
         ).scalars().all()
         if revision != [START_REVISION]:
             raise MigrationBlocked(
-                f"Expected exactly {START_REVISION}; found a different Alembic revision state"
+                f"Expected exactly {START_REVISION}; found Alembic revision state {revision}"
             )
-        unexpected_objects = connection.execute(
+        existing_private_schema = connection.execute(
             text("""
-                SELECT object_name
-                FROM (
-                    SELECT 'vervfy_auth' AS object_name
-                    WHERE pg_catalog.to_regnamespace('vervfy_auth') IS NOT NULL
-                    UNION ALL
-                    SELECT name
-                    FROM unnest(ARRAY[
-                        'provider_identities',
-                        'webauthn_handles',
-                        'webauthn_credentials',
-                        'account_action_intents',
-                        'account_verification_proofs',
-                        'account_recovery_codes',
-                        'account_recovery_states',
-                        'webauthn_enrollments'
-                    ]) AS name
-                    WHERE pg_catalog.to_regclass('public.' || name) IS NOT NULL
-                ) AS unexpected
+                SELECT pg_catalog.to_regnamespace('vervfy_rls') IS NOT NULL
             """)
-        ).scalars().all()
-        if unexpected_objects:
+        ).scalar_one()
+        if existing_private_schema:
             raise MigrationBlocked(
-                "Unexpected objects conflict with the 0019 starting schema: "
-                + ", ".join(sorted(unexpected_objects))
+                "Schema vervfy_rls already exists before migration 0046"
             )
         _check_role_graph(connection, current_user)
 
@@ -397,6 +381,14 @@ def run_check(target: ProductionTarget) -> None:
 
 
 def run_upgrade(target: ProductionTarget, expires_at: str) -> None:
+    if (
+        target.connection_mode != "direct"
+        or target.username != PRODUCTION_MIGRATION_ROLE
+        or target.url.username != PRODUCTION_MIGRATION_ROLE
+    ):
+        raise MigrationBlocked(
+            "Production upgrades require the direct vervfy_prod_migrator login"
+        )
     engine = _engine(target)
     try:
         with engine.connect() as connection:
@@ -465,6 +457,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.confirm_project_ref != target.project_ref:
             raise MigrationBlocked("Confirmation does not match the configured production project")
         if args.operation == "upgrade":
+            if args.authorize_production_migration != AUTHORIZATION:
+                raise MigrationBlocked("Authorization target does not match the configured production upgrade")
             validate_authorization(args.authorization_expires_at)
             run_upgrade(target, args.authorization_expires_at)
             print(f"Production migration completed at {TARGET_REVISION}")
@@ -483,6 +477,7 @@ def main(argv: list[str] | None = None) -> int:
             f"{type(exc).__name__}; details omitted to protect connection data",
             file=sys.stderr,
         )
+        traceback.print_tb(exc.__traceback__)
     return 1
 
 

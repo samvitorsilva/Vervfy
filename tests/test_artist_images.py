@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import hashlib
 import unittest
+from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import httpx
 
@@ -11,6 +12,26 @@ import artist_images
 
 
 class ArtistImageLookupTests(unittest.TestCase):
+    def test_artist_image_cache_reads_use_bounded_postgres_batches(self) -> None:
+        session = Mock()
+        session.get_bind.return_value.dialect.name = "postgresql"
+        session.execute.return_value.mappings.return_value.all.return_value = []
+        keys = {f"artist-{index}" for index in range(1001)}
+
+        with patch.object(
+            artist_images,
+            "SessionLocal",
+            return_value=nullcontext(session),
+        ):
+            result = artist_images.load_artist_image_cache(keys)
+
+        self.assertEqual(result, {})
+        self.assertEqual(session.execute.call_count, 3)
+        batch_sizes = [
+            len(call.args[1]["names"]) for call in session.execute.call_args_list
+        ]
+        self.assertEqual(batch_sizes, [500, 500, 1])
+
     def test_album_lookup_returns_cover_without_track_lookup(self) -> None:
         calls: list[tuple[str, dict[str, str]]] = []
 

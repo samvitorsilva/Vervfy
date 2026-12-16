@@ -14,6 +14,7 @@ from datetime import UTC, datetime, timedelta
 from urllib.parse import urlparse
 
 import httpx
+from sqlalchemy import text
 
 from db import ArtistImage, SessionLocal, TrackCoverCache
 
@@ -26,6 +27,7 @@ AUDIODB_NOT_FOUND_SECONDS = 30 * 24 * 60 * 60
 AUDIODB_MIN_REQUEST_INTERVAL_SECONDS = 2.4
 AUDIODB_MAX_QUEUE_SIZE = 2_000
 TRACK_COVER_LOOKUP_VERSION = "2"
+ARTIST_IMAGE_CACHE_BATCH_SIZE = 500
 
 
 def clean_artist_name(name: str) -> str:
@@ -379,6 +381,53 @@ def is_track_cover_stale(
     return is_stale(record, now)
 
 
+def load_artist_image_cache(keys: set[str]) -> dict[str, dict[str, object]]:
+    if not keys:
+        return {}
+    ordered_keys = sorted(keys)
+    with SessionLocal() as session:
+        if session.get_bind().dialect.name == "postgresql":
+            cached = {}
+            for offset in range(0, len(ordered_keys), ARTIST_IMAGE_CACHE_BATCH_SIZE):
+                rows = session.execute(
+                    text("""
+                        SELECT normalized_artist_name,audiodb_id,image_url,banner_url,
+                               status,fetched_at
+                        FROM vervfy_rls.artist_images_for_names(:names)
+                    """),
+                    {
+                        "names": ordered_keys[
+                            offset:offset + ARTIST_IMAGE_CACHE_BATCH_SIZE
+                        ]
+                    },
+                ).mappings().all()
+                cached.update(
+                    {row["normalized_artist_name"]: dict(row) for row in rows}
+                )
+            return cached
+
+        cached = {}
+        for offset in range(0, len(ordered_keys), ARTIST_IMAGE_CACHE_BATCH_SIZE):
+            batch = ordered_keys[offset:offset + ARTIST_IMAGE_CACHE_BATCH_SIZE]
+            rows = session.query(ArtistImage).filter(
+                ArtistImage.normalized_artist_name.in_(batch)
+            ).all()
+            cached.update(
+                {
+                    row.normalized_artist_name: {
+                        "normalized_artist_name": row.normalized_artist_name,
+                        "audiodb_id": row.audiodb_id,
+                        "image_url": row.image_url,
+                        "banner_url": row.banner_url,
+                        "status": row.status,
+                        "fetched_at": row.fetched_at,
+                    }
+                    for row in rows
+                }
+            )
+        return cached
+
+
 class TheAudioDBQueue:
     """One low-memory worker per backend process, globally throttled via Redis."""
 
@@ -448,6 +497,24 @@ class TheAudioDBQueue:
     def _save_artist(self, key: str, data: dict[str, str | None]) -> None:
         now = datetime.now(UTC)
         with SessionLocal() as session:
+            if session.get_bind().dialect.name == "postgresql":
+                session.execute(
+                    text("""
+                        SELECT vervfy_rls.save_artist_image(
+                            :name,:audiodb_id,:image_url,:banner_url,:status,:fetched_at
+                        )
+                    """),
+                    {
+                        "name": key,
+                        "audiodb_id": data["audiodb_id"],
+                        "image_url": data["image_url"],
+                        "banner_url": data["banner_url"],
+                        "status": str(data["status"]),
+                        "fetched_at": now,
+                    },
+                )
+                session.commit()
+                return
             row = session.get(ArtistImage, key)
             if row is None:
                 row = ArtistImage(normalized_artist_name=key)
@@ -468,6 +535,25 @@ class TheAudioDBQueue:
     ) -> None:
         now = datetime.now(UTC)
         with SessionLocal() as session:
+            if session.get_bind().dialect.name == "postgresql":
+                session.execute(
+                    text("""
+                        SELECT vervfy_rls.save_track_cover(
+                            :key,:artist,:title,:album_id,:cover_url,:status,:fetched_at
+                        )
+                    """),
+                    {
+                        "key": key,
+                        "artist": normalized_artist,
+                        "title": normalized_title,
+                        "album_id": data["audiodb_album_id"],
+                        "cover_url": data["cover_url"],
+                        "status": str(data["status"]),
+                        "fetched_at": now,
+                    },
+                )
+                session.commit()
+                return
             row = session.get(TrackCoverCache, key)
             if row is None:
                 row = TrackCoverCache(
