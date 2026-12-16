@@ -19,9 +19,15 @@ from sqlalchemy.pool import NullPool
 ROOT = Path(__file__).resolve().parents[1]
 START_REVISION = "0045_recording_upload_recovery"
 TARGET_REVISION = "0046_account_rls_remediation"
+FOLLOWUP_START_REVISION = TARGET_REVISION
+FOLLOWUP_TARGET_REVISION = "0047_recording_claim_guards"
+AUTHORIZATIONS = (TARGET_REVISION, FOLLOWUP_TARGET_REVISION)
 AUTHORIZATION = TARGET_REVISION
 AUTHORIZATION_TTL = timedelta(minutes=15)
-EXPECTED_MIGRATION_COUNT = 46
+EXPECTED_MIGRATION_COUNTS = {
+    TARGET_REVISION: 46,
+    FOLLOWUP_TARGET_REVISION: 47,
+}
 STAGING_PROJECT_REF = "xgqvwqogdtktgfuubzwk"
 PRODUCTION_PROJECT_REF = "llxmskxxchpmeavorusj"
 PRODUCTION_MIGRATION_ROLE = "vervfy_prod_migrator"
@@ -49,7 +55,6 @@ FORBIDDEN_PG_ENV = (
     "PGSERVICE",
     "PGSERVICEFILE",
     "PGSSLMODE",
-    "PGSSLROOTCERT",
 )
 MIGRATION_LOCK_ID = 0x564552564659
 
@@ -84,6 +89,19 @@ def load_target(env: Mapping[str, str] | None = None) -> ProductionTarget:
     for name in FORBIDDEN_PG_ENV:
         if values.get(name, "").strip():
             raise MigrationBlocked(f"Unset {name}; libpq overrides are not allowed")
+
+    pgsslrootcert = Path(_required(values, "PGSSLROOTCERT"))
+    if not pgsslrootcert.is_absolute():
+        raise MigrationBlocked("PGSSLROOTCERT must be an absolute readable CA bundle path")
+    try:
+        resolved_pgsslrootcert = pgsslrootcert.resolve(strict=True)
+    except (OSError, RuntimeError):
+        raise MigrationBlocked("PGSSLROOTCERT is unavailable") from None
+    if (
+        not resolved_pgsslrootcert.is_file()
+        or not os.access(resolved_pgsslrootcert, os.R_OK)
+    ):
+        raise MigrationBlocked("PGSSLROOTCERT must be an absolute readable CA bundle path")
 
     project_ref = _required(values, "VERVFY_PRODUCTION_PROJECT_REF")
     if (
@@ -139,6 +157,8 @@ def load_target(env: Mapping[str, str] | None = None) -> ProductionTarget:
         raise MigrationBlocked("VERVFY_PRODUCTION_CA_FILE is unavailable") from None
     if not resolved_ca.is_file() or not os.access(resolved_ca, os.R_OK):
         raise MigrationBlocked("VERVFY_PRODUCTION_CA_FILE must be a readable CA bundle")
+    if resolved_pgsslrootcert != resolved_ca:
+        raise MigrationBlocked("PGSSLROOTCERT must match VERVFY_PRODUCTION_CA_FILE")
     query = dict(url.query)
     if (
         set(query) != {"sslmode", "sslrootcert"}
@@ -165,30 +185,47 @@ def validate_authorization(expires_at: str, *, now: datetime | None = None) -> N
         raise MigrationBlocked("Authorization must be active and expire within 15 minutes")
 
 
-def validate_migration_chain() -> None:
+def validate_migration_chain(target_revision: str = TARGET_REVISION) -> None:
     from alembic.config import Config
     from alembic.script import ScriptDirectory
 
+    if target_revision not in AUTHORIZATIONS:
+        raise MigrationBlocked("Production migration target is not approved")
     script = ScriptDirectory.from_config(Config(str(ROOT / "alembic.ini")))
     chain = list(script.walk_revisions())
+    repository_head = chain[0].revision if chain else None
+    expected_repository_heads = (
+        (TARGET_REVISION, FOLLOWUP_TARGET_REVISION)
+        if target_revision == TARGET_REVISION
+        else (FOLLOWUP_TARGET_REVISION,)
+    )
+    expected_count = EXPECTED_MIGRATION_COUNTS.get(repository_head)
     if (
-        script.get_heads() != [TARGET_REVISION]
-        or len(chain) != EXPECTED_MIGRATION_COUNT
+        script.get_heads() != [repository_head]
+        or repository_head not in expected_repository_heads
+        or len(chain) != expected_count
         or not chain
-        or chain[0].revision != TARGET_REVISION
-        or chain[0].down_revision != START_REVISION
+        or chain[0].revision != repository_head
         or chain[-1].down_revision is not None
-        or START_REVISION not in {revision.revision for revision in chain}
+        or target_revision not in {revision.revision for revision in chain}
     ):
         raise MigrationBlocked(
-            "Local Alembic history must be the reviewed linear chain through "
-            f"{TARGET_REVISION}"
+            "Local Alembic history must be the reviewed linear chain containing "
+            f"{target_revision}"
         )
     if any(
         newer.down_revision != older.revision
         for newer, older in zip(chain, chain[1:])
     ):
         raise MigrationBlocked("Local Alembic history is not a single linear chain")
+    target = script.get_revision(target_revision)
+    expected_parent = (
+        START_REVISION
+        if target_revision == TARGET_REVISION
+        else FOLLOWUP_START_REVISION
+    )
+    if target.down_revision != expected_parent:
+        raise MigrationBlocked("Production migration target has an unexpected parent")
 
 
 def _check_role_graph(connection: Connection, migration_user: str) -> None:
@@ -277,7 +314,113 @@ def _verify_client_tls(connection: Connection) -> None:
         )
 
 
-def preflight(connection: Connection, target: ProductionTarget) -> None:
+def _check_recording_guard_functions(connection: Connection) -> None:
+    signatures = (
+        "vervfy_storage.begin_recording_upload(text,text,text,double precision,text,bigint,text,text,text,bigint)",
+        "vervfy_storage.release_recording_upload(text,uuid)",
+    )
+    functions = connection.execute(
+        text("""
+            SELECT requested.signature,
+                   p.oid IS NOT NULL AS exists,
+                   CASE WHEN p.oid IS NOT NULL
+                        THEN pg_catalog.pg_get_userbyid(p.proowner) END AS owner,
+                   COALESCE(p.prosecdef,false) AS security_definer,
+                   p.proconfig,
+                   CASE WHEN p.oid IS NOT NULL
+                        THEN pg_catalog.pg_get_function_result(p.oid) END AS result,
+                   COALESCE(p.proretset,false) AS returns_set,
+                   p.provolatile,
+                   language.lanname AS language
+            FROM unnest(CAST(:signatures AS text[])) AS requested(signature)
+            LEFT JOIN LATERAL pg_catalog.to_regprocedure(requested.signature) proc
+              ON true
+            LEFT JOIN pg_catalog.pg_proc AS p ON p.oid=proc.oid
+            LEFT JOIN pg_catalog.pg_language AS language ON language.oid=p.prolang
+        """),
+        {"signatures": list(signatures)},
+    ).all()
+    expected_results = (
+        (
+            "TABLE(object_id uuid, object_path text, reservation_token uuid, "
+            "lease_token uuid, provider_id text)"
+        ),
+        "void",
+    )
+    if len(functions) != len(signatures):
+        raise MigrationBlocked("Recording claim guard functions are missing")
+    for row, expected_result in zip(functions, expected_results):
+        settings = tuple(
+            re.sub(r"\s+", "", value) for value in (row.proconfig or ())
+        )
+        if (
+            not row.exists
+            or row.owner != "vervfy_storage_lifecycle_owner"
+            or not row.security_definer
+            or settings != ("search_path=pg_catalog,pg_temp",)
+            or re.sub(r"\s+", "", row.result or "")
+            != re.sub(r"\s+", "", expected_result)
+            or row.returns_set != (row.signature == signatures[0])
+            or row.provolatile != "v"
+            or row.language != "plpgsql"
+        ):
+            raise MigrationBlocked(
+                f"Recording claim guard function contract differs: {row.signature}"
+            )
+
+    acl_rows = connection.execute(
+        text("""
+            SELECT requested.signature,
+                   CASE WHEN acl.grantee=0 THEN 'PUBLIC'
+                        ELSE grantee.rolname END AS grantee,
+                   grantor.rolname AS grantor,
+                   acl.privilege_type,
+                   acl.is_grantable
+            FROM unnest(CAST(:signatures AS text[])) AS requested(signature)
+            JOIN LATERAL pg_catalog.to_regprocedure(requested.signature) proc
+              ON true
+            JOIN pg_catalog.pg_proc AS p ON p.oid=proc.oid
+            CROSS JOIN LATERAL pg_catalog.aclexplode(
+                COALESCE(
+                    p.proacl,
+                    pg_catalog.acldefault('f'::"char",p.proowner)
+                )
+            ) AS acl
+            LEFT JOIN pg_catalog.pg_roles AS grantee ON grantee.oid=acl.grantee
+            JOIN pg_catalog.pg_roles AS grantor ON grantor.oid=acl.grantor
+        """),
+        {"signatures": list(signatures)},
+    ).all()
+    expected_acls = {
+        (signature, grantee, "vervfy_storage_lifecycle_owner", "EXECUTE", False)
+        for signature in signatures
+        for grantee in ("vervfy_storage_lifecycle_owner", "app_runtime")
+    }
+    if {tuple(row) for row in acl_rows} != expected_acls:
+        raise MigrationBlocked("Recording claim guard function grants are not exact")
+
+    schema_facts = connection.execute(
+        text("""
+            SELECT n.nspowner=current_user::regrole,
+                   has_schema_privilege(current_user,n.oid,'CREATE')
+            FROM pg_catalog.pg_namespace AS n
+            WHERE n.nspname='vervfy_storage'
+        """)
+    ).one_or_none()
+    if schema_facts is None or tuple(schema_facts) != (True, True):
+        raise MigrationBlocked(
+            "Migration login must own vervfy_storage and be able to grant its "
+            "temporary CREATE privilege"
+        )
+
+
+def preflight(
+    connection: Connection,
+    target: ProductionTarget,
+    target_revision: str = TARGET_REVISION,
+) -> None:
+    if target_revision not in AUTHORIZATIONS:
+        raise MigrationBlocked("Production migration target is not approved")
     _verify_client_tls(connection)
     with connection.begin():
         connection.exec_driver_sql("SET TRANSACTION READ ONLY")
@@ -351,19 +494,38 @@ def preflight(connection: Connection, target: ProductionTarget) -> None:
         revision = connection.execute(
             text("SELECT version_num FROM public.alembic_version")
         ).scalars().all()
-        if revision != [START_REVISION]:
+        start_revision = (
+            START_REVISION
+            if target_revision == TARGET_REVISION
+            else FOLLOWUP_START_REVISION
+        )
+        if revision != [start_revision]:
             raise MigrationBlocked(
-                f"Expected exactly {START_REVISION}; found Alembic revision state {revision}"
+                f"Expected exactly {start_revision}; found Alembic revision state {revision}"
             )
         existing_private_schema = connection.execute(
             text("""
                 SELECT pg_catalog.to_regnamespace('vervfy_rls') IS NOT NULL
             """)
         ).scalar_one()
-        if existing_private_schema:
+        if target_revision == TARGET_REVISION and existing_private_schema:
             raise MigrationBlocked(
                 "Schema vervfy_rls already exists before migration 0046"
             )
+        if target_revision == FOLLOWUP_TARGET_REVISION:
+            private_schema_owner = connection.execute(
+                text("""
+                    SELECT pg_catalog.pg_get_userbyid(n.nspowner)
+                    FROM pg_catalog.pg_namespace AS n
+                    WHERE n.nspname='vervfy_rls'
+                """)
+            ).scalar_one_or_none()
+            if not existing_private_schema or private_schema_owner != current_user:
+                raise MigrationBlocked(
+                    "Migration 0047 requires the 0046 private schema owned by "
+                    "the migration login"
+                )
+            _check_recording_guard_functions(connection)
         _check_role_graph(connection, current_user)
 
 
@@ -371,16 +533,24 @@ def _engine(target: ProductionTarget):
     return create_engine(target.url, poolclass=NullPool, pool_pre_ping=True)
 
 
-def run_check(target: ProductionTarget) -> None:
+def run_check(
+    target: ProductionTarget, target_revision: str = TARGET_REVISION
+) -> None:
     engine = _engine(target)
     try:
         with engine.connect() as connection:
-            preflight(connection, target)
+            preflight(connection, target, target_revision)
     finally:
         engine.dispose()
 
 
-def run_upgrade(target: ProductionTarget, expires_at: str) -> None:
+def run_upgrade(
+    target: ProductionTarget,
+    expires_at: str,
+    target_revision: str = TARGET_REVISION,
+) -> None:
+    if target_revision not in AUTHORIZATIONS:
+        raise MigrationBlocked("Production migration target is not approved")
     if (
         target.connection_mode != "direct"
         or target.username != PRODUCTION_MIGRATION_ROLE
@@ -397,7 +567,7 @@ def run_upgrade(target: ProductionTarget, expires_at: str) -> None:
                 {"lock_id": MIGRATION_LOCK_ID},
             )
             connection.commit()
-            preflight(connection, target)
+            preflight(connection, target, target_revision)
             connection.exec_driver_sql("SET search_path TO public")
             connection.commit()
             validate_authorization(expires_at)
@@ -414,14 +584,14 @@ def run_upgrade(target: ProductionTarget, expires_at: str) -> None:
             config.attributes["vervfy_production_migration_runner"] = True
             config.attributes["connection"] = connection
             validate_authorization(expires_at)
-            validate_migration_chain()
-            command.upgrade(config, TARGET_REVISION)
+            validate_migration_chain(target_revision)
+            command.upgrade(config, target_revision)
 
             with connection.begin():
                 final_revision = connection.execute(
                     text("SELECT version_num FROM public.alembic_version")
                 ).scalars().all()
-                if final_revision != [TARGET_REVISION]:
+                if final_revision != [target_revision]:
                     raise MigrationBlocked(
                         "Alembic completed without recording the exact target revision"
                     )
@@ -439,12 +609,19 @@ def _parser() -> argparse.ArgumentParser:
             subparser.add_argument(
                 "--authorize-production-migration",
                 required=True,
-                choices=(AUTHORIZATION,),
+                choices=AUTHORIZATIONS,
             )
             subparser.add_argument(
                 "--authorization-expires-at",
                 required=True,
                 help="UTC RFC3339 expiry; must be within 15 minutes",
+            )
+        else:
+            subparser.add_argument(
+                "--target-revision",
+                choices=AUTHORIZATIONS,
+                default=TARGET_REVISION,
+                help="Approved migration target for the read-only preflight",
             )
     return parser
 
@@ -452,20 +629,24 @@ def _parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     try:
-        validate_migration_chain()
+        target_revision = (
+            args.authorize_production_migration
+            if args.operation == "upgrade"
+            else args.target_revision
+        )
+        validate_migration_chain(target_revision)
         target = load_target()
         if args.confirm_project_ref != target.project_ref:
             raise MigrationBlocked("Confirmation does not match the configured production project")
         if args.operation == "upgrade":
-            if args.authorize_production_migration != AUTHORIZATION:
-                raise MigrationBlocked("Authorization target does not match the configured production upgrade")
             validate_authorization(args.authorization_expires_at)
-            run_upgrade(target, args.authorization_expires_at)
-            print(f"Production migration completed at {TARGET_REVISION}")
+            run_upgrade(target, args.authorization_expires_at, target_revision)
+            print(f"Production migration completed at {target_revision}")
         else:
-            run_check(target)
+            run_check(target, target_revision)
             print(
-                f"Read-only production preflight passed at {START_REVISION}; "
+                f"Read-only production preflight passed at "
+                f"{START_REVISION if target_revision == TARGET_REVISION else FOLLOWUP_START_REVISION}; "
                 "no migration was executed"
             )
         return 0

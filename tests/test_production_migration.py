@@ -13,6 +13,9 @@ from sqlalchemy.engine import URL
 from scripts import production_migration as production_runner
 from scripts.production_migration import (
     AUTHORIZATION_TTL,
+    AUTHORIZATIONS,
+    FOLLOWUP_START_REVISION,
+    FOLLOWUP_TARGET_REVISION,
     PRODUCTION_PROJECT_REF,
     REQUIRED_TABLES,
     START_REVISION,
@@ -38,6 +41,7 @@ class ProductionTargetTests(unittest.TestCase):
             "VERVFY_PRODUCTION_EXPECTED_DATABASE": "postgres",
             "VERVFY_PRODUCTION_EXPECTED_USER": "vervfy_prod_migrator",
             "VERVFY_PRODUCTION_CA_FILE": str(self.ca),
+            "PGSSLROOTCERT": str(self.ca.resolve()),
             "VERVFY_PRODUCTION_DATABASE_URL": URL.create(
                 "postgresql+psycopg",
                 username="vervfy_prod_migrator",
@@ -202,10 +206,30 @@ class ProductionTargetTests(unittest.TestCase):
             load_target(self.env)
 
     def test_rejects_database_url_fallback_and_libpq_overrides(self):
-        for name in ("DATABASE_URL", "PGHOST"):
+        for name in ("DATABASE_URL", "PGHOST", "PGSSLMODE"):
             with self.subTest(name=name):
                 with self.assertRaises(MigrationBlocked):
                     load_target({**self.env, name: "unexpected"})
+
+    def test_requires_pgsslrootcert(self):
+        env = {**self.env}
+        del env["PGSSLROOTCERT"]
+        with self.assertRaisesRegex(MigrationBlocked, "PGSSLROOTCERT"):
+            load_target(env)
+
+    def test_rejects_invalid_pgsslrootcert_paths(self):
+        cases = (
+            ("relative", "ca.pem"),
+            ("nonexistent", str(self.ca / "missing.pem")),
+        )
+        for label, path in cases:
+            with self.subTest(label=label):
+                with self.assertRaisesRegex(MigrationBlocked, "PGSSLROOTCERT"):
+                    load_target({**self.env, "PGSSLROOTCERT": path})
+
+        with patch.object(production_runner.os, "access", return_value=False):
+            with self.assertRaisesRegex(MigrationBlocked, "PGSSLROOTCERT"):
+                load_target(self.env)
 
 
 class ProductionTLSPreflightTests(unittest.TestCase):
@@ -262,6 +286,69 @@ class ProductionTLSPreflightTests(unittest.TestCase):
                 graph.assert_called_once_with(self.connection, target.username)
                 for call in self.connection.execute.call_args_list:
                     self.assertNotIn("pg_stat_ssl", str(call.args[0]))
+
+    def test_0047_preflight_checks_0046_source_and_function_contract(self):
+        identity = MagicMock()
+        identity.one.return_value = (
+            "postgres", self.target.username, self.target.username, "public", 170000,
+        )
+        principal = MagicMock()
+        role = MagicMock()
+        role.__getitem__.return_value = (False,) * 5
+        role.rolcanlogin = True
+        principal.one_or_none.return_value = role
+        privileges = MagicMock()
+        privileges.one.return_value = (True,) * 4
+        owned = MagicMock()
+        owned.scalars.return_value = iter(REQUIRED_TABLES)
+        version_owner = MagicMock()
+        version_owner.scalar_one_or_none.return_value = self.target.username
+        revision = MagicMock()
+        revision.scalars.return_value.all.return_value = [FOLLOWUP_START_REVISION]
+        private_schema = MagicMock()
+        private_schema.scalar_one.return_value = True
+        private_schema_owner = MagicMock()
+        private_schema_owner.scalar_one_or_none.return_value = self.target.username
+        self.connection.execute.side_effect = [
+            identity,
+            principal,
+            privileges,
+            owned,
+            version_owner,
+            revision,
+            private_schema,
+            private_schema_owner,
+        ]
+        with (
+            patch("scripts.production_migration._check_role_graph") as graph,
+            patch(
+                "scripts.production_migration._check_recording_guard_functions"
+            ) as function_contract,
+        ):
+            preflight(self.connection, self.target, FOLLOWUP_TARGET_REVISION)
+        graph.assert_called_once_with(self.connection, self.target.username)
+        function_contract.assert_called_once_with(self.connection)
+
+    def test_0047_preflight_rejects_source_revision_mismatch(self):
+        with patch("scripts.production_migration._verify_client_tls"):
+            results = [MagicMock() for _ in range(6)]
+            results[0].one.return_value = (
+                "postgres", self.target.username, self.target.username,
+                "public", 170000,
+            )
+            principal = MagicMock()
+            role = MagicMock()
+            role.__getitem__.return_value = (False,) * 5
+            role.rolcanlogin = True
+            principal.one_or_none.return_value = role
+            results[1] = principal
+            results[2].one.return_value = (True,) * 4
+            results[3].scalars.return_value = iter(REQUIRED_TABLES)
+            results[4].scalar_one_or_none.return_value = self.target.username
+            results[5].scalars.return_value.all.return_value = [START_REVISION]
+            self.connection.execute.side_effect = results
+            with self.assertRaisesRegex(MigrationBlocked, "Expected exactly"):
+                preflight(self.connection, self.target, FOLLOWUP_TARGET_REVISION)
 
     def test_wrong_connected_database_identity_blocks_preflight(self):
         for label, identity in (
@@ -365,7 +452,36 @@ class ProductionAuthorizationTests(unittest.TestCase):
             with patch.object(production_runner, "ROOT", root):
                 validate_migration_chain()
 
-    def test_authorization_accepts_only_the_exact_0046_target_revision(self):
+    def test_0047_is_the_approved_linear_followup_and_0046_remains_supported(self):
+        self.assertEqual(
+            FOLLOWUP_START_REVISION, "0046_account_rls_remediation"
+        )
+        self.assertEqual(
+            FOLLOWUP_TARGET_REVISION, "0047_recording_claim_guards"
+        )
+        self.assertEqual(
+            AUTHORIZATIONS,
+            ("0046_account_rls_remediation", "0047_recording_claim_guards"),
+        )
+        with tempfile.TemporaryDirectory(prefix="vervfy-history-test-") as directory:
+            root = Path(directory)
+            copy_migration_snapshot(
+                production_runner.ROOT, root, FOLLOWUP_TARGET_REVISION
+            )
+            with patch.object(production_runner, "ROOT", root):
+                validate_migration_chain(FOLLOWUP_TARGET_REVISION)
+
+    def test_authorization_accepts_only_the_exact_approved_target_revisions(self):
+        check_args = production_runner._parser().parse_args(
+            [
+                "check",
+                "--confirm-project-ref",
+                PRODUCTION_PROJECT_REF,
+                "--target-revision",
+                FOLLOWUP_TARGET_REVISION,
+            ]
+        )
+        self.assertEqual(check_args.target_revision, FOLLOWUP_TARGET_REVISION)
         args = [
             "upgrade",
             "--confirm-project-ref",
@@ -379,6 +495,12 @@ class ProductionAuthorizationTests(unittest.TestCase):
         self.assertEqual(
             parsed.authorize_production_migration, production_runner.AUTHORIZATION
         )
+        args[4] = FOLLOWUP_TARGET_REVISION
+        parsed_followup = production_runner._parser().parse_args(args)
+        self.assertEqual(
+            parsed_followup.authorize_production_migration,
+            FOLLOWUP_TARGET_REVISION,
+        )
 
         for unauthorized in (
             "0045_recording_upload_recovery..0046_account_rls_remediation",
@@ -387,6 +509,7 @@ class ProductionAuthorizationTests(unittest.TestCase):
             "0045_recording_upload_recovery",
             "0045_recording_upload_recovery..0047_unreviewed",
             "0047_unreviewed",
+            "0048_unreviewed",
         ):
             with self.subTest(authorization=unauthorized):
                 with patch("sys.stderr", new_callable=io.StringIO):
@@ -447,6 +570,60 @@ class ProductionAuthorizationTests(unittest.TestCase):
         self.assertEqual(result, 1)
         run_upgrade.assert_not_called()
 
+    def test_expired_0047_authorization_blocks_before_upgrade(self):
+        target = ProductionTarget(
+            url=URL.create("postgresql+psycopg"),
+            project_ref=PRODUCTION_PROJECT_REF,
+            database="postgres",
+            username="vervfy_prod_migrator",
+        )
+        with (
+            patch.object(production_runner, "validate_migration_chain"),
+            patch.object(production_runner, "load_target", return_value=target),
+            patch.object(production_runner, "run_upgrade") as run_upgrade,
+            redirect_stderr(io.StringIO()),
+        ):
+            result = production_runner.main(
+                [
+                    "upgrade",
+                    "--confirm-project-ref",
+                    PRODUCTION_PROJECT_REF,
+                    "--authorize-production-migration",
+                    FOLLOWUP_TARGET_REVISION,
+                    "--authorization-expires-at",
+                    "2000-01-01T00:00:00Z",
+                ]
+            )
+        self.assertEqual(result, 1)
+        run_upgrade.assert_not_called()
+
+    def test_wrong_project_ref_blocks_0047_before_upgrade(self):
+        target = ProductionTarget(
+            url=URL.create("postgresql+psycopg"),
+            project_ref=PRODUCTION_PROJECT_REF,
+            database="postgres",
+            username="vervfy_prod_migrator",
+        )
+        with (
+            patch.object(production_runner, "validate_migration_chain"),
+            patch.object(production_runner, "load_target", return_value=target),
+            patch.object(production_runner, "run_upgrade") as run_upgrade,
+            redirect_stderr(io.StringIO()),
+        ):
+            result = production_runner.main(
+                [
+                    "upgrade",
+                    "--confirm-project-ref",
+                    "abcdefghijklmnopqrst",
+                    "--authorize-production-migration",
+                    FOLLOWUP_TARGET_REVISION,
+                    "--authorization-expires-at",
+                    "2099-01-01T00:00:00Z",
+                ]
+            )
+        self.assertEqual(result, 1)
+        run_upgrade.assert_not_called()
+
     def test_upgrade_uses_direct_login_and_dedicated_runner_connection(self):
         connection = MagicMock()
         connection.execute.return_value.scalars.return_value.all.return_value = [
@@ -485,6 +662,52 @@ class ProductionAuthorizationTests(unittest.TestCase):
         self.assertIs(config.attributes["vervfy_production_migration_runner"], True)
         upgrade.assert_called_once_with(config, TARGET_REVISION)
 
+    def test_authorized_0047_upgrade_uses_exact_revision_and_postflight(self):
+        connection = MagicMock()
+        connection.execute.return_value.scalars.return_value.all.return_value = [
+            FOLLOWUP_TARGET_REVISION
+        ]
+        engine = MagicMock()
+        engine.connect.return_value.__enter__.return_value = connection
+        target = ProductionTarget(
+            url=URL.create(
+                "postgresql+psycopg",
+                username="vervfy_prod_migrator",
+                password="placeholder-secret",
+                host=f"db.{PRODUCTION_PROJECT_REF}.supabase.co",
+                port=5432,
+                database="postgres",
+            ),
+            project_ref=PRODUCTION_PROJECT_REF,
+            database="postgres",
+            username="vervfy_prod_migrator",
+        )
+
+        with (
+            patch.object(production_runner, "_engine", return_value=engine),
+            patch.object(production_runner, "preflight") as preflight_check,
+            patch.object(production_runner, "validate_authorization"),
+            patch.object(production_runner, "validate_migration_chain") as chain_check,
+            patch("alembic.config.Config") as config_class,
+            patch("alembic.command.upgrade") as upgrade,
+            patch.dict("os.environ", {}, clear=False),
+        ):
+            config_class.return_value.attributes = {}
+            production_runner.run_upgrade(
+                target,
+                "2099-01-01T00:00:00Z",
+                FOLLOWUP_TARGET_REVISION,
+            )
+
+        config = config_class.return_value
+        self.assertIs(config.attributes["connection"], connection)
+        self.assertIs(config.attributes["vervfy_production_migration_runner"], True)
+        preflight_check.assert_called_once_with(
+            connection, target, FOLLOWUP_TARGET_REVISION
+        )
+        chain_check.assert_called_once_with(FOLLOWUP_TARGET_REVISION)
+        upgrade.assert_called_once_with(config, FOLLOWUP_TARGET_REVISION)
+
     def test_newer_checkout_does_not_expand_production_authorization(self):
         with tempfile.TemporaryDirectory(prefix="vervfy-history-test-") as directory:
             root = Path(directory)
@@ -499,6 +722,22 @@ class ProductionAuthorizationTests(unittest.TestCase):
             with patch.object(production_runner, "ROOT", root):
                 with self.assertRaisesRegex(MigrationBlocked, "reviewed linear chain"):
                     validate_migration_chain()
+
+        with tempfile.TemporaryDirectory(prefix="vervfy-history-test-") as directory:
+            root = Path(directory)
+            copy_migration_snapshot(
+                production_runner.ROOT, root, FOLLOWUP_TARGET_REVISION
+            )
+            (root / "alembic" / "versions" / "0048_unreviewed.py").write_text(
+                'revision = "0048_unreviewed"\n'
+                'down_revision = "0047_recording_claim_guards"\n'
+                "branch_labels = None\n"
+                "depends_on = None\n",
+                encoding="utf-8",
+            )
+            with patch.object(production_runner, "ROOT", root):
+                with self.assertRaisesRegex(MigrationBlocked, "reviewed linear chain"):
+                    validate_migration_chain(FOLLOWUP_TARGET_REVISION)
 
     def test_multiple_heads_are_rejected(self):
         with tempfile.TemporaryDirectory(prefix="vervfy-history-test-") as directory:
