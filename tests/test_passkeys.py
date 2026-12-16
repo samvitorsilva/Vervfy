@@ -487,7 +487,7 @@ def test_migration_graph_is_additive():
     from alembic.script import ScriptDirectory
 
     graph = ScriptDirectory.from_config(Config("alembic.ini"))
-    assert graph.get_heads() == ["0045_recording_upload_recovery"]
+    assert graph.get_heads() == ["0047_recording_claim_guards"]
     assert (
         graph.get_revision("0035_storage_providers").down_revision
         == "0034_storage_byte_reservations"

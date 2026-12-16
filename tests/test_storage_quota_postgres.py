@@ -349,6 +349,322 @@ class StorageQuotaPostgresTests(unittest.TestCase):
                 },
             ).one()
 
+    def complete_recording(self, content, reservation, *, actor="a"):
+        with self.runtime.begin() as c:
+            c.execute(
+                sa.text("SELECT set_config('app.current_user_id',:actor,true)"),
+                {"actor": actor},
+            )
+            c.execute(
+                sa.text("""
+                    SELECT vervfy_storage.prepare_recording_upload(:content,:lease)
+                """),
+                {"content": content, "lease": reservation.lease_token},
+            )
+        with self.engine.begin() as c:
+            c.execute(
+                sa.text("""
+                    UPDATE vervfy_storage.objects
+                       SET state='ready',upload_verified=true WHERE id=:id
+                """),
+                {"id": reservation.object_id},
+            )
+        with self.runtime.begin() as c:
+            c.execute(
+                sa.text("SELECT set_config('app.current_user_id',:actor,true)"),
+                {"actor": actor},
+            )
+            c.execute(
+                sa.text("""
+                    SELECT vervfy_storage.complete_recording_storage(:content,:lease)
+                """),
+                {"content": content, "lease": reservation.lease_token},
+            )
+            c.execute(
+                sa.text("""
+                    INSERT INTO tracks
+                    (id,user_id,filename,title,artist,album,duration,has_cover,storage_path)
+                    VALUES (:id,:actor,'recovery.mp3',:title,'recovery artist',
+                            'recovery album',100,false,:path)
+                """),
+                {
+                    "id": content,
+                    "actor": actor,
+                    "title": f"recovery-{content}",
+                    "path": reservation.object_path,
+                },
+            )
+            c.execute(
+                sa.text("""
+                    SELECT vervfy_storage.finalize_recording_upload(:content,:lease)
+                """),
+                {"content": content, "lease": reservation.lease_token},
+            )
+
+    def test_completion_guard_migration_preserves_function_contract_and_grants(self):
+        from scripts.production_migration import _check_recording_guard_functions
+
+        signatures = (
+            "vervfy_storage.begin_recording_upload(text,text,text,double precision,text,bigint,text,text,text,bigint)",
+            "vervfy_storage.release_recording_upload(text,uuid)",
+        )
+        with self.engine.connect() as c:
+            functions = c.execute(
+                sa.text("""
+                    SELECT requested.signature,
+                           pg_catalog.pg_get_userbyid(p.proowner) AS owner,
+                           p.prosecdef,p.proconfig,
+                           pg_catalog.pg_get_function_result(p.oid) AS result,
+                           p.proretset,p.provolatile,language.lanname AS language
+                    FROM unnest(CAST(:signatures AS text[])) AS requested(signature)
+                    JOIN LATERAL pg_catalog.to_regprocedure(requested.signature) proc
+                      ON true
+                    JOIN pg_catalog.pg_proc AS p ON p.oid=proc.oid
+                    JOIN pg_catalog.pg_language AS language ON language.oid=p.prolang
+                """),
+                {"signatures": list(signatures)},
+            ).all()
+            self.assertEqual(len(functions), 2)
+            by_signature = {row.signature: row for row in functions}
+            for signature, expected_result, returns_set in (
+                (
+                    signatures[0],
+                    "TABLE(object_id uuid, object_path text, reservation_token uuid, "
+                    "lease_token uuid, provider_id text)",
+                    True,
+                ),
+                (signatures[1], "void", False),
+            ):
+                row = by_signature[signature]
+                self.assertEqual(row.owner, "vervfy_storage_lifecycle_owner")
+                self.assertTrue(row.prosecdef)
+                self.assertEqual(
+                    [setting.replace(" ", "") for setting in row.proconfig],
+                    ["search_path=pg_catalog,pg_temp"],
+                )
+                self.assertEqual(
+                    row.result.replace(" ", ""), expected_result.replace(" ", "")
+                )
+                self.assertEqual(row.proretset, returns_set)
+                self.assertEqual(row.provolatile, "v")
+                self.assertEqual(row.language, "plpgsql")
+
+            acl_rows = c.execute(
+                sa.text("""
+                    SELECT requested.signature,
+                           grantee.rolname AS grantee,
+                           grantor.rolname AS grantor,
+                           acl.privilege_type,acl.is_grantable
+                    FROM unnest(CAST(:signatures AS text[])) AS requested(signature)
+                    JOIN LATERAL pg_catalog.to_regprocedure(requested.signature) proc
+                      ON true
+                    JOIN pg_catalog.pg_proc AS p ON p.oid=proc.oid
+                    CROSS JOIN LATERAL pg_catalog.aclexplode(p.proacl) AS acl
+                    JOIN pg_catalog.pg_roles AS grantee ON grantee.oid=acl.grantee
+                    JOIN pg_catalog.pg_roles AS grantor ON grantor.oid=acl.grantor
+                """),
+                {"signatures": list(signatures)},
+            ).all()
+        expected_acls = {
+            (signature, grantee, "vervfy_storage_lifecycle_owner", "EXECUTE", False)
+            for signature in signatures
+            for grantee in ("vervfy_storage_lifecycle_owner", "app_runtime")
+        }
+        self.assertEqual({tuple(row) for row in acl_rows}, expected_acls)
+        with self.engine.connect() as c:
+            c.exec_driver_sql("SET ROLE migration_owner")
+            try:
+                _check_recording_guard_functions(c)
+            finally:
+                c.exec_driver_sql("RESET ROLE")
+
+    def test_completed_recording_cannot_be_retried_with_a_new_lease(self):
+        content = uuid.uuid4().hex * 2
+        reservation = self.begin_recording(content)
+        self.complete_recording(content, reservation)
+
+        with self.assertRaises(DBAPIError) as duplicate:
+            self.begin_recording(content)
+        self.assertEqual(duplicate.exception.orig.sqlstate, "23505")
+
+        with self.engine.connect() as c:
+            claim = c.execute(
+                sa.text("""
+                    SELECT state,lease_token,lease_expires_at
+                    FROM vervfy_storage.recording_claims
+                    WHERE tenant_id='a' AND content_id=:content
+                """),
+                {"content": content},
+            ).one()
+            self.assertEqual(claim.state, "complete")
+            self.assertIsNone(claim.lease_token)
+            self.assertIsNone(claim.lease_expires_at)
+            self.assertEqual(
+                c.execute(
+                    sa.text("""
+                        SELECT count(*) FROM vervfy_storage.objects
+                        WHERE tenant_id='a'
+                    """)
+                ).scalar_one(),
+                1,
+            )
+
+    def test_release_after_completion_never_downgrades_the_claim(self):
+        content = uuid.uuid4().hex * 2
+        reservation = self.begin_recording(content)
+        self.complete_recording(content, reservation)
+
+        with self.runtime.begin() as c:
+            c.execute(sa.text("SELECT set_config('app.current_user_id','a',true)"))
+            c.execute(
+                sa.text("""
+                    SELECT vervfy_storage.release_recording_upload(:content,:lease)
+                """),
+                {"content": content, "lease": reservation.lease_token},
+            )
+
+        # Exercise a completed row with a matching lease as a defensive race
+        # case; the table constraint allows this pair even though normal
+        # finalization clears it.
+        with self.engine.begin() as c:
+            c.execute(
+                sa.text("""
+                    UPDATE vervfy_storage.recording_claims
+                    SET lease_token=:lease,
+                        lease_expires_at=clock_timestamp()+interval '1 minute'
+                    WHERE tenant_id='a' AND content_id=:content
+                """),
+                {"lease": reservation.lease_token, "content": content},
+            )
+        with self.runtime.begin() as c:
+            c.execute(sa.text("SELECT set_config('app.current_user_id','a',true)"))
+            c.execute(
+                sa.text("""
+                    SELECT vervfy_storage.release_recording_upload(:content,:lease)
+                """),
+                {"content": content, "lease": reservation.lease_token},
+            )
+
+        with self.engine.connect() as c:
+            claim = c.execute(
+                sa.text("""
+                    SELECT state,lease_token
+                    FROM vervfy_storage.recording_claims
+                    WHERE tenant_id='a' AND content_id=:content
+                """),
+                {"content": content},
+            ).one()
+            self.assertEqual(claim.state, "complete")
+            self.assertEqual(claim.lease_token, reservation.lease_token)
+
+    def test_release_with_null_lease_does_not_hold_an_unleased_allocation(self):
+        content = uuid.uuid4().hex * 2
+        reservation = self.begin_recording(content)
+        with self.engine.begin() as c:
+            c.execute(
+                sa.text("""
+                    UPDATE vervfy_storage.recording_claims
+                    SET lease_token=NULL,lease_expires_at=NULL
+                    WHERE tenant_id='a' AND content_id=:content
+                """),
+                {"content": content},
+            )
+
+        with self.runtime.begin() as c:
+            c.execute(sa.text("SELECT set_config('app.current_user_id','a',true)"))
+            c.execute(
+                sa.text("""
+                    SELECT vervfy_storage.release_recording_upload(:content,NULL)
+                """),
+                {"content": content},
+            )
+
+        with self.engine.connect() as c:
+            claim_state = c.execute(
+                sa.text("""
+                    SELECT state FROM vervfy_storage.recording_claims
+                    WHERE tenant_id='a' AND content_id=:content
+                """),
+                {"content": content},
+            ).scalar_one()
+            object_state = c.execute(
+                sa.text("""
+                    SELECT state FROM vervfy_storage.objects WHERE id=:id
+                """),
+                {"id": reservation.object_id},
+            ).scalar_one()
+        self.assertEqual(claim_state, "reserved")
+        self.assertEqual(object_state, "reserved")
+
+    def test_release_requires_current_lease_and_preserves_incomplete_retry(self):
+        content = uuid.uuid4().hex * 2
+        first = self.begin_recording(content)
+        with self.engine.begin() as c:
+            c.execute(
+                sa.text("""
+                    UPDATE vervfy_storage.recording_claims
+                    SET lease_expires_at=clock_timestamp()-interval '1 second'
+                    WHERE tenant_id='a' AND content_id=:content
+                """),
+                {"content": content},
+            )
+        retry = self.begin_recording(content)
+        self.assertEqual(retry.object_id, first.object_id)
+        self.assertNotEqual(retry.lease_token, first.lease_token)
+
+        with self.runtime.begin() as c:
+            c.execute(sa.text("SELECT set_config('app.current_user_id','a',true)"))
+            for stale_lease in (first.lease_token, uuid.uuid4()):
+                c.execute(
+                    sa.text("""
+                        SELECT vervfy_storage.release_recording_upload(:content,:lease)
+                    """),
+                    {"content": content, "lease": stale_lease},
+                )
+        with self.engine.connect() as c:
+            claim = c.execute(
+                sa.text("""
+                    SELECT state,lease_token
+                    FROM vervfy_storage.recording_claims
+                    WHERE tenant_id='a' AND content_id=:content
+                """),
+                {"content": content},
+            ).one()
+            self.assertEqual(claim.state, "reserved")
+            self.assertEqual(claim.lease_token, retry.lease_token)
+
+        with self.runtime.begin() as c:
+            c.execute(sa.text("SELECT set_config('app.current_user_id','a',true)"))
+            c.execute(
+                sa.text("""
+                    SELECT vervfy_storage.release_recording_upload(:content,:lease)
+                """),
+                {"content": content, "lease": retry.lease_token},
+            )
+        with self.engine.connect() as c:
+            claim = c.execute(
+                sa.text("""
+                    SELECT state,lease_token
+                    FROM vervfy_storage.recording_claims
+                    WHERE tenant_id='a' AND content_id=:content
+                """),
+                {"content": content},
+            ).one()
+            self.assertEqual(claim.state, "reserved")
+            self.assertIsNone(claim.lease_token)
+            self.assertEqual(
+                c.execute(
+                    sa.text("""
+                        SELECT state FROM vervfy_storage.objects WHERE id=:id
+                    """),
+                    {"id": retry.object_id},
+                ).scalar_one(),
+                "hold",
+            )
+        final_retry = self.begin_recording(content)
+        self.assertEqual(final_retry.object_id, first.object_id)
+        self.assertNotEqual(final_retry.lease_token, retry.lease_token)
+
     def test_recording_retry_reuses_one_supabase_allocation_and_fences_concurrency(self):
         content = uuid.uuid4().hex * 2
         first = self.begin_recording(content)
