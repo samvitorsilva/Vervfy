@@ -447,6 +447,46 @@ class TrackCoverApiTests(unittest.TestCase):
         self.assertIs(schedule.call_args.kwargs["b2_adapter"], audio_adapter)
         self.assertIs(schedule.call_args.kwargs["artwork_adapter"], artwork_adapter)
 
+    def test_recently_played_missing_cover_is_scheduled_first(self) -> None:
+        first = self.library.get("owned-track")
+        first.artist = "A Artist"
+        first.title = "A Track"
+        played = SimpleNamespace(
+            **{
+                **vars(first),
+                "id": "played-track",
+                "artist": "Z Artist",
+                "title": "Z Track",
+            }
+        )
+        self.library.tracks[played.id] = played
+        with (
+            patch.object(server, "tenant_session") as tenant_session,
+            patch.object(server, "_b2_audio_adapter", return_value=None),
+            patch.object(server, "_b2_artwork_adapter", return_value=None),
+            patch.object(server, "schedule_cover_resolution", return_value=True) as schedule,
+        ):
+            tenant_session.return_value.__enter__.return_value.execute.return_value.all.return_value = [
+                ("played-track", 100.0)
+            ]
+            request = Request({
+                "type": "http",
+                "method": "GET",
+                "path": "/api/tracks/covers",
+                "headers": [],
+                "query_string": b"",
+                "app": server.app,
+            })
+            response = server.track_covers(
+                BackgroundTasks(), request, {"id": "user-a"}
+            )
+
+        self.assertTrue(response["pending"])
+        self.assertEqual(
+            [call.args[2] for call in schedule.call_args_list],
+            ["played-track", "owned-track"],
+        )
+
     def test_embedded_cover_is_not_queued_or_overwritten(self) -> None:
         track = self.library.get("owned-track")
         track.has_cover = True
