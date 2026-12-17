@@ -452,6 +452,76 @@ class ArtistImageLookupTests(unittest.TestCase):
         ).hexdigest()
         self.assertNotEqual(first[0], legacy_key)
 
+    def test_track_cover_cache_reads_use_bounded_postgres_batches(self) -> None:
+        session = Mock()
+        session.get_bind.return_value.dialect.name = "postgresql"
+        session.execute.return_value.mappings.return_value.all.return_value = []
+        keys = {f"cover-{index}" for index in range(1001)}
+
+        with patch.object(
+            artist_images,
+            "SessionLocal",
+            return_value=nullcontext(session),
+        ):
+            result = artist_images.load_track_cover_cache(keys)
+
+        self.assertEqual(result, {})
+        self.assertEqual(session.execute.call_count, 3)
+        batch_sizes = [
+            len(call.args[1]["keys"]) for call in session.execute.call_args_list
+        ]
+        self.assertEqual(batch_sizes, [500, 500, 1])
+
+    def test_fresh_track_cover_cache_skips_external_lookup(self) -> None:
+        queue = artist_images.TheAudioDBQueue(lambda *_: True)
+        now = datetime.now(UTC)
+        with (
+            patch.object(
+                artist_images,
+                "load_track_cover_cache",
+                return_value={
+                    artist_images.track_cover_cache_key("Artist", "Title")[0]: {
+                        "audiodb_album_id": "album-1",
+                        "cover_url": "https://r2.theaudiodb.com/cover.jpg",
+                        "status": "found",
+                        "fetched_at": now,
+                    }
+                },
+            ),
+            patch.object(artist_images, "fetch_track_cover") as fetch,
+        ):
+            result = queue.lookup_track_cover("Artist", "Title", "Album")
+
+        self.assertEqual(result["status"], "found")
+        self.assertEqual(result["audiodb_album_id"], "album-1")
+        self.assertEqual(
+            result["cover_url"], "https://r2.theaudiodb.com/cover.jpg"
+        )
+        fetch.assert_not_called()
+
+    def test_track_cover_cache_miss_fetches_and_persists_result(self) -> None:
+        queue = artist_images.TheAudioDBQueue(lambda *_: True)
+        result = {
+            "audiodb_album_id": "album-2",
+            "cover_url": "https://r2.theaudiodb.com/cover-2.jpg",
+            "status": "found",
+        }
+        with (
+            patch.object(artist_images, "load_track_cover_cache", return_value={}),
+            patch.object(artist_images, "fetch_track_cover", return_value=result) as fetch,
+            patch.object(queue, "_save_track") as save,
+        ):
+            actual = queue.lookup_track_cover("Artist", "Title", "Album")
+
+        self.assertEqual(actual, result)
+        fetch.assert_called_once()
+        save.assert_called_once_with(
+            artist_images.track_cover_cache_key("Artist", "Title")[0],
+            "artist",
+            "title",
+            result,
+        )
+
     def test_shared_queue_throttles_each_external_request(self) -> None:
         decisions: list[tuple[str, int, int]] = []
         queue = artist_images.TheAudioDBQueue(
