@@ -1004,10 +1004,11 @@ class B2StorageAdapter:
         }
 
     def authorize_external_content(self, owner, object_id, expires, purpose, signature, range_header=None):
-        """Validate and charge one Worker-served read without fetching media here.
+        """Authorize one Cloudflare-served read without fetching media here.
 
-        The returned metadata is safe for a trusted same-origin audio Worker.
-        Each call commits a fresh egress reservation before the Worker contacts B2.
+        B2-to-Cloudflare transfer is covered by the Bandwidth Alliance. This path
+        validates account ownership and the signed lease without consuming the
+        direct-egress application ledger.
         """
         obj = self.ledger.owned(owner, object_id)
         self.signer.verify(owner, obj, expires, purpose, signature)
@@ -1019,7 +1020,6 @@ class B2StorageAdapter:
         if purpose != "playback":
             raise B2Error("External delivery supports playback only")
         expected = obj.size if byte_range is None else byte_range[1] - byte_range[0] + 1
-        self.ledger.charge(owner, expected, "playback")
         return {
             "object_id": str(obj.id),
             "version": obj.version,
