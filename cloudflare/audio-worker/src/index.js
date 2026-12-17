@@ -47,13 +47,14 @@ async function signedS3Request(env, objectId, version, range) {
   const params = new URLSearchParams({ versionId: version });
   const canonicalQuery = queryString(params);
   const headers = {
-    host: S3_HOST,
-    range,
+    ...(range ? { range } : {}),
     "x-amz-content-sha256": "UNSIGNED-PAYLOAD",
     "x-amz-date": amzDate,
   };
-  const signedHeaders = "host;range;x-amz-content-sha256;x-amz-date";
-  const canonicalHeaders = Object.entries(headers)
+  const canonicalHeaderValues = { host: S3_HOST, ...headers };
+  const signedHeaders = Object.keys(canonicalHeaderValues).sort().join(";");
+  const canonicalHeaders = Object.entries(canonicalHeaderValues)
+    .sort(([a], [b]) => a.localeCompare(b))
     .map(([key, value]) => `${key}:${value.trim()}\n`)
     .join("");
   const canonicalRequest = [
@@ -144,7 +145,7 @@ export default {
     if ((admission.status === 200) !== (admission.range === null)) return error(502, "Invalid playback range");
     const approvedRange = admission.range
       ? `bytes=${admission.range[0]}-${admission.range[1]}`
-      : `bytes=0-${admission.size - 1}`;
+      : null;
 
     const upstream = await signedS3Request(env, match[1], admission.version, approvedRange);
     if (upstream.status !== admission.status ||
