@@ -4101,8 +4101,10 @@ def b2_orphan_version_check(request: Request):
         raise HTTPException(status_code=502, detail="B2 metadata check failed") from None
     finally:
         if client is not None:
-            with suppress(Exception):
+            try:
                 client.close()
+            except Exception:
+                pass
     return JSONResponse(
         {"mode": "metadata_only", "audio_downloaded": False, "results": results},
         headers={"Cache-Control": "no-store"},
