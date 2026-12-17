@@ -21,7 +21,7 @@ function admission(overrides = {}) {
   };
 }
 
-function request(path = `/api/b2/objects/${OBJECT_ID}/content`, options = {}) {
+function request(path = `/api/b2/objects/${OBJECT_ID}/content?expires=1893456000&purpose=playback&signature=test-signature&session=test-session`, options = {}) {
   return new Request(`https://vervfy.com${path}`, {
     method: "GET",
     headers: {
