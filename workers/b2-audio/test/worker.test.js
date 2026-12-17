@@ -79,14 +79,16 @@ test("requires the session cookie and exactly the four signed lease parameters",
 test("authorizes through Render and streams the exact versioned private B2 object", async () => {
   const calls = [];
   await withFetch(async (input, init) => {
-    const url = new URL(input);
-    calls.push({ url, init });
+    const url = new URL(input instanceof Request ? input.url : input);
+    const requestHeaders = new Headers(init?.headers || (input instanceof Request ? input.headers : undefined));
+    const method = init?.method || (input instanceof Request ? input.method : "GET");
+    calls.push({ url, init, requestHeaders, method });
     if (url.hostname === "vervfy.onrender.com") {
       assert.equal(url.pathname, `/api/b2/objects/${OBJECT_ID}/worker-admission`);
       assert.equal(url.searchParams.get("purpose"), "playback");
-      assert.equal(init.method, "POST");
-      assert.equal(init.headers.get("Cookie"), "auralis_session=session-secret");
-      assert.equal(init.headers.get("Range"), "bytes=1-2");
+      assert.equal(method, "POST");
+      assert.equal(requestHeaders.get("Cookie"), "auralis_session=session-secret");
+      assert.equal(requestHeaders.get("Range"), "bytes=1-2");
       return response(JSON.stringify(admission({
         range: [1, 2], content_length: 2, status: 206,
       })), 200, { "Content-Type": "application/json" });
@@ -95,9 +97,9 @@ test("authorizes through Render and streams the exact versioned private B2 objec
     assert.equal(url.origin, "https://s3.us-east-005.backblazeb2.com");
     assert.equal(url.pathname, `/vervfy-aiudio/media/${OBJECT_ID}`);
     assert.equal(url.searchParams.get("versionId"), VERSION);
-    assert.equal(init.method, "GET");
+    assert.equal(method, "GET");
     assert.equal(init.headers.get("Range"), "bytes=1-2");
-    assert.match(init.headers.get("Authorization"), /^AWS4-HMAC-SHA256 /);
+    assert.match(requestHeaders.get("Authorization"), /^AWS4-HMAC-SHA256 /);
     assert.equal(init.headers.get("Cookie"), null);
     return response(AUDIO.slice(1, 3), 206, {
       "Content-Length": "2",
@@ -125,7 +127,7 @@ test("authorizes through Render and streams the exact versioned private B2 objec
 test("rejects malformed admission data without requesting B2", async () => {
   let b2Calls = 0;
   await withFetch(async (input) => {
-    if (new URL(input).hostname === "vervfy.onrender.com") {
+    if (new URL(input instanceof Request ? input.url : input).hostname === "vervfy.onrender.com") {
       return response(JSON.stringify(admission({ content_length: 99 })), 200);
     }
     b2Calls += 1;
