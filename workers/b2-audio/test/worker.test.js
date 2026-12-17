@@ -99,9 +99,9 @@ test("authorizes through Render and streams the exact versioned private B2 objec
     assert.equal(url.pathname, `/vervfy-aiudio/media/${OBJECT_ID}`);
     assert.equal(url.searchParams.get("versionId"), VERSION);
     assert.equal(method, "GET");
-    assert.equal(init.headers.get("Range"), "bytes=1-2");
+    assert.equal(requestHeaders.get("Range"), "bytes=1-2");
     assert.match(requestHeaders.get("Authorization"), /^AWS4-HMAC-SHA256 /);
-    assert.equal(init.headers.get("Cookie"), null);
+    assert.equal(requestHeaders.get("Cookie"), null);
     return response(AUDIO.slice(1, 3), 206, {
       "Content-Length": "2",
       "Content-Range": "bytes 1-2/4",
