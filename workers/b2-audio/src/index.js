@@ -86,10 +86,16 @@ export default {
         redirect: "manual",
         cf: { cacheTtl: 0, cacheEverything: false },
       });
-    } catch {
+    } catch (cause) {
+      console.error("[vervfy-audio] Render admission request failed", {
+        errorName: cause?.name || "UnknownError",
+      });
       return error(502, "Playback authorization service unavailable");
     }
     if (!admissionResponse.ok) {
+      console.error("[vervfy-audio] Render admission rejected playback", {
+        status: admissionResponse.status,
+      });
       // Preserve authorization statuses without exposing internal API details.
       if ([401, 403, 404, 416, 429].includes(admissionResponse.status)) {
         const headers = new Headers({
@@ -108,10 +114,14 @@ export default {
     let admission;
     try {
       admission = await admissionResponse.json();
-    } catch {
+    } catch (cause) {
+      console.error("[vervfy-audio] Render admission returned invalid JSON", {
+        errorName: cause?.name || "UnknownError",
+      });
       return error(502, "Invalid playback authorization");
     }
     if (!validAdmission(admission, objectId)) {
+      console.error("[vervfy-audio] Render admission payload failed validation");
       return error(502, "Invalid playback authorization");
     }
 
@@ -150,6 +160,16 @@ export default {
         (!expectedRange || upstream.headers.get("Content-Range") === expectedRange);
 
       if (!validProviderResponse || !upstream.body) {
+        console.error("[vervfy-audio] B2 response failed verification", {
+          status: upstream.status,
+          expectedStatus,
+          versionMatches: upstream.headers.get("x-amz-version-id") === admission.version,
+          contentLengthMatches: Number.isSafeInteger(actualLength) &&
+            actualLength === admission.content_length,
+          contentRangeMatches: !expectedRange ||
+            upstream.headers.get("Content-Range") === expectedRange,
+          hasBody: Boolean(upstream.body),
+        });
         await upstream.body?.cancel();
         return error(502, "Audio provider response could not be verified");
       }
@@ -166,7 +186,10 @@ export default {
         status: expectedStatus,
         headers,
       });
-    } catch {
+    } catch (cause) {
+      console.error("[vervfy-audio] B2 request failed", {
+        errorName: cause?.name || "UnknownError",
+      });
       return error(502, "Audio provider is temporarily unavailable");
     }
   },
