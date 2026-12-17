@@ -34,12 +34,12 @@ class ExternalPlaybackAdmissionTests(TestCase):
             self.obj.owner, self.obj, self.expires, "playback"
         )
 
-    def test_range_admission_charges_exactly_once_and_returns_pinned_metadata(self):
+    def test_range_admission_does_not_consume_direct_egress_quota(self):
         result = self.adapter.authorize_external_content(
             self.obj.owner, str(self.obj.id), self.expires, "playback",
             self.signature, "bytes=100-199",
         )
-        self.assertEqual(self.ledger.charges, [("account-one", 100, "playback")])
+        self.assertEqual(self.ledger.charges, [])
         self.assertEqual(result, {
             "object_id": str(self.obj.id),
             "version": "version-one",
@@ -51,12 +51,12 @@ class ExternalPlaybackAdmissionTests(TestCase):
             "status": 206,
         })
 
-    def test_full_object_admission_is_charged_before_external_fetch(self):
+    def test_full_object_admission_does_not_consume_direct_egress_quota(self):
         result = self.adapter.authorize_external_content(
             self.obj.owner, str(self.obj.id), self.expires, "playback",
             self.signature, None,
         )
-        self.assertEqual(self.ledger.charges, [("account-one", 900_000, "playback")])
+        self.assertEqual(self.ledger.charges, [])
         self.assertEqual(result["range"], None)
         self.assertEqual(result["status"], 200)
 
