@@ -22,13 +22,14 @@ function admission(overrides = {}) {
 }
 
 function request(path = `/api/b2/objects/${OBJECT_ID}/content?expires=1893456000&purpose=playback&signature=test-signature&session=test-session`, options = {}) {
+  const { headers: optionHeaders, ...requestOptions } = options;
   return new Request(`https://vervfy.com${path}`, {
-    method: "GET",
+    ...requestOptions,
+    method: requestOptions.method || "GET",
     headers: {
       Cookie: "auralis_session=session-secret; theme=dark",
-      ...options.headers,
+      ...optionHeaders,
     },
-    ...options,
   });
 }
 
@@ -144,7 +145,8 @@ test("rejects malformed admission data without requesting B2", async () => {
 
 test("rejects a B2 response with a mismatched version or length", async () => {
   await withFetch(async (input) => {
-    if (new URL(input).hostname === "vervfy.onrender.com") {
+    const url = new URL(input instanceof Request ? input.url : input);
+    if (url.hostname === "vervfy.onrender.com") {
       return response(JSON.stringify(admission()), 200);
     }
     return response(AUDIO, 200, {
