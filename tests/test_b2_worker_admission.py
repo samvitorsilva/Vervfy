@@ -1,6 +1,5 @@
 import time
 import uuid
-from types import SimpleNamespace
 from unittest import TestCase
 
 from b2_storage import B2Error, B2StorageAdapter, Object, PlaybackSigner
