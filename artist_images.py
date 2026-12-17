@@ -683,17 +683,7 @@ class TheAudioDBQueue:
                             fetch_artist_image(first, self._request_json),
                         )
                     else:
-                        _, normalized_artist, normalized_title = (
-                            track_cover_cache_key(first, second)
-                        )
-                        self._save_track(
-                            key,
-                            normalized_artist,
-                            normalized_title,
-                            fetch_track_cover(
-                                first, second, third, self._request_json
-                            ),
-                        )
+                        self.lookup_track_cover(first, second, third)
                 except (httpx.HTTPError, ValueError, TypeError, KeyError) as exc:
                     log.warning(
                         "TheAudioDB %s lookup failed for %r (%s)",
