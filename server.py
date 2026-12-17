@@ -4453,6 +4453,23 @@ def track_covers(
     results: dict[str, dict[str, object]] = {}
     pending = False
     tracks = get_library(user["id"]).list_tracks()
+    # Resolve covers for recently played tracks first. Remaining tracks retain
+    # their normal stable artist/title order from Library.list_tracks().
+    with tenant_session(user["id"]) as session:
+        recent_plays = dict(
+            session.execute(
+                select(TrackListen.track_id, func.max(TrackListen.played_at))
+                .where(TrackListen.user_id == user["id"])
+                .group_by(TrackListen.track_id)
+            ).all()
+        )
+    tracks.sort(
+        key=lambda track: (
+            -recent_plays.get(track.id, 0.0),
+            track.artist.lower(),
+            track.title.lower(),
+        )
+    )
     audio_adapter = _b2_audio_adapter(request, user["id"])
     artwork_adapter = _b2_artwork_adapter(request, user["id"])
     for track in tracks:
