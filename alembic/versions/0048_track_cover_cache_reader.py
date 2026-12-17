@@ -24,7 +24,7 @@ def upgrade():
     op.execute(f"GRANT USAGE,CREATE ON SCHEMA {SCHEMA} TO {OWNER}")
     op.execute(f"GRANT USAGE ON SCHEMA {SCHEMA} TO {APP_RUNTIME}")
     op.execute(f"SET LOCAL ROLE {OWNER}")
-    op.execute("""
+    op.execute(f"""
         CREATE FUNCTION {SCHEMA}.track_covers_for_keys(p_keys text[])
         RETURNS TABLE(
             cache_key text,normalized_artist text,normalized_title text,
