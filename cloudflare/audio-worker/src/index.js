@@ -92,7 +92,7 @@ function parseLease(url) {
 
 export default {
   async fetch(request, env) {
-    if (request.method !== "GET" && request.method !== "HEAD") return error(405, "Method not allowed");
+    if (request.method !== "GET") return error(405, "Method not allowed");
     const url = new URL(request.url);
     const match = UUID_PATH.exec(url.pathname);
     if (!match || url.origin !== "https://vervfy.com") return error(404, "Not found");
@@ -161,7 +161,7 @@ export default {
       await upstream.body?.cancel();
       return error(502, "Audio range response did not match authorization");
     }
-    return new Response(request.method === "HEAD" ? null : upstream.body, {
+    return new Response(upstream.body, {
       status: admission.status,
       headers: {
         "Accept-Ranges": "bytes",
