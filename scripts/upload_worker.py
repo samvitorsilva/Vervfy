@@ -19,6 +19,8 @@ from sqlalchemy.orm import undefer
 
 import storage_lifecycle
 import upload_queue
+from artist_images import TheAudioDBQueue
+from auth import RequestThrottle
 from cover_art import resolve_cover, uploaded_cover
 from db import TrackRecord, UploadJob, User, tenant_session
 from library import Library, StaleUploadOperation
@@ -28,6 +30,10 @@ MAX_BYTES = int(os.environ.get("VERVFY_MAX_UPLOAD_MB", "50")) * 1024 * 1024
 QUOTA_BYTES = min(int(os.environ.get("VERVFY_USER_QUOTA_MB", "1024")), 1024) * 1024 * 1024
 MAX_TRACKS = int(os.environ.get("VERVFY_MAX_TRACKS_PER_USER", "200"))
 MAX_ATTEMPTS = 3
+# Use the same shared limiter and persistent cover cache as the API process.
+# This worker is a separate process, so it must own its queue instance.
+_audiodb_rate_limiter = RequestThrottle(os.environ.get("REDIS_URL"))
+audiodb_queue = TheAudioDBQueue(_audiodb_rate_limiter.allow)
 
 
 def _artwork_rows(session, job_id, user_id):
@@ -183,7 +189,12 @@ def process(job_id: str, user_id: str) -> bool:
             return artwork_complete
         try:
             asyncio.run(
-                resolve_cover(user_id, track.id)
+                resolve_cover(
+                    user_id,
+                    track.id,
+                    lookup_audiodb=audiodb_queue.lookup_track_cover,
+                    prefer_audiodb=True,
+                )
             )
         except Exception:
             log.exception("Cover lookup failed after upload job %s", job_id)
