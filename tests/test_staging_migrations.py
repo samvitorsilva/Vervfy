@@ -919,7 +919,7 @@ class StagingPostgresTests(unittest.TestCase):
         )
         with self.assertRaises(DBAPIError), self.c.begin_nested():
             self.sql("""
-                SELECT * FROM vervfy_rls.track_covers_for_keys(
+                SELECT * FROM vervfy_cover_cache.track_covers_for_keys(
                     array_fill(repeat('a',64)::text, ARRAY[501])
                 )
             """)
