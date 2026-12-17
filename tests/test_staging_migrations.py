@@ -910,7 +910,7 @@ class StagingPostgresTests(unittest.TestCase):
         """)
         self.assertEqual(
             self.sql("""
-                SELECT cover_url FROM vervfy_rls.track_covers_for_keys(
+                SELECT cover_url FROM public.vervfy_track_covers_for_keys(
                     ARRAY[repeat('a',64)]::text[]
                 )
             """).scalar_one(),
