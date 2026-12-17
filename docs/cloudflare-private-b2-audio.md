@@ -7,7 +7,7 @@ This Worker is an optional delivery path for existing private B2 audio objects. 
 1. The browser requests the existing same-origin /api/b2/objects/{uuid}/content playback URL. Its HttpOnly auralis_session cookie and optional Range header accompany the request.
 2. Cloudflare routes only that content path to this Worker.
 3. The Worker forwards the session cookie, signed playback query parameters, and requested range to the fixed Render API origin.
-4. Render authenticates the current account/session, verifies the existing B2 signature and session proof, checks object ownership, validates the range, and commits a fresh playback-egress reservation.
+4. Render authenticates the current account/session, verifies the existing B2 signature and session proof, checks object ownership, and validates the range. This Worker route does not consume the direct-egress application ledger because B2-to-Cloudflare transfer is covered by the Bandwidth Alliance.
 5. Only after admission succeeds does the Worker make a version-pinned, signed GET to the fixed private B2 bucket. The Worker streams the response and checks the provider status, version ID, length, and range metadata.
 
 The Worker never accepts a caller-provided upstream host, bucket, or object key. It never returns a B2 URL. It does not store or cache audio.
@@ -38,9 +38,9 @@ Do not deploy this Worker or attach the route until all of the following are ver
 - The backend admission endpoint and regression tests pass in CI.
 - A private B2 test object can be fetched with a version-pinned range request.
 - The deployed Render API accepts the forwarded auralis_session cookie and rejects expired, revoked, cross-account, and modified playback capabilities.
-- A quota rejection from Render is passed through as HTTP 429 and causes no B2 GET.
-- A successful admission is charged exactly once before the B2 GET.
+- Expired, revoked, cross-account, and modified playback capabilities are rejected before any B2 GET.
+- The Worker fetches only through Cloudflare, so Backblaze's partner-network egress exemption applies; do not route the same media fetch directly through Render.
 - B2 returns the expected x-amz-version-id, HTTP status, Content-Length, and, for ranges, Content-Range.
 - The B2 key is bucket-restricted and read-only.
 
-The existing /api/b2/objects/{uuid}/content backend route remains available as a rollback path when the Cloudflare route is removed. This integration does not bypass the PostgreSQL egress ledger and does not increase its quota.
+The existing /api/b2/objects/{uuid}/content backend route remains available as a rollback path when the Cloudflare route is removed. This integration bypasses only the direct-egress ledger for the Cloudflare-served playback path. The existing Render-served content route retains its original ledger enforcement. Backblaze's published pricing identifies unlimited free egress through Cloudflare and its private-bucket guide explicitly documents Cloudflare Workers for private B2 content; verify the account's current terms before activation.
