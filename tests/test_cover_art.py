@@ -623,6 +623,50 @@ class ResolveCoverChainTests(unittest.TestCase):
         with Image.open(BytesIO(cover_art.generated_cover("Generated song"))) as image:
             self.assertEqual(image.format, "JPEG")
 
+    def test_b2_artwork_lookup_failure_does_not_block_audiodb_cover(self) -> None:
+        track = MagicMock(
+            id="track-b2-artwork-fallback",
+            title="Song",
+            artist="Artist",
+            album="Album",
+            cover_source="generated",
+            has_cover=False,
+            media_version="version-1",
+        )
+        library = MagicMock()
+        library.get.return_value = track
+        library.embedded_cover.return_value = None
+        artwork = MagicMock()
+        artwork.existing_track_artwork.side_effect = cover_art.B2Error(
+            "artwork lookup unavailable"
+        )
+
+        with (
+            patch("library.Library", return_value=library),
+            patch.object(cover_art, "uploaded_cover", return_value=None),
+        ):
+            asyncio.run(
+                cover_art.resolve_cover(
+                    "user-1",
+                    "track-b2-artwork-fallback",
+                    b2_adapter=object(),
+                    artwork_adapter=artwork,
+                    lookup_musicbrainz=AsyncMock(
+                        side_effect=AssertionError("AudioDB hit should win first")
+                    ),
+                    lookup_audiodb=lambda *_: "https://r2.theaudiodb.com/cover.jpg",
+                    prefer_audiodb=True,
+                )
+            )
+
+        library.embedded_cover.assert_called_once()
+        library.set_resolved_cover.assert_called_once_with(
+            "track-b2-artwork-fallback",
+            "audiodb",
+            None,
+            "https://r2.theaudiodb.com/cover.jpg",
+        )
+
     def test_b2_audio_read_failure_does_not_block_audiodb_cover(self) -> None:
         track = MagicMock(
             id="track-b2-fallback",
