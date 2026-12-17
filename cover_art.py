@@ -12,6 +12,7 @@ from difflib import SequenceMatcher
 from io import BytesIO
 
 import httpx
+from sqlalchemy.exc import SQLAlchemyError
 from PIL import Image, ImageOps, UnidentifiedImageError
 
 from b2_storage import B2Error
@@ -407,7 +408,7 @@ async def resolve_cover(
                 log.info("cover lookup track_id=%s step=audiodb result=hit", track_id)
                 return True
             log.info("cover lookup track_id=%s step=audiodb result=miss", track_id)
-        except (httpx.HTTPError, OSError, RuntimeError, ValueError) as exc:
+        except (httpx.HTTPError, OSError, RuntimeError, ValueError, SQLAlchemyError) as exc:
             status = (
                 f" status={exc.response.status_code}"
                 if isinstance(exc, httpx.HTTPStatusError)
