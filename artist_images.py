@@ -428,6 +428,56 @@ def load_artist_image_cache(keys: set[str]) -> dict[str, dict[str, object]]:
         return cached
 
 
+def load_track_cover_cache(keys: set[str]) -> dict[str, dict[str, object]]:
+    """Read shared cached track covers through the narrowly scoped RLS function."""
+    if not keys:
+        return {}
+    ordered_keys = sorted(keys)
+    with SessionLocal() as session:
+        if session.get_bind().dialect.name == "postgresql":
+            cached: dict[str, dict[str, object]] = {}
+            for offset in range(0, len(ordered_keys), ARTIST_IMAGE_CACHE_BATCH_SIZE):
+                batch = ordered_keys[offset:offset + ARTIST_IMAGE_CACHE_BATCH_SIZE]
+                try:
+                    rows = session.execute(
+                        text("""
+                            SELECT cache_key,normalized_artist,normalized_title,
+                                   audiodb_album_id,cover_url,status,fetched_at
+                            FROM vervfy_rls.track_covers_for_keys(:keys)
+                        """),
+                        {"keys": batch},
+                    ).mappings().all()
+                except Exception:
+                    session.rollback()
+                    log.warning(
+                        "Track-cover cache reader unavailable; falling back to provider lookup",
+                        exc_info=True,
+                    )
+                    return {}
+                cached.update({row["cache_key"]: dict(row) for row in rows})
+            return cached
+
+        cached = {}
+        for offset in range(0, len(ordered_keys), ARTIST_IMAGE_CACHE_BATCH_SIZE):
+            batch = ordered_keys[offset:offset + ARTIST_IMAGE_CACHE_BATCH_SIZE]
+            rows = session.query(TrackCoverCache).filter(
+                TrackCoverCache.cache_key.in_(batch)
+            ).all()
+            cached.update({
+                row.cache_key: {
+                    "cache_key": row.cache_key,
+                    "normalized_artist": row.normalized_artist,
+                    "normalized_title": row.normalized_title,
+                    "audiodb_album_id": row.audiodb_album_id,
+                    "cover_url": row.cover_url,
+                    "status": row.status,
+                    "fetched_at": row.fetched_at,
+                }
+                for row in rows
+            })
+        return cached
+
+
 class TheAudioDBQueue:
     """One low-memory worker per backend process, globally throttled via Redis."""
 
@@ -466,8 +516,27 @@ class TheAudioDBQueue:
     def lookup_track_cover(
         self, artist: str, title: str, album: str
     ) -> dict[str, str | None]:
-        """Look up a cover using the shared provider rate limit."""
-        return fetch_track_cover(artist, title, album, self._request_json)
+        """Reuse a fresh shared result; otherwise refresh and persist it."""
+        key, normalized_artist, normalized_title = track_cover_cache_key(
+            artist, title
+        )
+        if not key:
+            return {
+                "audiodb_album_id": None,
+                "cover_url": None,
+                "status": "not_found",
+            }
+        cached = load_track_cover_cache({key}).get(key)
+        if cached is not None and not is_track_cover_stale(cached):
+            return {
+                "audiodb_album_id": cached.get("audiodb_album_id"),
+                "cover_url": cached.get("cover_url"),
+                "status": str(cached.get("status") or "not_found"),
+            }
+
+        result = fetch_track_cover(artist, title, album, self._request_json)
+        self._save_track(key, normalized_artist, normalized_title, result)
+        return result
 
     def _enqueue(
         self, kind: str, key: str, first: str, second: str, third: str
