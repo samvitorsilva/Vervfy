@@ -234,6 +234,8 @@ def fetch_track_cover(
                 }
         return None
 
+    provider_error: httpx.HTTPError | None = None
+
     if has_album_name:
         try:
             album_payload = _fetch_json(
@@ -245,6 +247,12 @@ def fetch_track_cover(
             if album_match:
                 return album_match
         except httpx.HTTPError as exc:
+            if not isinstance(exc, httpx.HTTPStatusError) or exc.response.status_code not in {
+                400,
+                403,
+                404,
+            }:
+                provider_error = exc
             log.info(
                 "TheAudioDB album search failed for %r (%s)",
                 album_name,
@@ -319,6 +327,12 @@ def fetch_track_cover(
         try:
             album_payload = _fetch_json("album.php", {"m": album_id}, request_json)
         except httpx.HTTPError as exc:
+            if not isinstance(exc, httpx.HTTPStatusError) or exc.response.status_code not in {
+                400,
+                403,
+                404,
+            }:
+                provider_error = provider_error or exc
             log.info(
                 "TheAudioDB album-ID lookup failed for %s (%s)",
                 album_id,
@@ -348,8 +362,10 @@ def fetch_track_cover(
                         "status": "found",
                     }
 
-    if track_search_error is not None and not has_album_name:
+    if track_search_error is not None:
         raise track_search_error
+    if provider_error is not None:
+        raise provider_error
 
     return {
         "audiodb_album_id": album_id,

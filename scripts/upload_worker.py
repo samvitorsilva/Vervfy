@@ -194,6 +194,9 @@ def process(job_id: str, user_id: str) -> bool:
                     track.id,
                     lookup_audiodb=audiodb_queue.lookup_track_cover,
                     prefer_audiodb=True,
+                    embedded_checked=bool(
+                        getattr(track, "embedded_cover_checked", False)
+                    ),
                 )
             )
         except Exception:

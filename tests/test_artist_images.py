@@ -380,6 +380,64 @@ class ArtistImageLookupTests(unittest.TestCase):
         self.assertEqual(result["status"], "not_found")
         self.assertIsNone(result["cover_url"])
 
+    def test_transient_track_search_error_is_not_negative_cached_with_album(self) -> None:
+        request = httpx.Request("GET", "https://example.test/searchtrack.php")
+        response = httpx.Response(500, request=request)
+
+        def request_json(endpoint: str, params: dict[str, str]) -> dict:
+            if endpoint == "searchalbum.php":
+                return {"album": []}
+            raise httpx.HTTPStatusError(
+                "temporary provider failure", request=request, response=response
+            )
+
+        with self.assertRaises(httpx.HTTPStatusError):
+            artist_images.fetch_track_cover(
+                "Coldplay", "Yellow", "Parachutes", request_json
+            )
+
+    def test_transient_album_search_error_is_not_negative_cached(self) -> None:
+        request = httpx.Request("GET", "https://example.test/searchalbum.php")
+        response = httpx.Response(503, request=request)
+
+        def request_json(endpoint: str, params: dict[str, str]) -> dict:
+            if endpoint == "searchalbum.php":
+                raise httpx.HTTPStatusError(
+                    "temporary provider failure", request=request, response=response
+                )
+            return {"track": None}
+
+        with self.assertRaises(httpx.HTTPStatusError):
+            artist_images.fetch_track_cover(
+                "Coldplay", "Yellow", "Parachutes", request_json
+            )
+
+    def test_transient_album_details_error_is_not_negative_cached(self) -> None:
+        request = httpx.Request("GET", "https://example.test/album.php")
+        response = httpx.Response(500, request=request)
+
+        def request_json(endpoint: str, params: dict[str, str]) -> dict:
+            if endpoint == "searchalbum.php":
+                return {"album": []}
+            if endpoint == "searchtrack.php":
+                return {
+                    "track": [
+                        {
+                            "strArtist": "Coldplay",
+                            "strTrack": "Yellow",
+                            "idAlbum": "2109615",
+                        }
+                    ]
+                }
+            raise httpx.HTTPStatusError(
+                "temporary provider failure", request=request, response=response
+            )
+
+        with self.assertRaises(httpx.HTTPStatusError):
+            artist_images.fetch_track_cover(
+                "Coldplay", "Yellow", "Parachutes", request_json
+            )
+
     def test_free_artist_search_can_match_the_requested_track(self) -> None:
         calls: list[dict[str, str]] = []
 
