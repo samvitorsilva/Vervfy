@@ -29,6 +29,7 @@ function sessionCookie(request) {
 function validAdmission(value, objectId) {
   return value && value.object_id === objectId &&
     typeof value.version === "string" && value.version.length > 0 &&
+    typeof value.digest === "string" && /^[0-9a-f]{64}$/.test(value.digest) &&
     value.version !== "null" && value.version.length <= 1024 &&
     Number.isSafeInteger(value.size) && value.size > 0 && value.size <= 64 * 1024 * 1024 &&
     Number.isSafeInteger(value.content_length) && value.content_length > 0 &&
