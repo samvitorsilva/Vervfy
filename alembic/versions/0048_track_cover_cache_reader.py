@@ -1,5 +1,7 @@
 """Expose the shared TheAudioDB track-cover cache to the application runtime."""
 
+import sqlalchemy as sa
+
 from alembic import op
 
 revision = "0048_track_cover_cache_reader"
@@ -56,7 +58,7 @@ def upgrade():
     op.execute(f"REVOKE ALL ON FUNCTION {SIGNATURE} FROM PUBLIC,{exposed}")
     op.execute(f"GRANT EXECUTE ON FUNCTION {SIGNATURE} TO {APP_RUNTIME}")
 
-    verification = bind.execute(op.inline_literal("""
+    verification = bind.execute(sa.text("""
         SELECT
             schema_owner.rolname AS schema_owner,
             function_owner.rolname AS function_owner,
