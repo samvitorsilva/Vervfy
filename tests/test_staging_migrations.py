@@ -287,6 +287,7 @@ class MigrationChainTests(unittest.TestCase):
             "0045_recording_upload_recovery.py",
             "0046_account_rls_remediation.py",
             "0047_recording_claim_completion_guards.py",
+            "0048_track_cover_cache_reader.py",
         ):
             with self.assertRaisesRegex(RuntimeError, "forward-only"):
                 migration(name).downgrade()
