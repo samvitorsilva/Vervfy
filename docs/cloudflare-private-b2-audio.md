@@ -37,7 +37,7 @@ Do not deploy this Worker or attach the route until all of the following are ver
 
 - The backend admission endpoint and regression tests pass in CI.
 - A private B2 test object can be fetched with a version-pinned range request.
-- The deployed Render API accepts the forwarded auralis_session cookie and rejects expired, revoked, cross-account, and modified playback capabilities.
+- The deployed Render API accepts the forwarded auralis_session cookie and enforces current-session and object-ownership checks.
 - Expired, revoked, cross-account, and modified playback capabilities are rejected before any B2 GET.
 - The Worker fetches only through Cloudflare, so Backblaze's partner-network egress exemption applies; do not route the same media fetch directly through Render.
 - B2 returns the expected x-amz-version-id, HTTP status, Content-Length, and, for ranges, Content-Range.
