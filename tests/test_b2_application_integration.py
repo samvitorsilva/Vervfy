@@ -39,7 +39,7 @@ class SyntheticAdapter:
         if obj is None or obj.owner != owner:
             raise B2Error("Object unavailable")
         self.signer.verify(owner, obj, expires, purpose, signature)
-        byte_range = parse_range(range_header, obj.size, max_length=256 * 1024)
+        byte_range = parse_range(range_header, obj.size, max_length=1024 * 1024)
         length = obj.size if byte_range is None else byte_range[1] - byte_range[0] + 1
         self.admissions.append((owner, length, purpose))
         return {
@@ -64,6 +64,12 @@ class SyntheticAdapter:
         obj = Object(uuid.uuid4(), owner, len(data), hashlib.sha256(data).hexdigest(), "ready", "synthetic-v1", content_type)
         self.tracks[(owner, track_id)] = obj
         return obj.id
+
+    def playback_url(self, owner, object_id, purpose="playback", ttl=60):
+        obj = next((item for item in self.tracks.values() if str(item.id) == str(object_id)), None)
+        if obj is None or obj.owner != owner:
+            raise B2Error("Object unavailable")
+        return self.signer.issue(owner, obj, purpose, ttl)
 
     def playback_url_for_track(self, owner, track_id, purpose="playback", ttl=60):
         obj = self.tracks.get((owner, track_id))
