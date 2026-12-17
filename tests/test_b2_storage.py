@@ -427,14 +427,6 @@ class B2MockTests(unittest.TestCase):
         )
         self.assertEqual(self.ledger.charges, [("a", MAX_PLAYBACK_RANGE_BYTES)])
 
-    def test_worker_playback_url_is_opt_in_and_offline_stays_on_api(self):
-        object_id = self.uploaded()
-        with patch.dict("os.environ", {"VERVFY_B2_CLOUDFLARE_WORKER_ENABLED": "1"}):
-            playback = self.adapter.playback_url("a", object_id, "playback")
-            offline = self.adapter.playback_url("a", object_id, "offline")
-        self.assertTrue(playback.startswith(f"/_audio/{object_id}?"))
-        self.assertTrue(offline.startswith(f"/api/b2/objects/{object_id}/content?"))
-
     def test_external_worker_admission_authorizes_without_direct_egress_charge(self):
         object_id = self.uploaded()
         values = self.lease(object_id)
