@@ -96,7 +96,7 @@ def upgrade():
         JOIN pg_catalog.pg_roles AS function_owner
           ON function_owner.oid = function.proowner
         WHERE namespace.nspname = 'vervfy_cover_cache'
-          AND pg_catalog.pg_get_function_identity_arguments(function.oid) = 'p_keys text[]'
+          AND pg_catalog.pg_get_function_identity_arguments(function.oid) = 'text[]'
     """)).one()
     if (
         verification.schema_owner != bind.exec_driver_sql("SELECT current_user").scalar_one()
