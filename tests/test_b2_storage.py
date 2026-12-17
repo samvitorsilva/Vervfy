@@ -427,6 +427,62 @@ class B2MockTests(unittest.TestCase):
         )
         self.assertEqual(self.ledger.charges, [("a", MAX_PLAYBACK_RANGE_BYTES)])
 
+    def test_external_worker_admission_charges_without_fetching_audio(self):
+        object_id = self.uploaded()
+        values = self.lease(object_id)
+        before_gets = self.client.get_object.call_count
+
+        admission = self.adapter.authorize_external_content(
+            "a", object_id, **values, range_header="bytes=2-5"
+        )
+
+        self.assertEqual(admission["object_id"], str(object_id))
+        self.assertEqual(admission["version"], "v1")
+        self.assertEqual(admission["size"], len(DATA))
+        self.assertEqual(admission["digest"], hashlib.sha256(DATA).hexdigest())
+        self.assertEqual(admission["content_type"], "audio/mpeg")
+        self.assertEqual(admission["range"], [2, 5])
+        self.assertEqual(admission["content_length"], 4)
+        self.assertEqual(admission["status"], 206)
+        self.assertEqual(self.ledger.charges, [("a", 4)])
+        self.assertEqual(self.ledger.charge_purposes, ["playback"])
+        self.assertEqual(self.client.get_object.call_count, before_gets)
+
+    def test_external_worker_admission_rejects_wrong_owner_without_charge(self):
+        object_id = self.uploaded()
+        values = self.lease(object_id)
+
+        with self.assertRaises(B2Error):
+            self.adapter.authorize_external_content("another-account", object_id, **values)
+
+        self.assertEqual(self.ledger.charges, [])
+        self.client.get_object.assert_not_called()
+
+    def test_external_worker_admission_caps_ranges_before_charging(self):
+        data = b"x" * (MAX_PLAYBACK_RANGE_BYTES * 4)
+        obj = self.ledger.reserve("a", data)
+        self.ledger.ready(obj, "v1")
+        values = self.lease(obj.id)
+
+        admission = self.adapter.authorize_external_content(
+            "a", obj.id, **values, range_header="bytes=0-"
+        )
+
+        self.assertEqual(admission["range"], [0, MAX_PLAYBACK_RANGE_BYTES - 1])
+        self.assertEqual(admission["content_length"], MAX_PLAYBACK_RANGE_BYTES)
+        self.assertEqual(self.ledger.charges, [("a", MAX_PLAYBACK_RANGE_BYTES)])
+        self.client.get_object.assert_not_called()
+
+    def test_external_worker_admission_rejects_offline_purpose(self):
+        object_id = self.uploaded()
+        values = self.lease(object_id, purpose="offline")
+
+        with self.assertRaises(B2Error):
+            self.adapter.authorize_external_content("a", object_id, **values)
+
+        self.assertEqual(self.ledger.charges, [])
+        self.client.get_object.assert_not_called()
+
     def test_repeat_full_playback_uses_version_pinned_cache(self):
         object_id = self.uploaded()
         values = self.lease(object_id)
