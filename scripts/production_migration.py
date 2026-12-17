@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 START_REVISION = "0045_recording_upload_recovery"
 TARGET_REVISION = "0046_account_rls_remediation"
 FOLLOWUP_START_REVISION = TARGET_REVISION
-FOLLOWUP_TARGET_REVISION = "0047_recording_claim_guards"
+FOLLOWUP_TARGET_REVISION = "0048_track_cover_cache_reader"
 AUTHORIZATIONS = (TARGET_REVISION, FOLLOWUP_TARGET_REVISION)
 AUTHORIZATION = TARGET_REVISION
 AUTHORIZATION_TTL = timedelta(minutes=15)
