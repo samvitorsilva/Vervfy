@@ -25,6 +25,8 @@ services:
       # so existing Supabase songs continue to play without B2 bandwidth limits.
       - key: VERVFY_B2_ENABLED
         value: "0"
+      - key: VERVFY_B2_CLOUDFLARE_WORKER_ENABLED
+        value: "0"
       - key: VERVFY_B2_ARTWORK_ENABLED
         value: "0"
       - key: VERVFY_B2_KEY_ID
