@@ -897,6 +897,47 @@ class ResolveCoverChainTests(unittest.TestCase):
             "track-cache-write-error", "generated", jpeg, None
         )
 
+    def test_audiodb_result_dict_persists_its_cover_url(self) -> None:
+        track = MagicMock(
+            id="track-audiodb-dict",
+            title="Song",
+            artist="Artist",
+            album="Album",
+            cover_source="generated",
+            has_cover=False,
+        )
+        library = MagicMock()
+        library.get.return_value = track
+        cover_url = "https://r2.theaudiodb.com/cover.jpg"
+        lookup = MagicMock(return_value={
+            "audiodb_album_id": "12345",
+            "cover_url": cover_url,
+            "status": "found",
+        })
+
+        with (
+            patch("library.Library", return_value=library),
+            patch.object(cover_art, "uploaded_cover", return_value=None),
+            patch.object(cover_art, "embedded_cover", return_value=None),
+            patch.object(cover_art, "generated_cover") as generated,
+        ):
+            asyncio.run(
+                cover_art.resolve_cover(
+                    "user-1",
+                    "track-audiodb-dict",
+                    audio_path="/tmp/missing.mp3",
+                    lookup_musicbrainz=AsyncMock(return_value=None),
+                    lookup_audiodb=lookup,
+                    prefer_audiodb=True,
+                )
+            )
+
+        lookup.assert_called_once_with("Artist", "Song", "Album")
+        library.set_resolved_cover.assert_called_once_with(
+            "track-audiodb-dict", "audiodb", None, cover_url
+        )
+        generated.assert_not_called()
+
     def test_generated_fallback_stores_image(self) -> None:
         track = MagicMock(
             id="track-3",
