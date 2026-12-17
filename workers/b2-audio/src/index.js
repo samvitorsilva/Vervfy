@@ -63,7 +63,7 @@ export default {
       return error(403, "Playback authorization required");
     }
 
-    // The Render API makes the ownership, session, signature and quota decision.
+    // The Render API verifies the account, current session, signed lease and object ownership.
     // Only the session cookie and bounded playback capability cross this boundary.
     const admissionUrl = new URL(
       `/api/b2/objects/${objectId}/worker-admission`, API_ORIGIN,
@@ -90,7 +90,7 @@ export default {
       return error(502, "Playback authorization service unavailable");
     }
     if (!admissionResponse.ok) {
-      // Preserve quota and authentication statuses without exposing API details.
+      // Preserve authorization statuses without exposing internal API details.
       if ([401, 403, 404, 416, 429].includes(admissionResponse.status)) {
         const headers = new Headers({
           "Cache-Control": "private, no-store",
