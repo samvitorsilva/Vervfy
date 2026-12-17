@@ -187,8 +187,13 @@ export default {
         headers,
       });
     } catch (cause) {
+      const errorMessage = String(cause?.message || "Unknown error")
+        .replace(/https?:\/\/\S+/g, "[url]")
+        .slice(0, 200);
       console.error("[vervfy-audio] B2 request failed", {
         errorName: cause?.name || "UnknownError",
+        errorMessage,
+        causeName: cause?.cause?.name || undefined,
       });
       return error(502, "Audio provider is temporarily unavailable");
     }
