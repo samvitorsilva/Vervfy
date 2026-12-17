@@ -1638,7 +1638,7 @@ export default function LibraryApp() {
   }, [setTracks]);
 
   const refreshTrackCovers = useCallback(async () => {
-    if (trackCoverPollAttemptsRef.current >= 5) return;
+    if (trackCoverPollAttemptsRef.current >= 20) return;
     trackCoverPollAttemptsRef.current += 1;
     try {
       const response = await expectOk(
@@ -1686,19 +1686,19 @@ export default function LibraryApp() {
         }),
       );
       if (trackCoverPollRef.current) clearTimeout(trackCoverPollRef.current);
-      if (payload.pending && trackCoverPollAttemptsRef.current < 5) {
+      if (payload.pending && trackCoverPollAttemptsRef.current < 20) {
         trackCoverPollRef.current = setTimeout(
           () => void refreshTrackCoversRef.current(),
-          Math.min(trackCoverPollAttemptsRef.current * 3_000, 12_000),
+          Math.min(trackCoverPollAttemptsRef.current * 3_000, 15_000),
         );
       }
     } catch (error) {
       console.warn("[covers] Could not refresh TheAudioDB track covers.", error);
       if (trackCoverPollRef.current) clearTimeout(trackCoverPollRef.current);
-      if (trackCoverPollAttemptsRef.current < 5) {
+      if (trackCoverPollAttemptsRef.current < 20) {
         trackCoverPollRef.current = setTimeout(
           () => void refreshTrackCoversRef.current(),
-          Math.min(trackCoverPollAttemptsRef.current * 3_000, 12_000),
+          Math.min(trackCoverPollAttemptsRef.current * 3_000, 15_000),
         );
       }
     }
