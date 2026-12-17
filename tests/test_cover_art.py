@@ -657,12 +657,11 @@ class ResolveCoverChainTests(unittest.TestCase):
                 )
             )
 
-        artwork.upload_artwork_for_track.assert_called_once_with(
-            "user-1",
+        library.set_resolved_cover.assert_called_once_with(
             "track-b2-fallback",
+            "audiodb",
             None,
-            expected_version="version-1",
-            source="audiodb",
+            "https://r2.theaudiodb.com/cover.jpg",
         )
 
     def test_audiodb_step_runs_after_musicbrainz_miss(self) -> None:
