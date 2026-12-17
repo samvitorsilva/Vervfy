@@ -443,7 +443,7 @@ def load_track_cover_cache(keys: set[str]) -> dict[str, dict[str, object]]:
                         text("""
                             SELECT cache_key,normalized_artist,normalized_title,
                                    audiodb_album_id,cover_url,status,fetched_at
-                            FROM public.vervfy_track_covers_for_keys(:keys)
+                            FROM vervfy_cover_cache.track_covers_for_keys(:keys)
                         """),
                         {"keys": batch},
                     ).mappings().all()
