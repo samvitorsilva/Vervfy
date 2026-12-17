@@ -427,7 +427,7 @@ class B2MockTests(unittest.TestCase):
         )
         self.assertEqual(self.ledger.charges, [("a", MAX_PLAYBACK_RANGE_BYTES)])
 
-    def test_external_worker_admission_charges_without_fetching_audio(self):
+    def test_external_worker_admission_authorizes_without_direct_egress_charge(self):
         object_id = self.uploaded()
         values = self.lease(object_id)
         before_gets = self.client.get_object.call_count
@@ -444,8 +444,8 @@ class B2MockTests(unittest.TestCase):
         self.assertEqual(admission["range"], [2, 5])
         self.assertEqual(admission["content_length"], 4)
         self.assertEqual(admission["status"], 206)
-        self.assertEqual(self.ledger.charges, [("a", 4)])
-        self.assertEqual(self.ledger.charge_purposes, ["playback"])
+        self.assertEqual(self.ledger.charges, [])
+        self.assertEqual(self.ledger.charge_purposes, [])
         self.assertEqual(self.client.get_object.call_count, before_gets)
 
     def test_external_worker_admission_rejects_wrong_owner_without_charge(self):
@@ -470,7 +470,7 @@ class B2MockTests(unittest.TestCase):
 
         self.assertEqual(admission["range"], [0, MAX_PLAYBACK_RANGE_BYTES - 1])
         self.assertEqual(admission["content_length"], MAX_PLAYBACK_RANGE_BYTES)
-        self.assertEqual(self.ledger.charges, [("a", MAX_PLAYBACK_RANGE_BYTES)])
+        self.assertEqual(self.ledger.charges, [])
         self.client.get_object.assert_not_called()
 
     def test_external_worker_admission_rejects_offline_purpose(self):
