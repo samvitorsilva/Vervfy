@@ -32,6 +32,26 @@ class SyntheticAdapter:
     def __init__(self):
         self.signer = PlaybackSigner(b"synthetic-signing-secret-32-bytes!")
         self.tracks = {}
+        self.admissions = []
+
+    def authorize_external_content(self, owner, object_id, expires, purpose, signature, range_header=None):
+        obj = next((item for item in self.tracks.values() if str(item.id) == str(object_id)), None)
+        if obj is None or obj.owner != owner:
+            raise B2Error("Object unavailable")
+        self.signer.verify(owner, obj, expires, purpose, signature)
+        byte_range = parse_range(range_header, obj.size, max_length=256 * 1024)
+        length = obj.size if byte_range is None else byte_range[1] - byte_range[0] + 1
+        self.admissions.append((owner, length, purpose))
+        return {
+            "object_id": str(obj.id),
+            "version": obj.version,
+            "size": obj.size,
+            "digest": obj.digest,
+            "content_type": obj.content_type,
+            "range": list(byte_range) if byte_range is not None else None,
+            "content_length": length,
+            "status": 206 if byte_range is not None else 200,
+        }
 
     def prepare_upload(self, owner):
         return None
@@ -615,6 +635,70 @@ class B2ApplicationIntegrationTests(unittest.TestCase):
                 request=request,
                 user={"id": "a"},
             )
+
+    def test_worker_admission_preserves_session_and_reserves_range(self):
+        import json
+        from urllib.parse import parse_qs, urlsplit
+
+        track_id = hashlib.sha256(DATA).hexdigest()
+        object_id = self.adapter.upload_for_track("a", track_id, DATA, "audio/mpeg")
+        session = {"sid": "worker-session"}
+        app = FastAPI()
+        app.state.b2_storage_adapter = self.adapter
+
+        def require_user(request):
+            if request.session.get("sid") != "worker-session":
+                raise HTTPException(401, "Not authenticated")
+            return {"id": "a"}
+
+        router = build_router(
+            self.adapter,
+            require_user=require_user,
+            require_csrf=lambda: None,
+            require_writes=lambda: None,
+            library_factory=lambda _owner: SimpleNamespace(),
+            b2_account_enabled=lambda owner: owner == "a",
+        )
+        app.include_router(router)
+        request = self.request(app, session)
+        lease_route = next(route for route in router.routes if route.path.endswith("/{object_id}/lease"))
+        lease_response = lease_route.endpoint(request, str(object_id), "playback", {"id": "a"})
+        lease = json.loads(lease_response.body)
+        params = {key: values[0] for key, values in parse_qs(urlsplit(lease["url"]).query).items()}
+
+        admission_route = next(route for route in router.routes if route.path.endswith("/{object_id}/worker-admission"))
+        request.scope["headers"] = [(b"range", b"bytes=2-5")]
+        response = admission_route.endpoint(
+            object_id=str(object_id),
+            expires=int(params["expires"]),
+            purpose=params["purpose"],
+            signature=params["signature"],
+            session=params["session"],
+            request=request,
+            user={"id": "a"},
+        )
+
+        payload = json.loads(response.body)
+        self.assertEqual(payload["object_id"], str(object_id))
+        self.assertEqual(payload["range"], [2, 5])
+        self.assertEqual(payload["content_length"], 4)
+        self.assertEqual(payload["status"], 206)
+        self.assertEqual(self.adapter.admissions, [("a", 4, "playback")])
+        self.assertEqual(response.headers["cache-control"], "private, no-store")
+
+        session["sid"] = "revoked-session"
+        with self.assertRaises(HTTPException) as revoked:
+            admission_route.endpoint(
+                object_id=str(object_id),
+                expires=int(params["expires"]),
+                purpose=params["purpose"],
+                signature=params["signature"],
+                session=params["session"],
+                request=request,
+                user={"id": "a"},
+            )
+        self.assertEqual(revoked.exception.status_code, 403)
+        self.assertEqual(len(self.adapter.admissions), 1)
 
     def test_upload_quota_error_is_http_413_and_never_hidden_as_provider_failure(self):
         track_id = hashlib.sha256(DATA).hexdigest()
