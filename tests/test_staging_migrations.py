@@ -908,6 +908,20 @@ class StagingPostgresTests(unittest.TestCase):
                 'https://example.test/c.jpg','found',now()
             )
         """)
+        self.assertEqual(
+            self.sql("""
+                SELECT cover_url FROM vervfy_rls.track_covers_for_keys(
+                    ARRAY[repeat('a',64)]::text[]
+                )
+            """).scalar_one(),
+            "https://example.test/c.jpg",
+        )
+        with self.assertRaises(DBAPIError), self.c.begin_nested():
+            self.sql("""
+                SELECT * FROM vervfy_rls.track_covers_for_keys(
+                    array_fill(repeat('a',64)::text, ARRAY[501])
+                )
+            """)
 
         with self.assertRaises(DBAPIError), self.c.begin_nested():
             self.sql("SELECT * FROM alembic_version")
