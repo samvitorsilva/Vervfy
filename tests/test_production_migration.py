@@ -452,7 +452,7 @@ class ProductionAuthorizationTests(unittest.TestCase):
             with patch.object(production_runner, "ROOT", root):
                 validate_migration_chain()
 
-    def test_0047_is_the_approved_linear_followup_and_0046_remains_supported(self):
+    def test_0048_is_the_approved_linear_followup_and_0046_remains_supported(self):
         self.assertEqual(
             FOLLOWUP_START_REVISION, "0046_account_rls_remediation"
         )
