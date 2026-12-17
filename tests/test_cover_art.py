@@ -6,6 +6,7 @@ from io import BytesIO
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
+from sqlalchemy.exc import SQLAlchemyError
 from PIL import Image
 
 import cover_art
@@ -862,6 +863,39 @@ class ResolveCoverChainTests(unittest.TestCase):
         output = "\n".join(logs.output)
         self.assertNotIn(api_key, output)
         self.assertIn("status=500", output)
+
+    def test_audiodb_cache_database_error_does_not_block_generated_fallback(self) -> None:
+        track = MagicMock(
+            id="track-cache-write-error",
+            title="Song",
+            artist="Artist",
+            album="Album",
+            cover_source="generated",
+            has_cover=False,
+        )
+        library = MagicMock()
+        library.get.return_value = track
+        jpeg = _jpeg_bytes()
+
+        with (
+            patch("library.Library", return_value=library),
+            patch.object(cover_art, "uploaded_cover", return_value=None),
+            patch.object(cover_art, "embedded_cover", return_value=None),
+            patch.object(cover_art, "generated_cover", return_value=jpeg),
+        ):
+            asyncio.run(
+                cover_art.resolve_cover(
+                    "user-1",
+                    "track-cache-write-error",
+                    audio_path="/tmp/missing.mp3",
+                    lookup_musicbrainz=AsyncMock(return_value=None),
+                    lookup_audiodb=MagicMock(side_effect=SQLAlchemyError("cache write failed")),
+                )
+            )
+
+        library.set_resolved_cover.assert_called_once_with(
+            "track-cache-write-error", "generated", jpeg, None
+        )
 
     def test_generated_fallback_stores_image(self) -> None:
         track = MagicMock(
