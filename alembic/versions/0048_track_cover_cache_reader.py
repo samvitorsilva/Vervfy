@@ -10,7 +10,8 @@ depends_on = None
 OWNER = "vervfy_rls_data_owner"
 APP_RUNTIME = "app_runtime"
 EXPOSED_ROLES = ("anon", "authenticated", "service_role")
-SIGNATURE = "public.vervfy_track_covers_for_keys(text[])"
+SCHEMA = "vervfy_cover_cache"
+SIGNATURE = f"{SCHEMA}.track_covers_for_keys(text[])"
 
 
 def upgrade():
@@ -18,10 +19,13 @@ def upgrade():
     if bind.dialect.name != "postgresql":
         return
 
-    op.execute(f"GRANT CREATE ON SCHEMA public TO {OWNER}")
+    op.execute(f"CREATE SCHEMA {SCHEMA} AUTHORIZATION current_user")
+    op.execute(f"REVOKE ALL ON SCHEMA {SCHEMA} FROM PUBLIC")
+    op.execute(f"GRANT USAGE,CREATE ON SCHEMA {SCHEMA} TO {OWNER}")
+    op.execute(f"GRANT USAGE ON SCHEMA {SCHEMA} TO {APP_RUNTIME}")
     op.execute(f"SET LOCAL ROLE {OWNER}")
     op.execute("""
-        CREATE FUNCTION public.vervfy_track_covers_for_keys(p_keys text[])
+        CREATE FUNCTION {SCHEMA}.track_covers_for_keys(p_keys text[])
         RETURNS TABLE(
             cache_key text,normalized_artist text,normalized_title text,
             audiodb_album_id text,cover_url text,status text,fetched_at timestamptz
@@ -47,7 +51,7 @@ def upgrade():
         $$;
     """)
     op.execute("RESET ROLE")
-    op.execute(f"REVOKE CREATE ON SCHEMA public FROM {OWNER}")
+    op.execute(f"REVOKE CREATE ON SCHEMA {SCHEMA} FROM {OWNER}")
     exposed = ", ".join(EXPOSED_ROLES)
     op.execute(f"REVOKE ALL ON FUNCTION {SIGNATURE} FROM PUBLIC,{exposed}")
     op.execute(f"GRANT EXECUTE ON FUNCTION {SIGNATURE} TO {APP_RUNTIME}")
