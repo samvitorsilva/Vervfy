@@ -62,6 +62,11 @@ def upgrade():
         SELECT
             schema_owner.rolname AS schema_owner,
             function_owner.rolname AS function_owner,
+            function.prosecdef AS function_security_definer,
+            function.provolatile = 's' AS function_stable,
+            pg_catalog.has_schema_privilege(
+                'vervfy_rls_data_owner', 'vervfy_cover_cache', 'CREATE'
+            ) AS owner_schema_create,
             pg_catalog.has_schema_privilege('app_runtime', 'vervfy_cover_cache', 'USAGE')
                 AS runtime_schema_usage,
             pg_catalog.has_function_privilege(
@@ -101,6 +106,9 @@ def upgrade():
     if (
         verification.schema_owner != bind.exec_driver_sql("SELECT current_user").scalar_one()
         or verification.function_owner != OWNER
+        or not verification.function_security_definer
+        or not verification.function_stable
+        or verification.owner_schema_create
         or not verification.runtime_schema_usage
         or not verification.runtime_function_execute
         or not verification.owner_cache_select
