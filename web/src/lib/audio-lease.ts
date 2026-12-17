@@ -67,15 +67,15 @@ export class AudioLease {
       const isB2 = "provider" in data && data.provider === "b2";
       const url = new URL(data.url, window.location.href);
       const validity = (data.expiresAt - data.serverTime) * 1000;
-      const margin = isB2 ? 15_000 : this.renewalMargin;
       const isWorker = Boolean(this.workerPath) || url.pathname.startsWith("/_audio/");
+      const margin = isB2 || isWorker ? 15_000 : this.renewalMargin;
       const validPath = isWorker
         ? /^\/_audio\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(url.pathname)
         : isB2
           ? /^\/api\/b2\/objects\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/content$/.test(url.pathname)
           : this.b2Path ? url.origin === window.location.origin && url.pathname === this.b2Path
             : url.pathname.startsWith("/storage/v1/object/sign/");
-      if (!Number.isFinite(validity) || validity <= margin || validity > (isB2 || this.b2Path ? 61_000 : 901_000) ||
+      if (!Number.isFinite(validity) || validity <= margin || validity > (isB2 || this.b2Path || isWorker ? 61_000 : 901_000) ||
           url.username || url.password || url.hash ||
           (url.protocol !== "https:" && !(window.location.hostname === "127.0.0.1" && url.hostname === "127.0.0.1")) ||
           ((isB2 || this.b2Path || isWorker) && url.origin !== window.location.origin) || !validPath) {
