@@ -515,6 +515,10 @@ class PlaybackSigner:
                 "signature": self._mac(owner, obj, expires, purpose),
             }
         )
+        if purpose == "playback" and os.environ.get(
+            "VERVFY_B2_CLOUDFLARE_WORKER_ENABLED", "0"
+        ) == "1":
+            return f"/_audio/{obj.id}?{query}"
         return f"/api/b2/objects/{obj.id}/content?{query}"
 
     def verify(self, owner, obj, expires, purpose, signature):
