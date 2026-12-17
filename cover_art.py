@@ -338,8 +338,9 @@ async def resolve_cover(
                     existing_artwork, user_id, track_id
                 )
             except B2Error:
+                # A failed artwork-object lookup must not block embedded or
+                # metadata-only providers such as MusicBrainz and TheAudioDB.
                 log.exception("B2 artwork lookup failed for track_id=%s", track_id)
-                return
             if current_artwork is not None:
                 log.info("cover lookup track_id=%s step=artwork result=reused", track_id)
                 return
