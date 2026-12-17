@@ -58,8 +58,11 @@ self.addEventListener("fetch", (event) => {
   const b2PlaybackPath =
     request.method === "GET" &&
     url.origin === self.location.origin &&
-    /^\/api\/b2\/objects\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/content$/.test(url.pathname) &&
-    url.searchParams.get("purpose") === "playback";
+    (
+      (/^\/api\/b2\/objects\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/content$/.test(url.pathname) &&
+        url.searchParams.get("purpose") === "playback") ||
+      /^\/_audio\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(url.pathname)
+    );
   if (b2PlaybackPath) {
     event.respondWith(
       fetch(request).then(async (response) => {
