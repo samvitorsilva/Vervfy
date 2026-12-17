@@ -56,6 +56,63 @@ def upgrade():
     op.execute(f"REVOKE ALL ON FUNCTION {SIGNATURE} FROM PUBLIC,{exposed}")
     op.execute(f"GRANT EXECUTE ON FUNCTION {SIGNATURE} TO {APP_RUNTIME}")
 
+    verification = bind.execute(op.inline_literal("""
+        SELECT
+            schema_owner.rolname AS schema_owner,
+            function_owner.rolname AS function_owner,
+            pg_catalog.has_schema_privilege('app_runtime', 'vervfy_cover_cache', 'USAGE')
+                AS runtime_schema_usage,
+            pg_catalog.has_function_privilege(
+                'app_runtime',
+                'vervfy_cover_cache.track_covers_for_keys(text[])',
+                'EXECUTE'
+            ) AS runtime_function_execute,
+            pg_catalog.has_table_privilege(
+                'vervfy_rls_data_owner', 'public.track_cover_cache', 'SELECT'
+            ) AS owner_cache_select,
+            pg_catalog.has_schema_privilege('anon', 'vervfy_cover_cache', 'USAGE')
+                AS anon_schema_usage,
+            pg_catalog.has_schema_privilege('authenticated', 'vervfy_cover_cache', 'USAGE')
+                AS authenticated_schema_usage,
+            pg_catalog.has_schema_privilege('service_role', 'vervfy_cover_cache', 'USAGE')
+                AS service_schema_usage,
+            pg_catalog.has_function_privilege(
+                'anon', 'vervfy_cover_cache.track_covers_for_keys(text[])', 'EXECUTE'
+            ) AS anon_function_execute,
+            pg_catalog.has_function_privilege(
+                'authenticated', 'vervfy_cover_cache.track_covers_for_keys(text[])', 'EXECUTE'
+            ) AS authenticated_function_execute,
+            pg_catalog.has_function_privilege(
+                'service_role', 'vervfy_cover_cache.track_covers_for_keys(text[])', 'EXECUTE'
+            ) AS service_function_execute
+        FROM pg_catalog.pg_namespace AS namespace
+        JOIN pg_catalog.pg_roles AS schema_owner
+          ON schema_owner.oid = namespace.nspowner
+        JOIN pg_catalog.pg_proc AS function
+          ON function.pronamespace = namespace.oid
+         AND function.proname = 'track_covers_for_keys'
+        JOIN pg_catalog.pg_roles AS function_owner
+          ON function_owner.oid = function.proowner
+        WHERE namespace.nspname = 'vervfy_cover_cache'
+          AND pg_catalog.pg_get_function_identity_arguments(function.oid) = 'p_keys text[]'
+    """)).one()
+    if (
+        verification.schema_owner != bind.exec_driver_sql("SELECT current_user").scalar_one()
+        or verification.function_owner != OWNER
+        or not verification.runtime_schema_usage
+        or not verification.runtime_function_execute
+        or not verification.owner_cache_select
+        or any((
+            verification.anon_schema_usage,
+            verification.authenticated_schema_usage,
+            verification.service_schema_usage,
+            verification.anon_function_execute,
+            verification.authenticated_function_execute,
+            verification.service_function_execute,
+        ))
+    ):
+        raise RuntimeError("0048 track-cover cache reader privileges failed verification")
+
 
 def downgrade():
     raise RuntimeError(
