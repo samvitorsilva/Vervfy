@@ -32,7 +32,7 @@ PREFIX = "media/"
 FOLDER_MARKER = ".bzEmpty"
 STORAGE_CEILING = 9_000_000_000  # decimal GB, including all retained attempts
 MAX_OBJECT = 64 * 1024 * 1024
-MAX_PLAYBACK_RANGE_BYTES = 256 * 1024
+MAX_PLAYBACK_RANGE_BYTES = 1024 * 1024
 AUDIO_TYPES = {
     "audio/mpeg",
     "audio/mp4",
