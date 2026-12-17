@@ -13,7 +13,6 @@ export class AudioLease {
   private b2Lease = false;
 
   private readonly b2Path: string | null;
-  private readonly workerPath: string | null;
 
   private get renewalMargin(): number { return this.b2Path || this.b2Lease ? 15_000 : 120_000; }
 
@@ -26,8 +25,6 @@ export class AudioLease {
     const url = new URL(endpoint, window.location.href);
     const b2 = /^\/api\/b2\/objects\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/lease$/.exec(url.pathname);
     this.b2Path = b2 ? `/api/b2/objects/${b2[1]}/content` : null;
-    const worker = /^\/_audio\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/.exec(url.pathname);
-    this.workerPath = worker ? `/_audio/${worker[1]}` : null;
     if (url.username || url.password || url.origin !== window.location.origin || !this.b2Path && !/^\/api\/tracks\/[^/]+\/playback-lease$/.test(url.pathname) || url.search || url.hash) {
       throw new Error("Invalid playback lease endpoint");
     }
@@ -67,21 +64,18 @@ export class AudioLease {
       const isB2 = "provider" in data && data.provider === "b2";
       const url = new URL(data.url, window.location.href);
       const validity = (data.expiresAt - data.serverTime) * 1000;
-      const isWorker = Boolean(this.workerPath) || url.pathname.startsWith("/_audio/");
-      const margin = isB2 || isWorker ? 15_000 : this.renewalMargin;
-      const validPath = isWorker
-        ? /^\/_audio\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(url.pathname)
-        : isB2
-          ? /^\/api\/b2\/objects\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/content$/.test(url.pathname)
-          : this.b2Path ? url.origin === window.location.origin && url.pathname === this.b2Path
-            : url.pathname.startsWith("/storage/v1/object/sign/");
-      if (!Number.isFinite(validity) || validity <= margin || validity > (isB2 || this.b2Path || isWorker ? 61_000 : 901_000) ||
+      const margin = isB2 ? 15_000 : this.renewalMargin;
+      const validPath = isB2
+        ? /^\/api\/b2\/objects\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/content$/.test(url.pathname)
+        : this.b2Path ? url.origin === window.location.origin && url.pathname === this.b2Path
+          : url.pathname.startsWith("/storage/v1/object/sign/");
+      if (!Number.isFinite(validity) || validity <= margin || validity > (isB2 || this.b2Path ? 61_000 : 901_000) ||
           url.username || url.password || url.hash ||
           (url.protocol !== "https:" && !(window.location.hostname === "127.0.0.1" && url.hostname === "127.0.0.1")) ||
-          ((isB2 || this.b2Path || isWorker) && url.origin !== window.location.origin) || !validPath) {
+          ((isB2 || this.b2Path) && url.origin !== window.location.origin) || !validPath) {
         throw new Error("Invalid playback lease");
       }
-      this.b2Lease = isB2 || Boolean(this.b2Path) || isWorker;
+      this.b2Lease = isB2 || Boolean(this.b2Path);
       if (this.b2Lease && url.searchParams.get("purpose") !== this.purpose) {
         throw new Error("Invalid B2 lease purpose");
       }
