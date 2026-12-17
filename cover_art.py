@@ -369,8 +369,8 @@ async def resolve_cover(
             return
         log.info("cover lookup track_id=%s step=embedded result=miss", track_id)
     except B2Error:
+        # A failed B2 audio read must not block metadata-only artwork providers.
         log.exception("B2 embedded cover lookup failed for track_id=%s", track_id)
-        return
     except Exception:
         log.exception("cover lookup track_id=%s step=embedded result=error", track_id)
 
