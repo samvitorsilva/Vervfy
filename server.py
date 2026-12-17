@@ -4044,6 +4044,71 @@ def health(user=Depends(require_api_user)) -> dict:
     return {"ok": True, "tracks": get_library(user["id"]).count_tracks()}
 
 
+@app.get("/_ops/b2-orphan-version-check", include_in_schema=False)
+def b2_orphan_version_check(request: Request):
+    """Temporary, token-gated, metadata-only check for three known orphaned B2 objects."""
+    expected = os.environ.get("VERVFY_B2_LEGACY_DIAGNOSTIC_TOKEN", "")
+    supplied = request.headers.get("x-vervfy-diagnostic-token", "")
+    if not expected or not hmac.compare_digest(supplied, expected):
+        raise HTTPException(status_code=404, detail="Not found")
+
+    key_id = os.environ.get("VERVFY_B2_KEY_ID", "")
+    application_key = os.environ.get("VERVFY_B2_APPLICATION_KEY", "")
+    if os.environ.get("VERVFY_B2_ENABLED", "1") != "1" or not key_id or not application_key:
+        raise HTTPException(status_code=503, detail="B2 diagnostic unavailable")
+
+    from b2_s3 import build_s3_transport
+    from b2_storage import BUCKET
+
+    object_ids = (
+        "abb977b3-1846-470b-8d66-c0c981e2c8bb",
+        "16134d48-ec43-49ea-9e35-0603213e0747",
+        "4553e6e6-b728-4391-b74c-16435a3c6b3b",
+    )
+    client = None
+    results = []
+    try:
+        client = build_s3_transport(key_id, application_key)
+        for object_id in object_ids:
+            key = f"media/{object_id}"
+            response = client.list_object_versions(
+                Bucket=BUCKET, Prefix=key, MaxKeys=3
+            )
+            versions = [
+                {
+                    "version_id": item.get("VersionId"),
+                    "size_bytes": item.get("Size"),
+                    "is_latest": item.get("IsLatest"),
+                    "last_modified": item.get("LastModified").isoformat()
+                    if item.get("LastModified") else None,
+                }
+                for item in response.get("Versions", [])
+                if item.get("Key") == key
+            ]
+            markers = [
+                item.get("VersionId")
+                for item in response.get("DeleteMarkers", [])
+                if item.get("Key") == key
+            ]
+            results.append({
+                "object_id": object_id,
+                "truncated": bool(response.get("IsTruncated")),
+                "versions": versions,
+                "delete_markers": markers,
+            })
+    except Exception:
+        log.exception("B2 metadata-only legacy diagnostic failed")
+        raise HTTPException(status_code=502, detail="B2 metadata check failed") from None
+    finally:
+        if client is not None:
+            with suppress(Exception):
+                client.close()
+    return JSONResponse(
+        {"mode": "metadata_only", "audio_downloaded": False, "results": results},
+        headers={"Cache-Control": "no-store"},
+    )
+
+
 @app.api_route("/healthz", methods=["GET", "HEAD"], include_in_schema=False)
 def healthz() -> Response:
     # Public, no auth, no database: only keeps the service awake.
