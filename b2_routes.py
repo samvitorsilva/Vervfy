@@ -327,7 +327,12 @@ def build_router(
         request: Request,
         user=Depends(require_user),
     ):
-        """Authorize and charge one private B2 read for the trusted audio Worker."""
+        """Authorize one private B2 read for the trusted Cloudflare audio Worker.
+
+        The Worker path bypasses the direct-egress ledger because B2-to-Cloudflare
+        transfer is covered by the Bandwidth Alliance; session, lease, ownership,
+        and byte-range checks remain mandatory.
+        """
         authorized(user)
         if purpose != "playback":
             raise HTTPException(404, "Worker playback is disabled")
