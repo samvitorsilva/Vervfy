@@ -931,6 +931,12 @@ class StagingPostgresTests(unittest.TestCase):
             self.sql(f"SET LOCAL ROLE {role}")
             with self.assertRaises(DBAPIError), self.c.begin_nested():
                 self.sql("SELECT * FROM users")
+            with self.assertRaises(DBAPIError), self.c.begin_nested():
+                self.sql("""
+                    SELECT * FROM vervfy_cover_cache.track_covers_for_keys(
+                        ARRAY[repeat('a',64)]::text[]
+                    )
+                """)
             self.sql("RESET ROLE")
 
         self.sql("SET LOCAL ROLE migration_owner")
