@@ -333,6 +333,7 @@ async def resolve_cover(
     if artwork_adapter is not None:
         existing_artwork = getattr(artwork_adapter, "existing_track_artwork", None)
         if existing_artwork is not None:
+            current_artwork = None
             try:
                 current_artwork = await asyncio.to_thread(
                     existing_artwork, user_id, track_id
