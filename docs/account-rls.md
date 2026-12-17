@@ -45,9 +45,10 @@ splits larger sets into bounded calls, preserving behavior for large libraries.
 
 The PostgreSQL backend writes `track_cover_cache` through its narrow
 upsert function. Migration `0048_track_cover_cache_reader` adds a bounded
-read function that accepts at most 500 cache keys and returns only the
-requested rows. It is owned by `vervfy_rls_data_owner`, runs as a
-security-definer function with a fixed search path, and is executable only by
-`app_runtime` among application-facing roles. The runtime reads fresh results
+read function in the isolated `vervfy_cover_cache` schema that accepts at
+most 500 cache keys and returns only the requested rows. It is owned by
+`vervfy_rls_data_owner`, runs as a security-definer function with a fixed
+search path, and is executable only by `app_runtime` among application-facing
+roles. The runtime reads fresh results
 before contacting TheAudioDB, and refreshes stale or missing entries through
 the existing globally paced lookup path.
