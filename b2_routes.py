@@ -317,6 +317,60 @@ def build_router(
             media_type="application/octet-stream",
         )
 
+    @router.post("/{object_id}/worker-admission")
+    def worker_admission(
+        object_id: str,
+        expires: int,
+        purpose: str,
+        signature: str,
+        session: str,
+        request: Request,
+        user=Depends(require_user),
+    ):
+        """Authorize one private B2 read for the trusted Cloudflare audio Worker.
+
+        The Worker path bypasses the direct-egress ledger because B2-to-Cloudflare
+        transfer is covered by the Bandwidth Alliance; session, lease, ownership,
+        and byte-range checks remain mandatory.
+        """
+        authorized(user)
+        if purpose != "playback":
+            raise HTTPException(404, "Worker playback is disabled")
+        current_adapter = _get_adapter(request, adapter)
+        sid = request.session.get("sid")
+        if (
+            not sid
+            or not session.isascii()
+            or not hmac.compare_digest(
+                session, _session_proof(current_adapter, sid, signature)
+            )
+        ):
+            raise HTTPException(403, "Playback session expired")
+        try:
+            admission = current_adapter.authorize_external_content(
+                user["id"],
+                object_id,
+                expires,
+                purpose,
+                signature,
+                request.headers.get("range"),
+            )
+        except B2RangeError as exc:
+            raise HTTPException(
+                416,
+                "Invalid byte range",
+                headers={"Content-Range": f"bytes */{exc.size}"},
+            ) from None
+        except B2QuotaError:
+            raise HTTPException(429, "Playback bandwidth limit reached") from None
+        except B2Error:
+            raise HTTPException(404, "Object unavailable") from None
+        return Response(
+            json.dumps(admission),
+            media_type="application/json",
+            headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"},
+        )
+
     @router.put("/tracks/{track_id}/audio")
     async def upload_track_audio(
         track_id: str,

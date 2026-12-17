@@ -49,3 +49,4 @@ gitleaks-*.json
 # Never track environment example files
 .env.example
 web/.env.example
+/workers/b2-audio/node_modules/

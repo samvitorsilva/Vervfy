@@ -1,0 +1,7 @@
+name = "vervfy-audio"
+main = "src/index.js"
+compatibility_date = "2026-12-17"
+workers_dev = false
+routes = [
+  { pattern = "vervfy.com/api/b2/objects/*/content", zone_name = "vervfy.com" },
+]

@@ -32,7 +32,7 @@ PREFIX = "media/"
 FOLDER_MARKER = ".bzEmpty"
 STORAGE_CEILING = 9_000_000_000  # decimal GB, including all retained attempts
 MAX_OBJECT = 64 * 1024 * 1024
-MAX_PLAYBACK_RANGE_BYTES = 256 * 1024
+MAX_PLAYBACK_RANGE_BYTES = 1024 * 1024
 AUDIO_TYPES = {
     "audio/mpeg",
     "audio/mp4",
@@ -997,6 +997,34 @@ class B2StorageAdapter:
             "Content-Length": str(len(data)),
             "Cache-Control": CACHE_CONTROL,
             "X-Content-Type-Options": "nosniff",
+        }
+
+    def authorize_external_content(self, owner, object_id, expires, purpose, signature, range_header=None):
+        """Authorize one Cloudflare-served read without fetching media here.
+
+        B2-to-Cloudflare transfer is covered by the Bandwidth Alliance. This path
+        validates account ownership and the signed lease without consuming the
+        direct-egress application ledger.
+        """
+        obj = self.ledger.owned(owner, object_id)
+        self.signer.verify(owner, obj, expires, purpose, signature)
+        byte_range = parse_range(
+            range_header,
+            obj.size,
+            max_length=MAX_PLAYBACK_RANGE_BYTES if purpose == "playback" else None,
+        )
+        if purpose != "playback":
+            raise B2Error("External delivery supports playback only")
+        expected = obj.size if byte_range is None else byte_range[1] - byte_range[0] + 1
+        return {
+            "object_id": str(obj.id),
+            "version": obj.version,
+            "size": obj.size,
+            "digest": obj.digest,
+            "content_type": obj.content_type,
+            "range": list(byte_range) if byte_range is not None else None,
+            "content_length": expected,
+            "status": 206 if byte_range is not None else 200,
         }
 
     def content(self, owner, object_id, expires, purpose, signature, range_header=None):
