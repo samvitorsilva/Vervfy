@@ -657,6 +657,42 @@ class ResolveCoverChainTests(unittest.TestCase):
             "https://r2.theaudiodb.com/x.jpg",
         )
 
+    def test_audiodb_step_accepts_fetch_track_cover_result_dict(self) -> None:
+        track = MagicMock(
+            id="track-2",
+            title="Song",
+            artist="Artist",
+            album="Album",
+            cover_source="generated",
+            has_cover=False,
+        )
+        library = MagicMock()
+        library.get.return_value = track
+        found = {
+            "audiodb_album_id": "1",
+            "cover_url": "https://r2.theaudiodb.com/x.jpg",
+            "status": "found",
+        }
+
+        with (
+            patch("library.Library", return_value=library),
+            patch.object(cover_art, "uploaded_cover", return_value=None),
+            patch.object(cover_art, "embedded_cover", return_value=None),
+        ):
+            asyncio.run(
+                cover_art.resolve_cover(
+                    "user-1",
+                    "track-2",
+                    audio_path="/tmp/missing.mp3",
+                    lookup_musicbrainz=AsyncMock(return_value=None),
+                    lookup_audiodb=lambda a, t, al: found,
+                )
+            )
+
+        library.set_resolved_cover.assert_called_once_with(
+            "track-2", "audiodb", None, "https://r2.theaudiodb.com/x.jpg"
+        )
+
     def test_preferred_audiodb_cover_skips_musicbrainz_when_found(self) -> None:
         track = MagicMock(
             id="track-audiodb-first",

@@ -395,7 +395,11 @@ async def resolve_cover(
     async def resolve_audiodb() -> bool:
         try:
             lookup = lookup_audiodb or audiodb_cover
-            url = await asyncio.to_thread(lookup, track.artist, track.title, track.album)
+            result = await asyncio.to_thread(lookup, track.artist, track.title, track.album)
+            # Lookups may return a bare URL or a fetch_track_cover() result dict.
+            if isinstance(result, dict):
+                result = result.get("cover_url") if result.get("status") == "found" else None
+            url = result if isinstance(result, str) and result else None
             if url:
                 await persist("audiodb", url=url)
                 log.info("cover lookup track_id=%s step=audiodb result=hit", track_id)
