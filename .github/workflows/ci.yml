@@ -7,6 +7,12 @@ on:
 permissions:
   contents: read
 
+# Keep only the newest CI run for each branch/ref. Rapid commits otherwise
+# leave obsolete runs queued and delay validation of the current commit.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   backend:
     runs-on: ubuntu-latest
