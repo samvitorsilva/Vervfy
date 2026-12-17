@@ -457,11 +457,11 @@ class ProductionAuthorizationTests(unittest.TestCase):
             FOLLOWUP_START_REVISION, "0046_account_rls_remediation"
         )
         self.assertEqual(
-            FOLLOWUP_TARGET_REVISION, "0047_recording_claim_guards"
+            FOLLOWUP_TARGET_REVISION, "0048_track_cover_cache_reader"
         )
         self.assertEqual(
             AUTHORIZATIONS,
-            ("0046_account_rls_remediation", "0047_recording_claim_guards"),
+            ("0046_account_rls_remediation", "0048_track_cover_cache_reader"),
         )
         with tempfile.TemporaryDirectory(prefix="vervfy-history-test-") as directory:
             root = Path(directory)
@@ -730,7 +730,7 @@ class ProductionAuthorizationTests(unittest.TestCase):
             )
             (root / "alembic" / "versions" / "0048_unreviewed.py").write_text(
                 'revision = "0048_unreviewed"\n'
-                'down_revision = "0047_recording_claim_guards"\n'
+                'down_revision = "0048_track_cover_cache_reader"\n'
                 "branch_labels = None\n"
                 "depends_on = None\n",
                 encoding="utf-8",
