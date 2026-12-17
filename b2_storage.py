@@ -999,6 +999,34 @@ class B2StorageAdapter:
             "X-Content-Type-Options": "nosniff",
         }
 
+    def authorize_external_content(self, owner, object_id, expires, purpose, signature, range_header=None):
+        """Validate and charge one Worker-served read without fetching media here.
+
+        The returned metadata is safe for a trusted same-origin audio Worker.
+        Each call commits a fresh egress reservation before the Worker contacts B2.
+        """
+        obj = self.ledger.owned(owner, object_id)
+        self.signer.verify(owner, obj, expires, purpose, signature)
+        byte_range = parse_range(
+            range_header,
+            obj.size,
+            max_length=MAX_PLAYBACK_RANGE_BYTES if purpose == "playback" else None,
+        )
+        if purpose != "playback":
+            raise B2Error("External delivery supports playback only")
+        expected = obj.size if byte_range is None else byte_range[1] - byte_range[0] + 1
+        self.ledger.charge(owner, expected, "playback")
+        return {
+            "object_id": str(obj.id),
+            "version": obj.version,
+            "size": obj.size,
+            "digest": obj.digest,
+            "content_type": obj.content_type,
+            "range": list(byte_range) if byte_range is not None else None,
+            "content_length": expected,
+            "status": 206 if byte_range is not None else 200,
+        }
+
     def content(self, owner, object_id, expires, purpose, signature, range_header=None):
         obj = self.ledger.owned(owner, object_id)
         self.signer.verify(owner, obj, expires, purpose, signature)
