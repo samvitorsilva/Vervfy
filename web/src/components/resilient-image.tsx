@@ -19,41 +19,25 @@ export default function ResilientImage({
   cacheAccountId?: string | null;
 }) {
   const [imageSrc, setImageSrc] = useState(cacheAccountId ? fallbackSrc : src);
-  const [retried, setRetried] = useState(false);
-  const [loaded, setLoaded] = useState(false);
-  const [nearViewport, setNearViewport] = useState(false);
+  const retriedRef = useRef(false);
+  const nearViewportRef = useRef(false);
   const [refreshVersion, setRefreshVersion] = useState(0);
   const imageRef = useRef<HTMLImageElement>(null);
 
   useEffect(() => {
-    if (!cacheAccountId) return;
-    const element = imageRef.current;
-    if (!element || typeof IntersectionObserver === "undefined") {
-      const frame = requestAnimationFrame(() => setNearViewport(true));
-      return () => cancelAnimationFrame(frame);
-    }
-    const observer = new IntersectionObserver(
-      (entries) => {
-        if (!entries.some((entry) => entry.isIntersecting)) return;
-        setNearViewport(true);
-        observer.disconnect();
-      },
-      { rootMargin: "400px" },
-    );
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, [cacheAccountId, src]);
-
-  useEffect(() => {
-    if (cacheAccountId && !nearViewport) return;
     let active = true;
     let objectUrl: string | null = null;
+    let observer: IntersectionObserver | null = null;
+
     const showOriginal = () => {
       if (active) setImageSrc(src);
     };
-    if (!cacheAccountId) {
-      showOriginal();
-    } else {
+
+    const loadArtwork = () => {
+      if (!cacheAccountId) {
+        showOriginal();
+        return;
+      }
       void getPrivateArtwork(cacheAccountId, src).then((blob) => {
         if (!active) return;
         if (blob) {
@@ -63,12 +47,33 @@ export default function ResilientImage({
           showOriginal();
         }
       });
+    };
+
+    if (!cacheAccountId || nearViewportRef.current) {
+      loadArtwork();
+    } else {
+      const element = imageRef.current;
+      if (!element || typeof IntersectionObserver === "undefined") {
+        loadArtwork();
+      } else {
+        observer = new IntersectionObserver(
+          (entries) => {
+            if (!entries.some((entry) => entry.isIntersecting)) return;
+            nearViewportRef.current = true;
+            observer?.disconnect();
+            loadArtwork();
+          },
+          { rootMargin: "400px" },
+        );
+        observer.observe(element);
+      }
     }
+
     const onSessionEnd = () => {
       active = false;
       if (objectUrl) URL.revokeObjectURL(objectUrl);
       setImageSrc(fallbackSrc);
-      setLoaded(true);
+      imageRef.current?.classList.add("media-image-ready");
     };
     window.addEventListener(SESSION_ENDED, onSessionEnd);
     const onArtworkInvalidated = (event: Event) => {
@@ -83,35 +88,38 @@ export default function ResilientImage({
         URL.revokeObjectURL(objectUrl);
         objectUrl = null;
       }
-      setLoaded(false);
+      imageRef.current?.classList.remove("media-image-ready");
       setImageSrc(fallbackSrc);
       setRefreshVersion((version) => version + 1);
     };
     window.addEventListener(PRIVATE_ARTWORK_INVALIDATED, onArtworkInvalidated);
     return () => {
       active = false;
+      observer?.disconnect();
       window.removeEventListener(SESSION_ENDED, onSessionEnd);
       window.removeEventListener(PRIVATE_ARTWORK_INVALIDATED, onArtworkInvalidated);
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [nearViewport, cacheAccountId, src, fallbackSrc, refreshVersion]);
+  }, [cacheAccountId, src, fallbackSrc, refreshVersion]);
 
   return (
     <img
       ref={imageRef}
-      className={`${className ?? ""} media-image${loaded ? " media-image-ready" : ""}`}
+      className={`${className ?? ""} media-image`}
       src={imageSrc}
       alt=""
+      width={300}
+      height={300}
       loading="lazy"
       decoding="async"
-      onLoad={() => setLoaded(true)}
+      onLoad={(event) => event.currentTarget.classList.add("media-image-ready")}
       onError={() => {
         if (imageSrc === fallbackSrc) {
-          setLoaded(true);
+          imageRef.current?.classList.add("media-image-ready");
           return;
         }
-        if (!retried) {
-          setRetried(true);
+        if (!retriedRef.current) {
+          retriedRef.current = true;
           try {
             const retryUrl = new URL(src, window.location.href);
             retryUrl.searchParams.set("vervfy-retry", String(Date.now()));

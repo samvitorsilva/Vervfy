@@ -1119,6 +1119,7 @@ export default function LibraryApp() {
   const queue = usePlayerStore((state) => state.queue);
   const queueIndex = usePlayerStore((state) => state.queueIndex);
   const view = usePlayerStore((state) => state.view);
+  const search = usePlayerStore((state) => state.search);
   const listMode = usePlayerStore((state) => state.listMode);
   const repeat = usePlayerStore((state) => state.repeat);
   const shuffle = usePlayerStore((state) => state.shuffle);
@@ -1130,6 +1131,7 @@ export default function LibraryApp() {
   const setLibraryMeta = usePlayerStore((state) => state.setLibraryMeta);
   const setQueue = usePlayerStore((state) => state.setQueue);
   const setView = usePlayerStore((state) => state.setView);
+  const setSearch = usePlayerStore((state) => state.setSearch);
   const setListMode = usePlayerStore((state) => state.setListMode);
   const setRepeat = usePlayerStore((state) => state.setRepeat);
   const setShuffle = usePlayerStore((state) => state.setShuffle);
@@ -1147,8 +1149,8 @@ export default function LibraryApp() {
   const mobilePlayerMenuButtonRef = useRef<HTMLButtonElement>(null);
   const sleepTimerControlRef = useRef<HTMLDivElement>(null);
   const sleepTimerPopoverRef = useRef<HTMLElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
 
-  const [search, setSearch] = useState("");
   const [loading, setLoading] = useState(true);
   const loadedAccountRef = useRef<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -1240,7 +1242,7 @@ export default function LibraryApp() {
   const trackCoverPollAttemptsRef = useRef(0);
   const refreshTrackCoversRef = useRef<() => Promise<void>>(async () => undefined);
 
-  useViewHistory();
+  useViewHistory({ contentRef, ready: !loading && !loadError });
   const removals = useUndoableRemovals();
   const pendingTrackIds = useMemo(() => new Set(removals.items.filter((item) => item.id.startsWith("track:")).map((item) => item.id.slice(6))), [removals.items]);
   const pendingPlaylistIds = useMemo(() => new Set(removals.items.filter((item) => item.id.startsWith("playlist:")).map((item) => item.id.slice(9))), [removals.items]);
@@ -2570,10 +2572,10 @@ export default function LibraryApp() {
     [],
   );
 
-  function toggleFavoriteFor(track: TrackRecord) {
+  const toggleFavoriteFor = useCallback((track: TrackRecord) => {
     toggleFavorite(track.id);
     void saveMeta();
-  }
+  }, [saveMeta, toggleFavorite]);
 
   function createOrRenamePlaylist(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -2798,13 +2800,12 @@ export default function LibraryApp() {
     notify(t("Removed “{track}” from “{playlist}”.").replace("{track}", track.title).replace("{playlist}", playlist.name));
   }
 
-  function openArtist(name: string) {
+  const openArtist = useCallback((name: string) => {
     setTrackMenu(null);
     setExpandedPlayerOpen(false);
     setLyricsOpen(false);
-    setSearch("");
     setView(`artist:${encodeURIComponent(name)}`);
-  }
+  }, [setView]);
 
   function openExpandedPlayer(trigger?: HTMLElement | null) {
     const activeElement = document.activeElement;
@@ -2834,7 +2835,7 @@ export default function LibraryApp() {
     setTrackMenu(null);
   }
 
-  function addToQueue(track: TrackRecord, playImmediatelyAfterCurrent = false) {
+  const addToQueue = useCallback((track: TrackRecord, playImmediatelyAfterCurrent = false) => {
     const state = usePlayerStore.getState();
     const nextQueue = [...state.queue];
     if (playImmediatelyAfterCurrent) {
@@ -2847,7 +2848,7 @@ export default function LibraryApp() {
       setQueue(nextQueue, state.queueIndex < 0 ? 0 : state.queueIndex);
       notify(t("Added “{name}” to the queue.").replace("{name}", track.title));
     }
-  }
+  }, [notify, setQueue, t]);
 
   function seekTo(time: number) {
     const audio = usePlayerStore.getState().audioElement;
@@ -2947,7 +2948,7 @@ export default function LibraryApp() {
     setPlaylistAddTarget(playlistId);
   }
 
-  function toggleTrackMenu(track: TrackRecord, event: ReactMouseEvent<HTMLButtonElement>) {
+  const toggleTrackMenu = useCallback((track: TrackRecord, event: ReactMouseEvent<HTMLButtonElement>) => {
     event.stopPropagation();
     const anchor = event.currentTarget;
     setTrackMenu((current) =>
@@ -2955,20 +2956,19 @@ export default function LibraryApp() {
         ? null
         : { trackId: track.id, anchor },
     );
-  }
+  }, []);
 
-  const renderTrack = (
+  const renderTrack = useCallback((
     track: TrackRecord,
     index: number,
     playList: TrackRecord[] = visibleTracks,
   ) => {
-    if (pendingTrackIds.has(track.id)) return null;
     const playing = activeTrackId === track.id;
     if (listMode === "grid") {
       return (
         <article
           className={`card${playing ? " playing" : ""}`}
-          key={`${track.id}-${index}`}
+          key={track.id}
           onClick={() => playFromList(playList, track.id)}
         >
           <button className="card-art" type="button" aria-label={`Play ${track.title}`} onClick={(event) => { event.stopPropagation(); playFromList(playList, track.id); }}>
@@ -3005,8 +3005,9 @@ export default function LibraryApp() {
             title={t("More options")}
             aria-label={`${t("More options for")} ${track.title}`}
             aria-haspopup="menu"
-            aria-expanded={trackMenu?.trackId === track.id}
+            aria-expanded={false}
             data-track-menu-trigger
+            data-track-id={track.id}
             onClick={(event) => {
               event.stopPropagation();
               toggleTrackMenu(track, event);
@@ -3037,7 +3038,7 @@ export default function LibraryApp() {
     }
 
     return (
-      <div className={`row${playing ? " playing" : ""}`} key={`${track.id}-${index}`}>
+      <div className={`row${playing ? " playing" : ""}`} key={track.id}>
         <div className="row-idx">
           <span className="num">{index + 1}</span>
           <button className="play-mini" type="button" aria-label={`Play ${track.title}`} onClick={() => playFromList(playList, track.id)}>
@@ -3071,14 +3072,35 @@ export default function LibraryApp() {
             title={t("More options")}
             aria-label={`${t("More options for")} ${track.title}`}
             aria-haspopup="menu"
-            aria-expanded={trackMenu?.trackId === track.id}
+            aria-expanded={false}
             data-track-menu-trigger
+            data-track-id={track.id}
             onClick={(event) => toggleTrackMenu(track, event)}
           ><Icon name="more" /></button>
         </div>
       </div>
     );
-  };
+  }, [
+    activeTrackId,
+    addToQueue,
+    listMode,
+    openArtist,
+    playFromList,
+    t,
+    toggleFavoriteFor,
+    toggleTrackMenu,
+    visibleTracks,
+  ]);
+  const renderedTracks = useMemo(
+    () => visibleTracks.map((track, index) => renderTrack(track, index)),
+    [renderTrack, visibleTracks],
+  );
+  const activeTrackMenuButtonRef = useRef<HTMLButtonElement | null>(null);
+  useEffect(() => {
+    activeTrackMenuButtonRef.current?.setAttribute("aria-expanded", "false");
+    activeTrackMenuButtonRef.current = trackMenu?.anchor ?? null;
+    activeTrackMenuButtonRef.current?.setAttribute("aria-expanded", "true");
+  }, [renderedTracks, trackMenu]);
 
   const renderEmptyState = () => {
     if (search.trim()) {
@@ -3462,6 +3484,7 @@ export default function LibraryApp() {
           </div>
 
           <div
+            ref={contentRef}
             className="content"
             data-loaded={!loading && !loadError ? "true" : undefined}
             onTouchStart={handleContentTouchStart}
@@ -3818,11 +3841,11 @@ export default function LibraryApp() {
                       </div>
                     ) : null}
                     {listMode === "grid" ? (
-                      <div className="grid">{visibleTracks.map(renderTrack)}</div>
+                      <div className="grid">{renderedTracks}</div>
                     ) : (
                       <div className="list">
                         <div className="list-head"><div /><div>{t("Title")}</div><div>{t("Album")}</div><div>{t("Time")}</div><div /></div>
-                        {visibleTracks.map(renderTrack)}
+                        {renderedTracks}
                       </div>
                     )}
                   </>

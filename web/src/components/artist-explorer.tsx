@@ -145,26 +145,14 @@ function ArtistAvatar({
   const [imageState, setImageState] = useState<{
     signature: string;
     failed: string[];
-    loaded: string[];
-  }>({ signature: "", failed: [], loaded: [] });
+  }>({ signature: "", failed: [] });
   const failed = imageState.signature === signature ? imageState.failed : [];
-  const loaded = imageState.signature === signature ? imageState.loaded : [];
-  const markLoaded = (url: string) => {
-    setImageState((current) => ({
-      signature,
-      failed: current.signature === signature ? current.failed : [],
-      loaded: current.signature === signature && current.loaded.includes(url)
-        ? current.loaded
-        : [...(current.signature === signature ? current.loaded : []), url],
-    }));
-  };
   const markFailed = (url: string) => {
     setImageState((current) => ({
       signature,
       failed: current.signature === signature && current.failed.includes(url)
         ? current.failed
         : [...(current.signature === signature ? current.failed : []), url],
-      loaded: current.signature === signature ? current.loaded : [],
     }));
   };
   const active = candidates.find((candidate) => !failed.includes(candidate.url));
@@ -180,13 +168,15 @@ function ArtistAvatar({
   if (active?.kind === "image") {
     return (
       <img
-        className={`${className} artist-avatar-image${loaded.includes(active.url) ? " is-loaded" : ""}`}
+        className={`${className} artist-avatar-image`}
         src={active.url}
         alt={name}
+        width={128}
+        height={128}
         loading={priority ? "eager" : "lazy"}
         fetchPriority={priority ? "high" : "auto"}
         decoding="async"
-        onLoad={() => markLoaded(active.url)}
+        onLoad={(event) => event.currentTarget.classList.add("is-loaded")}
         onError={() => markFailed(active.url)}
       />
     );
@@ -204,14 +194,16 @@ function ArtistAvatar({
       >
         {covers.slice(0, 4).map((url, index) => (
           <img
-            className={`artist-avatar-image${loaded.includes(url) ? " is-loaded" : ""}`}
+            className="artist-avatar-image"
             src={url}
             alt=""
             key={url}
+            width={128}
+            height={128}
             loading={priority ? "eager" : "lazy"}
             fetchPriority={priority && index === 0 ? "high" : "auto"}
             decoding="async"
-            onLoad={() => markLoaded(url)}
+            onLoad={(event) => event.currentTarget.classList.add("is-loaded")}
             onError={() => markFailed(active.url)}
           />
         ))}

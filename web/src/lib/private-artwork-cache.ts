@@ -4,6 +4,7 @@ const DATABASE_NAME = "vervfy-private-artwork";
 const DATABASE_VERSION = 1;
 const STORE_NAME = "artwork";
 const MAX_ENTRY_BYTES = 8 * 1024 * 1024;
+const MAX_CONCURRENT_ARTWORK_FETCHES = 6;
 export const MAX_ACCOUNT_ARTWORK_CACHE_BYTES = 32 * 1024 * 1024;
 export const MAX_ACCOUNT_ARTWORK_CACHE_ENTRIES = 256;
 export const PRIVATE_ARTWORK_INVALIDATED = "vervfy:artwork-invalidated";
@@ -18,8 +19,30 @@ interface ArtworkCacheEntry {
 }
 
 const inFlight = new Map<string, Promise<Blob | null>>();
+const queuedArtworkFetches: Array<() => void> = [];
+let activeArtworkFetches = 0;
 let databasePromise: Promise<IDBDatabase> | null = null;
 let cacheGeneration = 0;
+
+function withArtworkFetchSlot<T>(operation: () => Promise<T>): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const run = () => {
+      activeArtworkFetches += 1;
+      void (async () => {
+        try {
+          resolve(await operation());
+        } catch (error) {
+          reject(error);
+        } finally {
+          activeArtworkFetches -= 1;
+          queuedArtworkFetches.shift()?.();
+        }
+      })();
+    };
+    if (activeArtworkFetches < MAX_CONCURRENT_ARTWORK_FETCHES) run();
+    else queuedArtworkFetches.push(run);
+  });
+}
 
 export function planArtworkCacheWrite(
   existing: Pick<ArtworkCacheEntry, "id" | "size" | "savedAt">[],
@@ -163,15 +186,19 @@ async function loadArtwork(accountId: string, source: string, id: string, url: U
   const cached = await readEntry(id, accountId);
   if (cached) return cached.blob;
   const generation = cacheGeneration;
-  const response = await fetch(url.href, {
-    credentials: "same-origin",
-    cache: "no-store",
+  const blob = await withArtworkFetchSlot(async () => {
+    if (generation !== cacheGeneration) return null;
+    const response = await fetch(url.href, {
+      credentials: "same-origin",
+      cache: "no-store",
+    });
+    if (!response.ok || new URL(response.url).origin !== window.location.origin) return null;
+    const contentType = response.headers.get("content-type")?.toLowerCase() ?? "";
+    if (!contentType.startsWith("image/")) return null;
+    const responseBlob = await response.blob();
+    return responseBlob.size ? responseBlob : null;
   });
-  if (!response.ok || new URL(response.url).origin !== window.location.origin) return null;
-  const contentType = response.headers.get("content-type")?.toLowerCase() ?? "";
-  if (!contentType.startsWith("image/")) return null;
-  const blob = await response.blob();
-  if (!blob.size) return null;
+  if (!blob) return null;
   if (generation === cacheGeneration && blob.size <= MAX_ENTRY_BYTES) {
     void writeEntry({
       id,

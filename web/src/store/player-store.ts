@@ -64,6 +64,7 @@ interface PlayerStore {
   queue: string[];
   queueIndex: number;
   view: LibraryView;
+  search: string;
   listMode: ListMode;
   repeat: RepeatMode;
   shuffle: boolean;
@@ -79,6 +80,7 @@ interface PlayerStore {
   setQueue: (queue: string[], queueIndex: number) => void;
   setQueueIndex: (queueIndex: number) => void;
   setView: (view: LibraryView) => void;
+  setSearch: (search: string) => void;
   setListMode: (listMode: ListMode) => void;
   setRepeat: (repeat: RepeatMode) => void;
   setShuffle: (shuffle: boolean) => void;
@@ -101,6 +103,7 @@ export const usePlayerStore = create<PlayerStore>((set) => ({
   queue: [],
   queueIndex: -1,
   view: "library",
+  search: "",
   listMode: "grid",
   repeat: "off",
   shuffle: false,
@@ -125,6 +128,7 @@ export const usePlayerStore = create<PlayerStore>((set) => ({
   setQueue: (queue, queueIndex) => set({ queue, queueIndex }),
   setQueueIndex: (queueIndex) => set({ queueIndex }),
   setView: (view) => changeView(() => set({ view })),
+  setSearch: (search) => set({ search }),
   setListMode: (listMode) => {
     set({ listMode });
     if (typeof window !== "undefined") {
