@@ -9,7 +9,9 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
+import uuid
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -23,7 +25,7 @@ from sqlalchemy.exc import DBAPIError
 from alembic import command
 
 ROOT = Path(__file__).resolve().parents[1]
-HEAD = "0048_track_cover_cache_reader"
+HEAD = "0053_upload_job_worker"
 POSTGRES_TEST_PORT = 55432
 PRE_ACCOUNT_MIGRATION_HEAD = "0020_playlist_last_played"
 ACCOUNT_TABLES = {
@@ -51,9 +53,9 @@ def migration(filename):
 class MigrationChainTests(unittest.TestCase):
     def test_complete_linear_chain_includes_oauth_migrations(self):
         script = ScriptDirectory.from_config(Config(str(ROOT / "alembic.ini")))
-        self.assertEqual(script.get_heads(), [HEAD])
+        self.assertEqual(script.get_heads(), ["0053_upload_job_worker"])
         chain = list(script.walk_revisions())
-        self.assertEqual(len(chain), 48)
+        self.assertEqual(len(chain), 53)
         for newer, older in itertools.pairwise(chain):
             self.assertEqual(newer.down_revision, older.revision)
         self.assertIsNone(chain[-1].down_revision)
@@ -78,7 +80,7 @@ class MigrationChainTests(unittest.TestCase):
         )
         module = ast.Module(body=[helper], type_ignores=[])
         namespace = {"os": os}
-        exec(compile(module, str(env_path), "exec"), namespace)
+        exec(compile(module, str(env_path), "exec"), namespace)  # noqa: S102 - executes only the AST-isolated helper
         for value in ("staging", "Staging", " staging "):
             with self.subTest(value=value), patch.dict(
                 os.environ, {"VERVFY_ENVIRONMENT": value}
@@ -288,6 +290,9 @@ class MigrationChainTests(unittest.TestCase):
             "0046_account_rls_remediation.py",
             "0047_recording_claim_completion_guards.py",
             "0048_track_cover_cache_reader.py",
+            "0049_upload_queue_reconciliation.py",
+            "0050_upload_retry_backoff.py",
+            "0051_supabase_upload_reconciliation.py",
         ):
             with self.assertRaisesRegex(RuntimeError, "forward-only"):
                 migration(name).downgrade()
@@ -606,12 +611,27 @@ class StagingPostgresTests(unittest.TestCase):
             target = getattr(cls, "migration_target", "head")
             if target == "head":
                 # Exercise a real 0040 -> 0041 upgrade with pre-existing rows,
-                # then install all additive follow-up migrations.
+                # then apply the final upload migrations at separate revision
+                # boundaries so each upgrade is exercised on PostgreSQL.
                 command.upgrade(config, "0040_atomic_artwork_tombstones")
                 command.upgrade(config, "0041_user_storage_quota")
-                command.upgrade(config, "head")
+                command.upgrade(config, "0049_upload_queue_reconciliation")
+                command.upgrade(config, "0050_upload_retry_backoff")
+                command.upgrade(config, "0051_supabase_upload_recon")
+                command.upgrade(config, "0052_upload_job_access")
+                command.upgrade(config, "0053_upload_job_worker")
             else:
+                if target == "0050_upload_retry_backoff":
+                    command.upgrade(config, "0049_upload_queue_reconciliation")
                 command.upgrade(config, target)
+        if target in ("head", "0053_upload_job_worker"):
+            with cls.engine.begin() as connection:
+                connection.exec_driver_sql(
+                    "SET LOCAL ROLE vervfy_storage_lifecycle_owner"
+                )
+                connection.exec_driver_sql(
+                    "SELECT vervfy_storage.set_upload_jobs_maintenance(false)"
+                )
 
     @staticmethod
     def account_snapshot(connection):
@@ -1646,7 +1666,8 @@ class StagingPostgresTests(unittest.TestCase):
                         privilege in ("SELECT", "INSERT", "UPDATE")
                         or (privilege == "DELETE" and table in grants.CRUD_TABLES)
                     )
-                    and table not in grants.CACHE_TABLES,
+                    and table not in grants.CACHE_TABLES
+                    and table != "upload_jobs",
                     (table, privilege),
                 )
         rls_tables = set(
@@ -1794,3 +1815,2014 @@ class StagingPostgresTests(unittest.TestCase):
             executor="vervfy_storage_cleanup",
             worker="storage_cleanup_worker",
         )
+
+    def test_concurrent_upload_claimers_cannot_claim_the_same_job(self):
+        user_id = "queueclaim-user"
+        job_id = "queueclaim-job"
+
+        def claim(connection):
+            connection.exec_driver_sql("SET LOCAL ROLE storage_cleanup_worker")
+            return connection.execute(
+                sa.text("""
+                SELECT * FROM vervfy_storage.claim_upload_job(
+                    :lease_seconds,:max_attempts
+                )
+            """),
+                {"lease_seconds": 60, "max_attempts": 3},
+            ).mappings().one_or_none()
+
+        try:
+            with self.engine.begin() as connection:
+                connection.execute(
+                    sa.text("""
+                INSERT INTO users(id,username,username_key,password_hash,created_at)
+                VALUES (:id,:username,:username,'synthetic',1)
+            """),
+                    {"id": user_id, "username": "queueclaim-test"},
+                )
+                connection.execute(
+                    sa.text("""
+                INSERT INTO upload_jobs(id,user_id,filename,storage_path,created_at)
+                VALUES (:id,:user_id,'synthetic.mp3',NULL,1)
+            """),
+                    {"id": job_id, "user_id": user_id},
+                )
+            with self.engine.connect() as first, self.engine.connect() as second:
+                first_transaction = first.begin()
+                try:
+                    first_claim = claim(first)
+                    self.assertIsNotNone(first_claim)
+                    self.assertEqual(first_claim["job_id"], job_id)
+
+                    with second.begin():
+                        duplicate = claim(second)
+                    self.assertIsNone(duplicate)
+                    first_transaction.commit()
+
+                    with second.begin():
+                        duplicate = claim(second)
+                    self.assertIsNone(duplicate)
+                finally:
+                    if first_transaction.is_active:
+                        first_transaction.rollback()
+        finally:
+            with self.engine.begin() as connection:
+                connection.execute(
+                    sa.text("DELETE FROM upload_jobs WHERE id=:id"), {"id": job_id}
+                )
+                connection.execute(
+                    sa.text("DELETE FROM users WHERE id=:id"), {"id": user_id}
+                )
+
+    def test_expired_upload_claims_recover_and_exhaust_retries(self):
+        user_id = "queue-recovery-user"
+        job_id = "queue-recovery-job"
+
+        def claim(connection):
+            connection.exec_driver_sql("SET LOCAL ROLE storage_cleanup_worker")
+            return connection.execute(
+                sa.text("""
+                SELECT * FROM vervfy_storage.claim_upload_job(
+                    :lease_seconds,:max_attempts
+                )
+            """),
+                {"lease_seconds": 60, "max_attempts": 3},
+            ).mappings().one_or_none()
+
+        try:
+            with self.engine.begin() as connection:
+                connection.execute(
+                    sa.text("""
+                    INSERT INTO users(id,username,username_key,password_hash,created_at)
+                    VALUES (:id,:username,:username,'synthetic',1)
+                """),
+                    {"id": user_id, "username": "queue-recovery-test"},
+                )
+                connection.execute(
+                    sa.text("""
+                    INSERT INTO upload_jobs(id,user_id,filename,storage_path,created_at)
+                    VALUES (:id,:user_id,'synthetic.mp3',NULL,1)
+                """),
+                    {"id": job_id, "user_id": user_id},
+                )
+
+            with self.engine.connect() as connection:
+                with connection.begin():
+                    first = claim(connection)
+                self.assertIsNotNone(first)
+
+                with connection.begin():
+                    self.assertIsNone(claim(connection))
+
+                with connection.begin():
+                    connection.execute(
+                        sa.text("""
+                        UPDATE upload_jobs SET queue_lease_expires_at=0
+                        WHERE id=:id
+                    """),
+                        {"id": job_id},
+                    )
+                with connection.begin():
+                    second = claim(connection)
+                self.assertIsNotNone(second)
+                self.assertNotEqual(first["lease_token"], second["lease_token"])
+
+                with connection.begin():
+                    connection.exec_driver_sql(
+                        "SET LOCAL ROLE storage_cleanup_worker"
+                    )
+                    stale_release = connection.execute(
+                        sa.text("""
+                        SELECT vervfy_storage.release_upload_job_lease(
+                            :job_id,:user_id,:lease_token
+                        )
+                    """),
+                        {
+                            "job_id": job_id,
+                            "user_id": user_id,
+                            "lease_token": first["lease_token"],
+                        },
+                    ).scalar_one()
+                self.assertFalse(stale_release)
+
+                with connection.begin():
+                    connection.execute(
+                        sa.text("""
+                        UPDATE upload_jobs SET queue_lease_expires_at=0
+                        WHERE id=:id
+                    """),
+                        {"id": job_id},
+                    )
+                with connection.begin():
+                    third = claim(connection)
+                self.assertIsNotNone(third)
+                with connection.begin():
+                    attempts = connection.execute(
+                        sa.text("SELECT attempts FROM upload_jobs WHERE id=:id"),
+                        {"id": job_id},
+                    ).scalar_one()
+                self.assertEqual(attempts, 3)
+
+                with connection.begin():
+                    connection.execute(
+                        sa.text("""
+                        UPDATE upload_jobs SET queue_lease_expires_at=0
+                        WHERE id=:id
+                    """),
+                        {"id": job_id},
+                    )
+                with connection.begin():
+                    self.assertIsNone(claim(connection))
+                with connection.begin():
+                    state = connection.execute(
+                        sa.text("""
+                    SELECT status,attempts,queue_attempts,queue_lease_token
+                    FROM upload_jobs WHERE id=:id
+                """),
+                        {"id": job_id},
+                    ).one()
+                self.assertEqual(tuple(state[:3]), ("failed", 3, 3))
+                self.assertIsNone(state.queue_lease_token)
+        finally:
+            with self.engine.begin() as connection:
+                connection.execute(
+                    sa.text("DELETE FROM upload_jobs WHERE id=:id"), {"id": job_id}
+                )
+                connection.execute(
+                    sa.text("DELETE FROM users WHERE id=:id"), {"id": user_id}
+                )
+
+    def test_upload_retry_schedule_blocks_claim_until_backoff_expires(self):
+        user_id = "queue-backoff-user"
+        job_id = "queue-backoff-job"
+
+        def claim(connection):
+            connection.exec_driver_sql("SET LOCAL ROLE storage_cleanup_worker")
+            return connection.execute(
+                sa.text("""
+                SELECT * FROM vervfy_storage.claim_upload_job(
+                    :lease_seconds,:max_attempts
+                )
+            """),
+                {"lease_seconds": 60, "max_attempts": 3},
+            ).mappings().one_or_none()
+
+        try:
+            with self.engine.begin() as connection:
+                connection.execute(
+                    sa.text("""
+                    INSERT INTO users(id,username,username_key,password_hash,created_at)
+                    VALUES (:id,:username,:username,'synthetic',1)
+                """),
+                    {"id": user_id, "username": "queue-backoff-test"},
+                )
+                connection.execute(
+                    sa.text("""
+                    INSERT INTO upload_jobs(id,user_id,filename,storage_path,created_at)
+                    VALUES (:id,:user_id,'synthetic.mp3',NULL,1)
+                """),
+                    {"id": job_id, "user_id": user_id},
+                )
+
+            with self.engine.connect() as connection:
+                with connection.begin():
+                    first = claim(connection)
+                self.assertIsNotNone(first)
+                with connection.begin():
+                    connection.execute(
+                        sa.text("""
+                        UPDATE upload_jobs SET
+                            queue_lease_token=NULL,
+                            queue_lease_expires_at=NULL,
+                            retry_not_before=
+                                EXTRACT(EPOCH FROM clock_timestamp())+3600
+                        WHERE id=:id
+                    """),
+                        {"id": job_id},
+                    )
+                with connection.begin():
+                    self.assertIsNone(claim(connection))
+                with connection.begin():
+                    connection.execute(
+                        sa.text("""
+                        UPDATE upload_jobs SET retry_not_before=0
+                        WHERE id=:id
+                    """),
+                        {"id": job_id},
+                    )
+                with connection.begin():
+                    second = claim(connection)
+                self.assertIsNotNone(second)
+                self.assertNotEqual(first["lease_token"], second["lease_token"])
+                with connection.begin():
+                    values = connection.execute(
+                        sa.text("""
+                        SELECT attempts,retry_not_before
+                        FROM upload_jobs WHERE id=:id
+                    """),
+                        {"id": job_id},
+                    ).one()
+                self.assertEqual(values.attempts, 2)
+                self.assertIsNone(values.retry_not_before)
+        finally:
+            with self.engine.begin() as connection:
+                connection.execute(
+                    sa.text("DELETE FROM upload_jobs WHERE id=:id"), {"id": job_id}
+                )
+                connection.execute(
+                    sa.text("DELETE FROM users WHERE id=:id"), {"id": user_id}
+                )
+
+    def test_abandoned_upload_reuse_is_tenant_scoped_and_mismatches_are_quarantined(self):
+        digest = "a" * 64
+        object_id = None
+        self.c.execute(
+            sa.text("""
+            INSERT INTO vervfy_storage.namespaces(
+                id,namespace_id,environment,endpoint,bucket,physical_cleanup_enabled
+            ) VALUES (
+                1,'00000000-0000-4000-8000-000000000051',
+                'disposable-test','https://vervfy.invalid','synthetic',false
+            )
+        """)
+        )
+        self.sql("SET LOCAL ROLE app_runtime")
+        self.sql("SELECT set_config('app.current_user_id','a',true)")
+        allocation = self.c.execute(
+            sa.text("""
+            SELECT * FROM vervfy_storage.reserve_sized_upload_object(
+                'audio','mp3',9,:digest,1000
+            )
+        """),
+            {"digest": digest},
+        ).one()
+        object_id = allocation.object_id
+        self.c.execute(
+            sa.text("SELECT vervfy_storage.request_cleanup(:id)"),
+            {"id": object_id},
+        )
+        self.c.execute(
+            sa.text("""
+            SELECT vervfy_storage.advance_upload(:id,:token,'uploading')
+        """),
+            {"id": object_id, "token": allocation.upload_token},
+        )
+        self.c.execute(
+            sa.text("""
+            SELECT vervfy_storage.advance_upload(:id,:token,'hold')
+        """),
+            {"id": object_id, "token": allocation.upload_token},
+        )
+        self.sql("RESET ROLE")
+        self.c.execute(
+            sa.text("""
+            UPDATE vervfy_storage.objects SET
+                created_at=clock_timestamp()-interval '11 minutes'
+            WHERE id=:id
+        """),
+            {"id": object_id},
+        )
+
+        self.sql("SET LOCAL ROLE app_runtime")
+        self.sql("SELECT set_config('app.current_user_id','b',true)")
+        self.assertIsNone(
+            self.c.execute(
+                sa.text("""
+                    SELECT * FROM vervfy_storage.reuse_upload_reservation(
+                        'audio','mp3',9,:digest
+                    )
+                """),
+                {"digest": digest},
+            ).one_or_none()
+        )
+        self.sql("SELECT set_config('app.current_user_id','a',true)")
+        reused = self.c.execute(
+            sa.text("""
+                SELECT * FROM vervfy_storage.reuse_upload_reservation(
+                    'audio','mp3',9,:digest
+                )
+            """),
+            {"digest": digest},
+        ).one()
+        self.assertEqual(reused.object_id, object_id)
+        self.assertIsNone(
+            self.c.execute(
+                sa.text("""
+                    SELECT * FROM vervfy_storage.reuse_upload_reservation(
+                        'audio','mp3',9,:digest
+                    )
+                """),
+                {"digest": digest},
+            ).one_or_none()
+        )
+        self.c.execute(
+            sa.text("""
+                SELECT vervfy_storage.mark_upload_mismatch(:id,:token)
+            """),
+            {"id": object_id, "token": reused.upload_token},
+        )
+        self.sql("RESET ROLE")
+        state = self.c.execute(
+            sa.text("""
+            SELECT state,integrity_state,upload_verified
+            FROM vervfy_storage.objects WHERE id=:id
+        """),
+            {"id": object_id},
+        ).one()
+        self.assertEqual(tuple(state), ("hold", "mismatch", False))
+        self.sql("SET LOCAL ROLE app_runtime")
+        self.sql("SELECT set_config('app.current_user_id','a',true)")
+        self.assertIsNone(
+            self.c.execute(
+                sa.text("""
+                    SELECT * FROM vervfy_storage.reuse_upload_reservation(
+                        'audio','mp3',9,:digest
+                    )
+                """),
+                {"digest": digest},
+            ).one_or_none()
+        )
+
+    def test_recording_completion_does_not_verify_objects_without_expected_digest(self):
+        digest = "a" * 64
+        self.c.execute(
+            sa.text("""
+            INSERT INTO vervfy_storage.namespaces(
+                id,namespace_id,environment,endpoint,bucket,physical_cleanup_enabled
+            ) VALUES (
+                1,'00000000-0000-4000-8000-000000000052',
+                'disposable-test','https://vervfy.invalid','synthetic',false
+            )
+        """)
+        )
+        self.sql("SELECT set_config('app.current_user_id','a',true)")
+
+        cases = (
+            ("uploading", False, None, "unknown"),
+            ("ready", True, None, "unknown"),
+            ("uploading", False, digest, "verified"),
+        )
+        for index, (object_state, upload_verified, expected_digest, expected_integrity) in enumerate(cases):
+            object_id = uuid.uuid4()
+            reservation_token = uuid.uuid4()
+            lease_token = uuid.uuid4()
+            content_id = f"legacy-digest-case-{index}"
+            object_path = f"recordings/{content_id}.mp3"
+            self.c.execute(
+                sa.text("""
+                INSERT INTO vervfy_storage.objects(
+                    id,namespace_id,tenant_id,path,kind,classification,state,
+                    reservation_token,upload_verified,reserved_bytes,
+                    expected_sha256,integrity_state
+                ) VALUES (
+                    :object_id,1,'a',:path,'audio','managed',:state,
+                    :reservation_token,:upload_verified,9,:expected_digest,'unknown'
+                )
+            """),
+                {
+                    "object_id": object_id,
+                    "path": object_path,
+                    "state": object_state,
+                    "reservation_token": reservation_token,
+                    "upload_verified": upload_verified,
+                    "expected_digest": expected_digest,
+                },
+            )
+            self.c.execute(
+                sa.text("""
+                INSERT INTO vervfy_storage.recording_claims(
+                    tenant_id,content_id,title,artist,duration,state,provider_id,
+                    object_id,object_path,reservation_token,size_bytes,sha256,
+                    content_type,lease_token,lease_expires_at
+                ) VALUES (
+                    'a',:content_id,'title','artist',1,'uploaded','supabase',
+                    :object_id,:path,:reservation_token,9,:digest,'audio/mpeg',
+                    :lease_token,clock_timestamp()+interval '10 minutes'
+                )
+            """),
+                {
+                    "content_id": content_id,
+                    "object_id": object_id,
+                    "path": object_path,
+                    "reservation_token": reservation_token,
+                    "digest": digest,
+                    "lease_token": lease_token,
+                },
+            )
+
+            self.c.execute(
+                sa.text(
+                    "SELECT vervfy_storage.complete_recording_storage"
+                    "(:content_id,:lease_token)"
+                ),
+                {"content_id": content_id, "lease_token": lease_token},
+            )
+            result = self.c.execute(
+                sa.text("""
+                SELECT state,upload_verified,expected_sha256,integrity_state
+                FROM vervfy_storage.objects WHERE id=:object_id
+            """),
+                {"object_id": object_id},
+            ).one()
+            self.assertEqual(
+                tuple(result),
+                (
+                    "ready",
+                    True,
+                    expected_digest,
+                    expected_integrity,
+                ),
+            )
+
+    def test_phase5_schema_security_contracts(self):
+        from scripts import production_migration as production_runner
+
+        version = self.c.exec_driver_sql(
+            "SELECT version_num FROM alembic_version"
+        ).scalar_one()
+        self.assertEqual(version, HEAD)
+
+        columns = set(
+            self.c.exec_driver_sql("""
+                SELECT table_schema||'.'||table_name||'.'||column_name
+                FROM information_schema.columns
+                WHERE (table_schema='public' AND table_name='upload_jobs'
+                       AND column_name='retry_not_before')
+                   OR (table_schema='vervfy_storage' AND table_name='objects'
+                       AND column_name IN (
+                           'expected_sha256','integrity_state',
+                           'reconcile_lease_until'
+                       ))
+            """).scalars()
+        )
+        self.assertEqual(
+            columns,
+            {
+                "public.upload_jobs.retry_not_before",
+                "vervfy_storage.objects.expected_sha256",
+                "vervfy_storage.objects.integrity_state",
+                "vervfy_storage.objects.reconcile_lease_until",
+            },
+        )
+
+        indexes = self.c.exec_driver_sql("""
+            SELECT index.relname, index_class.indisvalid,
+                   pg_catalog.pg_get_indexdef(index_class.indexrelid)
+            FROM pg_catalog.pg_index AS index_class
+            JOIN pg_catalog.pg_class AS index
+              ON index.oid=index_class.indexrelid
+            WHERE index.relname IN (
+                'ix_upload_jobs_queue_recovery',
+                'ix_storage_objects_reconciliation'
+            )
+        """).all()
+        self.assertEqual(len(indexes), 2)
+        self.assertTrue(all(row.indisvalid for row in indexes))
+        self.assertIn(
+            "retry_not_before",
+            next(row[2] for row in indexes
+                 if row.relname == "ix_upload_jobs_queue_recovery"),
+        )
+        self.assertIn(
+            "expected_sha256",
+            next(row[2] for row in indexes
+                 if row.relname == "ix_storage_objects_reconciliation"),
+        )
+
+        constraints = set(
+            self.c.exec_driver_sql("""
+                SELECT conname
+                FROM pg_catalog.pg_constraint
+                WHERE conname IN (
+                    'ck_upload_jobs_retry_not_before',
+                    'ck_storage_objects_expected_sha256',
+                    'ck_storage_objects_integrity_state'
+                ) AND convalidated
+            """).scalars()
+        )
+        self.assertEqual(
+            constraints,
+            {
+                "ck_upload_jobs_retry_not_before",
+                "ck_storage_objects_expected_sha256",
+                "ck_storage_objects_integrity_state",
+            },
+        )
+
+        rls = self.c.exec_driver_sql("""
+            SELECT n.nspname,c.relname,c.relrowsecurity,c.relforcerowsecurity
+            FROM pg_catalog.pg_class AS c
+            JOIN pg_catalog.pg_namespace AS n ON n.oid=c.relnamespace
+            WHERE (n.nspname='public' AND c.relname='upload_jobs')
+               OR (n.nspname='vervfy_storage' AND c.relname='objects')
+        """).all()
+        self.assertEqual(len(rls), 2)
+        self.assertTrue(
+            all(row.relrowsecurity and row.relforcerowsecurity for row in rls)
+        )
+
+        self.assertTrue(
+            self.c.exec_driver_sql("""
+                SELECT pg_catalog.has_column_privilege(
+                    'vervfy_storage_lifecycle_owner',
+                    'public.upload_jobs','retry_not_before','UPDATE'
+                ) AND NOT pg_catalog.has_table_privilege(
+                    'storage_cleanup_worker','public.upload_jobs',
+                    'SELECT,INSERT,UPDATE,DELETE'
+                ) AND pg_catalog.has_function_privilege(
+                    'storage_cleanup_worker',
+                    'vervfy_storage.claim_upload_job(integer,integer)','EXECUTE'
+                ) AND NOT pg_catalog.has_function_privilege(
+                    'app_runtime',
+                    'vervfy_storage.claim_upload_job(integer,integer)','EXECUTE'
+                )
+            """).scalar_one()
+        )
+
+        reconciliation_functions = self.c.exec_driver_sql("""
+            SELECT pg_catalog.pg_get_userbyid(p.proowner),
+                   p.prosecdef,
+                   p.proconfig,
+                   pg_catalog.has_function_privilege(
+                       'app_runtime',p.oid,'EXECUTE'
+                   ),
+                   COALESCE(bool_or(
+                       acl.grantee=0 AND acl.privilege_type='EXECUTE'
+                   ),false),
+                   COALESCE(bool_or(acl.grantee IN (
+                       'anon'::regrole,'authenticated'::regrole,
+                       'service_role'::regrole
+                   ) AND acl.privilege_type='EXECUTE'),false)
+            FROM pg_catalog.pg_proc AS p
+            JOIN pg_catalog.pg_namespace AS n ON n.oid=p.pronamespace
+            LEFT JOIN LATERAL pg_catalog.aclexplode(
+                COALESCE(
+                    p.proacl,pg_catalog.acldefault('f'::"char",p.proowner)
+                )
+            ) AS acl ON true
+            WHERE n.nspname='vervfy_storage'
+              AND p.proname IN (
+                  'reserve_sized_upload_object',
+                  'reuse_upload_reservation',
+                  'bind_upload_digest',
+                  'mark_upload_mismatch'
+              )
+            GROUP BY p.oid
+        """).all()
+        self.assertEqual(len(reconciliation_functions), 4)
+        self.assertTrue(
+            all(
+                row[0] == "vervfy_storage_lifecycle_owner"
+                and row[1]
+                and tuple(row[2] or ()) == ("search_path=pg_catalog, pg_temp",)
+                and row[3]
+                and not row[4]
+                and not row[5]
+                for row in reconciliation_functions
+            )
+        )
+
+        security_snapshot = production_runner._upload_recovery_security_snapshot(
+            self.c
+        )
+        data_snapshot = tuple(
+            self.c.exec_driver_sql("""
+                SELECT
+                    (SELECT count(*) FROM public.upload_jobs),
+                    (SELECT count(*) FROM vervfy_storage.objects),
+                    (SELECT count(*) FROM vervfy_storage.recording_claims),
+                    (SELECT coalesce(sum(reserved_bytes),0)
+                     FROM vervfy_storage.objects)
+            """).one()
+        )
+        self.c.exec_driver_sql("SET LOCAL ROLE vervfy_storage_lifecycle_owner")
+        self.c.execute(
+            sa.text("SELECT vervfy_storage.set_upload_jobs_maintenance(true)")
+        )
+        self.c.exec_driver_sql("RESET ROLE")
+        production_runner._verify_upload_recovery_postflight(
+            self.c,
+            security_snapshot,
+            data_snapshot,
+            target_revision="0053_upload_job_worker",
+        )
+        self.c.exec_driver_sql("SET LOCAL ROLE vervfy_storage_lifecycle_owner")
+        self.c.execute(
+            sa.text("SELECT vervfy_storage.set_upload_jobs_maintenance(false)")
+        )
+        self.c.exec_driver_sql("RESET ROLE")
+
+    def test_0051_downgrade_is_rejected_without_changing_database(self):
+        before = self.c.exec_driver_sql("""
+            SELECT
+                (SELECT version_num FROM alembic_version),
+                (SELECT count(*) FROM information_schema.columns
+                 WHERE table_schema='vervfy_storage' AND table_name='objects'
+                   AND column_name IN (
+                       'expected_sha256','integrity_state',
+                       'reconcile_lease_until'
+                   ))
+        """).one()
+        with patch.dict(
+            os.environ,
+            {
+                "DATABASE_URL": self.migration_url,
+                "MIGRATION_DATABASE_URL": self.migration_url,
+            },
+        ), self.assertRaisesRegex(RuntimeError, "forward-only"):
+            command.downgrade(
+                Config(str(ROOT / "alembic.ini")),
+                "0050_upload_retry_backoff",
+            )
+        after = self.c.exec_driver_sql("""
+            SELECT
+                (SELECT version_num FROM alembic_version),
+                (SELECT count(*) FROM information_schema.columns
+                 WHERE table_schema='vervfy_storage' AND table_name='objects'
+                   AND column_name IN (
+                       'expected_sha256','integrity_state',
+                       'reconcile_lease_until'
+                   ))
+        """).one()
+        self.assertEqual(after, before)
+
+    def test_0053_upload_job_access_is_function_only_and_fenced_by_tenant_and_lease(self):
+        from sqlalchemy import text
+
+        self.c.execute(
+            text("""
+                INSERT INTO vervfy_storage.namespaces(
+                    id,namespace_id,environment,endpoint,bucket,physical_cleanup_enabled
+                ) VALUES (
+                    1,:namespace_id,'disposable-test',
+                    'https://vervfy.invalid','synthetic',false
+                )
+            """),
+            {"namespace_id": str(uuid.uuid4())},
+        )
+
+        def create_job(job_id, created_at, digest):
+            self.sql("SET LOCAL ROLE app_runtime")
+            self.sql("SELECT set_config('app.current_user_id','a',true)")
+            allocation = self.c.execute(
+                text("""
+                    SELECT * FROM vervfy_storage.reserve_sized_upload_object(
+                        'staged-audio','mp3',9,:digest,1000000
+                    )
+                """),
+                {"digest": digest},
+            ).one()
+            self.c.execute(
+                text("""
+                    SELECT vervfy_storage.advance_upload(:object_id,:token,'uploading')
+                """),
+                {"object_id": allocation.object_id, "token": allocation.upload_token},
+            )
+            self.c.execute(
+                text("""
+                    SELECT vervfy_storage.advance_upload(:object_id,:token,'ready')
+                """),
+                {"object_id": allocation.object_id, "token": allocation.upload_token},
+            )
+            self.c.execute(
+                text("""
+                    SELECT vervfy_storage.create_upload_job(
+                        :job_id,:filename,:path,:created_at
+                    )
+                """),
+                {
+                    "job_id": job_id,
+                    "filename": f"{job_id}.mp3",
+                    "path": allocation.object_path,
+                    "created_at": created_at,
+                },
+            )
+            self.sql("RESET ROLE")
+            return allocation.object_path
+
+        first_path = create_job("job0052a", 10, "a" * 64)
+        create_job("job0052b", 20, "b" * 64)
+        create_job("job0052c", 30, "c" * 64)
+        media_version = self.c.execute(
+            text("SELECT media_version FROM tracks WHERE id='embedded'")
+        ).scalar_one()
+        self.c.execute(
+            text("""
+                UPDATE public.upload_jobs SET
+                    status='completed',track_id='embedded',storage_path=NULL,
+                    cover_data=decode('010203','hex'),processing_token=:media_version
+                WHERE id='job0052c'
+            """),
+            {"media_version": media_version},
+        )
+
+        self.sql("SET LOCAL ROLE app_runtime")
+        self.sql("SELECT set_config('app.current_user_id','a',true)")
+        status = self.c.execute(
+            text("""
+                SELECT * FROM vervfy_storage.get_upload_job_status('job0052a')
+            """)
+        ).mappings().one()
+        self.assertEqual((status["id"], status["status"]), ("job0052a", "pending"))
+
+        self.sql("SELECT set_config('app.current_user_id','b',true)")
+        self.assertIsNone(
+            self.c.execute(
+                text("""
+                    SELECT * FROM vervfy_storage.get_upload_job_status('job0052a')
+                """)
+            ).mappings().first()
+        )
+        with self.assertRaises(DBAPIError), self.c.begin_nested():
+            self.c.execute(
+                text("""
+                        SELECT vervfy_storage.create_upload_job(
+                            'job0052x','foreign.mp3',:path,40
+                        )
+                    """),
+                {"path": first_path},
+            )
+
+        self.sql("SELECT set_config('app.current_user_id','a',true)")
+        for statement in (
+            "SELECT id FROM public.upload_jobs WHERE id='job0052a'",
+            """
+                INSERT INTO public.upload_jobs(
+                    id,user_id,filename,storage_path,created_at
+                ) VALUES ('job0052x','a','direct.mp3',:path,40)
+            """,
+            "UPDATE public.upload_jobs SET retry_not_before=0 WHERE id='job0052a'",
+        ):
+            with self.assertRaises(DBAPIError), self.c.begin_nested():
+                self.c.execute(text(statement), {"path": first_path})
+
+        self.assertFalse(
+            self.c.execute(
+                text("""
+                    SELECT pg_catalog.has_table_privilege(
+                        'app_runtime','public.upload_jobs',
+                        'SELECT,INSERT,UPDATE,DELETE'
+                    ) OR pg_catalog.has_any_column_privilege(
+                        'app_runtime','public.upload_jobs','SELECT,INSERT,UPDATE'
+                    )
+                """)
+            ).scalar_one()
+        )
+
+        with self.assertRaises(DBAPIError), self.c.begin_nested():
+            self.c.execute(
+                text("""
+                        SELECT * FROM vervfy_storage.claim_upload_job(90,3)
+                    """)
+            )
+        self.sql("RESET ROLE")
+        self.sql("SET LOCAL ROLE storage_cleanup_worker")
+
+        def claim_next():
+            return self.c.execute(
+                text("""
+                    SELECT job_id,user_id,lease_token,processing_token,status
+                    FROM vervfy_storage.claim_upload_job(90,3)
+                """)
+            ).mappings().one()
+
+        first_claim = claim_next()
+        self.assertEqual(first_claim["job_id"], "job0052a")
+        with self.assertRaises(DBAPIError), self.c.begin_nested():
+            self.c.execute(
+                text("""
+                    SELECT * FROM vervfy_storage.get_claimed_upload_job(
+                        :job_id,:user_id,:lease_token,:processing_token,:status
+                    )
+                """),
+                first_claim,
+            )
+        with self.assertRaises(DBAPIError), self.c.begin_nested():
+            self.c.execute(
+                text("SELECT id FROM public.upload_jobs WHERE id='job0052a'")
+            )
+        with self.assertRaises(DBAPIError), self.c.begin_nested():
+            self.c.execute(
+                text("UPDATE public.upload_jobs SET status='failed' WHERE id='job0052a'")
+            )
+        with self.assertRaises(DBAPIError), self.c.begin_nested():
+            self.c.execute(
+                text("""
+                        SELECT * FROM vervfy_storage.get_upload_job_status('job0052a')
+                    """)
+            )
+
+        self.sql("RESET ROLE")
+        self.sql("SET LOCAL ROLE app_runtime")
+        self.sql("SELECT set_config('app.current_user_id','a',true)")
+        self.assertTrue(
+            self.c.execute(
+                text("""
+                    SELECT count(*)=1
+                    FROM vervfy_storage.get_claimed_upload_job(
+                        :job_id,:user_id,:lease_token,:processing_token,:status
+                    )
+                """),
+                first_claim,
+            ).scalar_one()
+        )
+        self.assertTrue(
+            self.c.execute(
+                text("""
+                    SELECT vervfy_storage.validate_upload_job_claim(
+                        :job_id,:user_id,:lease_token,:processing_token
+                    )
+                """),
+                first_claim,
+            ).scalar_one()
+        )
+        self.assertTrue(
+            self.c.execute(
+                text("""
+                    SELECT vervfy_storage.complete_upload_job(
+                        :job_id,:user_id,:lease_token,:processing_token,
+                        'embedded',NULL
+                    )
+                """),
+                first_claim,
+            ).scalar_one()
+        )
+        self.sql("RESET ROLE")
+        self.sql("SET LOCAL ROLE storage_cleanup_worker")
+        self.assertTrue(
+            self.c.execute(
+                text("""
+                    SELECT vervfy_storage.release_upload_job_lease(
+                        :job_id,:user_id,:lease_token
+                    )
+                """),
+                first_claim,
+            ).scalar_one()
+        )
+
+        retry_claim = claim_next()
+        self.assertEqual(retry_claim["job_id"], "job0052b")
+        self.sql("RESET ROLE")
+        self.sql("SET LOCAL ROLE app_runtime")
+        self.sql("SELECT set_config('app.current_user_id','a',true)")
+        self.assertEqual(
+            self.c.execute(
+                text("""
+                    SELECT vervfy_storage.record_upload_job_failure(
+                        :job_id,:user_id,:lease_token,:processing_token,3
+                    )
+                """),
+                retry_claim,
+            ).scalar_one(),
+            "retry",
+        )
+
+        self.sql("RESET ROLE")
+        self.sql("SET LOCAL ROLE storage_cleanup_worker")
+        artwork_claim = claim_next()
+        self.assertEqual(artwork_claim["job_id"], "job0052c")
+        self.sql("RESET ROLE")
+        self.sql("SET LOCAL ROLE app_runtime")
+        self.sql("SELECT set_config('app.current_user_id','a',true)")
+        artwork = self.c.execute(
+            text("""
+                SELECT * FROM vervfy_storage.get_claimed_upload_job(
+                    :job_id,:user_id,:lease_token,:processing_token,:status
+                )
+            """),
+            artwork_claim,
+        ).mappings().one()
+        self.assertEqual(artwork["filename"], "job0052c.mp3")
+        self.assertEqual(artwork["track_id"], "embedded")
+        self.assertEqual(bytes(artwork["cover_data"]), b"\x01\x02\x03")
+        self.assertIsNone(artwork["retry_not_before"])
+        self.assertTrue(
+            self.c.execute(
+                text("""
+                    SELECT vervfy_storage.set_upload_job_artwork_error(
+                        :job_id,:user_id,:lease_token,:processing_token,
+                        :track_id,'decode_failed'
+                    )
+                """),
+                {**artwork_claim, "track_id": "embedded"},
+            ).scalar_one()
+        )
+        self.assertTrue(
+            self.c.execute(
+                text("""
+                    SELECT vervfy_storage.finish_upload_job_artwork(
+                        :job_id,:user_id,:lease_token,:processing_token,
+                        :track_id,:cover_data
+                    )
+                """),
+                {
+                    **artwork_claim,
+                    "track_id": "embedded",
+                    "cover_data": bytes(artwork["cover_data"]),
+                },
+            ).scalar_one()
+        )
+
+        self.sql("RESET ROLE")
+        self.sql("SET LOCAL ROLE migration_owner")
+        retry = self.c.execute(
+            text("""
+                SELECT status,retry_not_before
+                FROM public.upload_jobs WHERE id='job0052b'
+            """)
+        ).one()
+        self.assertEqual(retry.status, "processing")
+        self.assertIsNotNone(retry.retry_not_before)
+
+    def test_0052_downgrade_is_forward_only(self):
+        with patch.dict(
+            os.environ,
+            {
+                "DATABASE_URL": self.migration_url,
+                "MIGRATION_DATABASE_URL": self.migration_url,
+            },
+        ), self.assertRaisesRegex(RuntimeError, "forward-only"):
+            command.downgrade(
+                Config(str(ROOT / "alembic.ini")),
+                "0051_supabase_upload_recon",
+            )
+
+
+class RetryBackoffDowngradePostgresTests(unittest.TestCase):
+    migration_target = "0050_upload_retry_backoff"
+    account_snapshot = staticmethod(StagingPostgresTests.account_snapshot)
+
+    @classmethod
+    def setUpClass(cls):
+        StagingPostgresTests.setUpClass.__func__(cls)
+
+    def test_0050_pre_0051_replaced_function_privileges_are_exact(self):
+        signatures = (
+            "vervfy_storage.advance_upload(uuid,uuid,text)",
+            "vervfy_storage.complete_recording_storage(text,uuid)",
+        )
+        with self.engine.connect() as connection, connection.begin():
+            connection.exec_driver_sql("SET TRANSACTION READ ONLY")
+            connection.exec_driver_sql("SET LOCAL ROLE migration_owner")
+            rows = connection.execute(
+                sa.text("""
+                    SELECT pg_catalog.pg_get_userbyid(function.proowner) AS owner,
+                           function.prosecdef AS security_definer,
+                           function.proconfig,
+                           COALESCE(bool_or(
+                               acl.grantee=0 AND acl.privilege_type='EXECUTE'
+                           ),false) AS public_execute,
+                           array_agg(DISTINCT role.rolname ORDER BY role.rolname)
+                               FILTER (
+                                   WHERE NOT role.rolsuper
+                                     AND pg_catalog.has_function_privilege(
+                                         role.oid,function.oid,'EXECUTE'
+                                     )
+                               ) AS effective_roles
+                    FROM unnest(CAST(:signatures AS regprocedure[]))
+                         AS wanted(signature)
+                    JOIN pg_catalog.pg_proc AS function
+                      ON function.oid=wanted.signature
+                    CROSS JOIN pg_catalog.pg_roles AS role
+                    LEFT JOIN LATERAL pg_catalog.aclexplode(
+                        COALESCE(
+                            function.proacl,
+                            pg_catalog.acldefault('f'::"char",function.proowner)
+                        )
+                    ) AS acl ON true
+                    GROUP BY function.oid
+                """),
+                {"signatures": list(signatures)},
+            ).mappings().all()
+
+            self.assertEqual(len(rows), len(signatures))
+            for row in rows:
+                self.assertEqual(row["owner"], "vervfy_storage_lifecycle_owner")
+                self.assertTrue(row["security_definer"])
+                self.assertEqual(
+                    tuple(row["proconfig"] or ()),
+                    ("search_path=pg_catalog, pg_temp",),
+                )
+                self.assertFalse(row["public_execute"])
+                self.assertEqual(
+                    sorted(row["effective_roles"]),
+                    ["app_runtime", "vervfy_storage_lifecycle_owner"],
+                )
+
+    def test_0050_downgrade_is_rejected_without_changing_database(self):
+        before = self.engine.connect()
+        self.addCleanup(before.close)
+        version = before.exec_driver_sql(
+            "SELECT version_num FROM alembic_version"
+        ).scalar_one()
+        self.assertEqual(version, "0050_upload_retry_backoff")
+        self.assertTrue(
+            before.exec_driver_sql("""
+                SELECT EXISTS(
+                    SELECT 1 FROM information_schema.columns
+                    WHERE table_schema='public' AND table_name='upload_jobs'
+                      AND column_name='retry_not_before'
+                )
+            """).scalar_one()
+        )
+
+        with patch.dict(
+            os.environ,
+            {
+                "DATABASE_URL": self.migration_url,
+                "MIGRATION_DATABASE_URL": self.migration_url,
+            },
+        ), self.assertRaisesRegex(RuntimeError, "forward-only"):
+            command.downgrade(
+                Config(str(ROOT / "alembic.ini")),
+                "0049_upload_queue_reconciliation",
+            )
+
+        with self.engine.connect() as connection:
+            self.assertEqual(
+                connection.exec_driver_sql(
+                    "SELECT version_num FROM alembic_version"
+                ).scalar_one(),
+                "0050_upload_retry_backoff",
+            )
+            self.assertTrue(
+                connection.exec_driver_sql("""
+                    SELECT EXISTS(
+                        SELECT 1 FROM information_schema.columns
+                        WHERE table_schema='public' AND table_name='upload_jobs'
+                          AND column_name='retry_not_before'
+                    )
+                """).scalar_one()
+            )
+
+    def test_0051_removes_runtime_grant_option_and_unintended_grantees(self):
+        signatures = (
+            "vervfy_storage.advance_upload(uuid,uuid,text)",
+            "vervfy_storage.complete_recording_storage(text,uuid)",
+        )
+        role = "upload_acl_intruder_0051"
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql(f"CREATE ROLE {role} NOLOGIN")
+            connection.exec_driver_sql(
+                "SET LOCAL ROLE vervfy_storage_lifecycle_owner"
+            )
+            for signature in signatures:
+                connection.exec_driver_sql(
+                    f"GRANT EXECUTE ON FUNCTION {signature} "
+                    "TO app_runtime WITH GRANT OPTION"
+                )
+                connection.exec_driver_sql(
+                    f"GRANT EXECUTE ON FUNCTION {signature} "
+                    f"TO {role} WITH GRANT OPTION"
+                )
+
+        with patch.dict(
+            os.environ,
+            {
+                "DATABASE_URL": self.migration_url,
+                "MIGRATION_DATABASE_URL": self.migration_url,
+            },
+        ):
+            command.upgrade(
+                Config(str(ROOT / "alembic.ini")),
+                "0051_supabase_upload_recon",
+            )
+
+        verifier = migration("0051_supabase_upload_reconciliation.py")
+        with self.engine.connect() as connection, connection.begin():
+            verifier._validate_replaced_function_acls(connection)
+            rows = connection.execute(
+                sa.text("""
+                    SELECT signature::regprocedure::text AS signature,
+                           COALESCE(role.rolname,'PUBLIC') AS grantee,
+                           acl.privilege_type,
+                           acl.is_grantable
+                    FROM unnest(CAST(:signatures AS regprocedure[]))
+                         AS wanted(signature)
+                    JOIN pg_catalog.pg_proc AS function
+                      ON function.oid=signature
+                    CROSS JOIN LATERAL pg_catalog.aclexplode(
+                        COALESCE(
+                            function.proacl,
+                            pg_catalog.acldefault('f'::"char",function.proowner)
+                        )
+                    ) AS acl
+                    LEFT JOIN pg_catalog.pg_roles AS role ON role.oid=acl.grantee
+                    WHERE acl.grantee IS DISTINCT FROM function.proowner
+                """),
+                {"signatures": list(signatures)},
+            ).all()
+            self.assertEqual(
+                {
+                    (row.signature, row.grantee, row.privilege_type, row.is_grantable)
+                    for row in rows
+                },
+                {
+                    (signature, "app_runtime", "EXECUTE", False)
+                    for signature in signatures
+                },
+            )
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql(f"DROP ROLE {role}")
+
+
+class UploadJob0053AclMigrationTests(unittest.TestCase):
+    migration_target = "0052_upload_job_access"
+    account_snapshot = staticmethod(StagingPostgresTests.account_snapshot)
+
+    @classmethod
+    def setUpClass(cls):
+        StagingPostgresTests.setUpClass.__func__(cls)
+
+    def test_0053_removes_grant_options_and_unexpected_processing_grantees(self):
+        from scripts.upload_job_security import (
+            UPLOAD_JOB_PROCESSING_SIGNATURES,
+            verify_upload_job_processing_acl,
+            verify_upload_job_writer_gate,
+        )
+
+        role = "upload_acl_intruder_0053"
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql(f"CREATE ROLE {role} NOLOGIN")
+            connection.exec_driver_sql(
+                "SET LOCAL ROLE vervfy_storage_lifecycle_owner"
+            )
+            for signature in UPLOAD_JOB_PROCESSING_SIGNATURES:
+                connection.exec_driver_sql(
+                    f"GRANT EXECUTE ON FUNCTION {signature} "
+                    "TO app_runtime WITH GRANT OPTION"
+                )
+                connection.exec_driver_sql(
+                    f"GRANT EXECUTE ON FUNCTION {signature} "
+                    f"TO {role} WITH GRANT OPTION"
+                )
+
+        with patch.dict(
+            os.environ,
+            {
+                "DATABASE_URL": self.migration_url,
+                "MIGRATION_DATABASE_URL": self.migration_url,
+            },
+        ):
+            command.upgrade(
+                Config(str(ROOT / "alembic.ini")),
+                "0053_upload_job_worker",
+            )
+
+        with self.engine.begin() as connection:
+            verify_upload_job_processing_acl(connection, worker_execute=False)
+            verify_upload_job_writer_gate(connection, maintenance_active=True)
+            connection.exec_driver_sql(
+                "SET LOCAL ROLE vervfy_storage_lifecycle_owner"
+            )
+            connection.exec_driver_sql(
+                "SELECT vervfy_storage.set_upload_jobs_maintenance(false)"
+            )
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql(f"DROP ROLE {role}")
+
+
+class UploadRecoveryProductionPreflightTests(unittest.TestCase):
+    migration_target = "0049_upload_queue_reconciliation"
+    account_snapshot = staticmethod(StagingPostgresTests.account_snapshot)
+
+    @classmethod
+    def setUpClass(cls):
+        StagingPostgresTests.setUpClass.__func__(cls)
+
+    def test_exact_0049_acl_inventory_passes_new_0051_preflight(self):
+        from scripts import production_migration
+
+        with self.engine.connect() as connection, connection.begin():
+            connection.exec_driver_sql("SET TRANSACTION READ ONLY")
+            connection.exec_driver_sql("SET LOCAL ROLE migration_owner")
+            production_migration._check_upload_recovery_preflight(connection)
+
+    def test_0048_acl_and_0049_queue_postflight_checks_match_disposable_database(self):
+        from scripts import production_migration
+
+        with self.engine.connect() as connection, connection.begin():
+            connection.exec_driver_sql("SET TRANSACTION READ ONLY")
+            connection.exec_driver_sql("SET LOCAL ROLE migration_owner")
+            production_migration._check_cover_cache_reader_acl(
+                connection, "migration_owner"
+            )
+            security = production_migration._upload_queue_security_snapshot(
+                connection
+            )
+            expected_security = (
+                security[0],
+                tuple(
+                    policy
+                    for policy in security[1]
+                    if policy[0] not in {
+                        "upload_jobs_reconciliation",
+                        "upload_jobs_reconciliation_select",
+                    }
+                ),
+            )
+            inventory = production_migration._upload_job_inventory(connection)
+            production_migration._verify_upload_queue_postflight(
+                connection, expected_security, inventory
+            )
+
+    def test_upload_job_inventory_counts_across_tenants_without_bypassing_rls(self):
+        from scripts import production_migration
+
+        jobs = (
+            ("inventory-pending", "a", "pending", 1, None),
+            ("inventory-processing", "b", "processing", 1, None),
+            ("inventory-at-limit", "a", "pending", 3, None),
+            ("inventory-artwork", "b", "completed", 0, b"x"),
+        )
+        with self.engine.connect() as connection, connection.begin():
+            connection.exec_driver_sql("SET TRANSACTION READ ONLY")
+            connection.exec_driver_sql("SET LOCAL ROLE migration_owner")
+            before = production_migration._upload_job_inventory(connection)
+
+        try:
+            with self.engine.begin() as connection:
+                connection.execute(
+                    sa.text("""
+                        INSERT INTO public.upload_jobs(
+                            id,user_id,filename,storage_path,status,attempts,
+                            cover_data,created_at
+                        ) VALUES (
+                            :id,:user_id,'synthetic.mp3',:storage_path,
+                            :status,:attempts,:cover_data,1
+                        )
+                    """),
+                    [
+                        {
+                            "id": job_id,
+                            "user_id": user_id,
+                            "storage_path": None,
+                            "status": status,
+                            "attempts": attempts,
+                            "cover_data": cover_data,
+                        }
+                        for job_id, user_id, status, attempts, cover_data in jobs
+                    ],
+                )
+            with self.engine.connect() as connection, connection.begin():
+                connection.exec_driver_sql("SET TRANSACTION READ ONLY")
+                connection.exec_driver_sql("SET LOCAL ROLE migration_owner")
+                after = production_migration._upload_job_inventory(connection)
+
+            self.assertEqual(after["total"] - before["total"], 4)
+            self.assertEqual(
+                after["recoverable_pending"] - before["recoverable_pending"], 1
+            )
+            self.assertEqual(
+                after["recoverable_processing"]
+                - before["recoverable_processing"],
+                1,
+            )
+            self.assertEqual(
+                after["upload_at_limit"] - before["upload_at_limit"], 1
+            )
+            self.assertEqual(
+                after["recoverable_artwork"]
+                - before["recoverable_artwork"],
+                1,
+            )
+        finally:
+            with self.engine.begin() as connection:
+                connection.execute(
+                    sa.text("""
+                        DELETE FROM public.upload_jobs
+                        WHERE id IN (
+                            'inventory-pending','inventory-processing',
+                            'inventory-at-limit','inventory-artwork'
+                        )
+                    """)
+                )
+
+
+class UploadAccessProductionPreflightTests(unittest.TestCase):
+    migration_target = "0051_supabase_upload_recon"
+    account_snapshot = staticmethod(StagingPostgresTests.account_snapshot)
+
+    @classmethod
+    def setUpClass(cls):
+        StagingPostgresTests.setUpClass.__func__(cls)
+
+    def test_exact_0051_acl_inventory_passes_0052_preflight(self):
+        from scripts import production_migration
+
+        with self.engine.connect() as connection, connection.begin():
+            connection.exec_driver_sql("SET TRANSACTION READ ONLY")
+            connection.exec_driver_sql("SET LOCAL ROLE migration_owner")
+            production_migration._check_upload_access_preflight(connection)
+
+    def test_0051_replaced_routines_have_exact_runtime_execution(self):
+        signatures = (
+            "vervfy_storage.advance_upload(uuid,uuid,text)",
+            "vervfy_storage.complete_recording_storage(text,uuid)",
+        )
+        with self.engine.connect() as connection, connection.begin():
+            connection.exec_driver_sql("SET TRANSACTION READ ONLY")
+            connection.exec_driver_sql("SET LOCAL ROLE migration_owner")
+            rows = connection.execute(
+                sa.text("""
+                    SELECT pg_catalog.pg_get_userbyid(function.proowner) AS owner,
+                           function.prosecdef AS security_definer,
+                           function.proconfig,
+                           COALESCE(bool_or(
+                               acl.grantee=0 AND acl.privilege_type='EXECUTE'
+                           ),false) AS public_execute,
+                           array_agg(DISTINCT role.rolname ORDER BY role.rolname)
+                               FILTER (
+                                   WHERE NOT role.rolsuper
+                                     AND pg_catalog.has_function_privilege(
+                                         role.oid,function.oid,'EXECUTE'
+                                     )
+                               ) AS effective_roles
+                    FROM unnest(CAST(:signatures AS regprocedure[]))
+                         AS wanted(signature)
+                    JOIN pg_catalog.pg_proc AS function
+                      ON function.oid=wanted.signature
+                    CROSS JOIN pg_catalog.pg_roles AS role
+                    LEFT JOIN LATERAL pg_catalog.aclexplode(
+                        COALESCE(
+                            function.proacl,
+                            pg_catalog.acldefault('f'::"char",function.proowner)
+                        )
+                    ) AS acl ON true
+                    GROUP BY function.oid
+                """),
+                {"signatures": list(signatures)},
+            ).mappings().all()
+
+            self.assertEqual(len(rows), len(signatures))
+            for row in rows:
+                self.assertEqual(row["owner"], "vervfy_storage_lifecycle_owner")
+                self.assertTrue(row["security_definer"])
+                self.assertEqual(
+                    tuple(row["proconfig"] or ()),
+                    ("search_path=pg_catalog, pg_temp",),
+                )
+                self.assertFalse(row["public_execute"])
+                self.assertEqual(
+                    sorted(row["effective_roles"]),
+                    ["app_runtime", "vervfy_storage_lifecycle_owner"],
+                )
+
+            from scripts import storage_production_migration
+
+            storage_production_migration._check_storage_acl_inventory(
+                connection,
+                owner="vervfy_storage_lifecycle_owner",
+                executor="vervfy_storage_cleanup",
+                worker="storage_cleanup_worker",
+            )
+
+
+class UploadJob0053PrivilegeTests(unittest.TestCase):
+    """Verify the least-privilege upload-job grants introduced by 0053."""
+
+    migration_target = "0053_upload_job_worker"
+    account_snapshot = staticmethod(StagingPostgresTests.account_snapshot)
+
+    PROCESSING_FUNCTIONS = (
+        "vervfy_storage.get_claimed_upload_job(text,text,uuid,uuid,text)",
+        "vervfy_storage.validate_upload_job_claim(text,text,uuid,uuid)",
+        "vervfy_storage.complete_upload_job(text,text,uuid,uuid,text,uuid)",
+        "vervfy_storage.set_upload_job_artwork_error(text,text,uuid,uuid,text,text)",
+        "vervfy_storage.finish_upload_job_artwork(text,text,uuid,uuid,text,bytea)",
+        "vervfy_storage.record_upload_job_failure(text,text,uuid,uuid,integer)",
+    )
+
+    LEASE_FUNCTIONS = (
+        "vervfy_storage.claim_upload_job(integer,integer)",
+        "vervfy_storage.renew_upload_job_lease(text,text,uuid,integer)",
+        "vervfy_storage.release_upload_job_lease(text,text,uuid)",
+    )
+
+    @classmethod
+    def setUpClass(cls):
+        StagingPostgresTests.setUpClass.__func__(cls)
+
+    def setUp(self):
+        self.c = self.engine.connect()
+        self.addCleanup(self.c.close)
+        self.tx = self.c.begin()
+        self.addCleanup(self.tx.rollback)
+
+    def has_execute(self, role, signature):
+        return self.c.execute(
+            sa.text("""
+                SELECT pg_catalog.has_function_privilege(
+                    :role, CAST(:signature AS regprocedure), 'EXECUTE'
+                )
+            """),
+            {"role": role, "signature": signature},
+        ).scalar_one()
+
+    def test_0053_processing_functions_are_app_runtime_only(self):
+        for signature in self.PROCESSING_FUNCTIONS:
+            with self.subTest(function=signature):
+                self.assertTrue(
+                    self.has_execute("app_runtime", signature),
+                    f"app_runtime must retain EXECUTE on {signature}",
+                )
+                self.assertFalse(
+                    self.has_execute("storage_cleanup_worker", signature),
+                    f"worker must not execute {signature}",
+                )
+                self.assertFalse(
+                    self.has_execute("vervfy_storage_cleanup", signature),
+                    f"cleanup executor must not execute {signature}",
+                )
+
+    def test_0053_worker_retains_lease_function_access(self):
+        for signature in self.LEASE_FUNCTIONS:
+            with self.subTest(function=signature):
+                self.assertTrue(
+                    self.has_execute("storage_cleanup_worker", signature),
+                    f"worker must retain EXECUTE on {signature}",
+                )
+
+    def test_0053_runtime_and_worker_have_no_direct_upload_job_access(self):
+        for role in ("app_runtime", "storage_cleanup_worker"):
+            with self.subTest(role=role):
+                direct_access = self.c.execute(
+                    sa.text("""
+                        SELECT
+                            pg_catalog.has_table_privilege(
+                                :role, 'public.upload_jobs',
+                                'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER'
+                            )
+                            OR pg_catalog.has_any_column_privilege(
+                                :role, 'public.upload_jobs',
+                                'SELECT,INSERT,UPDATE,REFERENCES'
+                            )
+                    """),
+                    {"role": role},
+                ).scalar_one()
+                self.assertFalse(
+                    direct_access,
+                    f"{role} must not have direct upload_jobs access",
+                )
+
+    def test_0053_database_is_at_expected_revision(self):
+        revision = self.c.execute(
+            sa.text("SELECT version_num FROM alembic_version")
+        ).scalar_one()
+        self.assertEqual(revision, self.migration_target)
+
+    def test_incoming_set_only_inherit_only_and_nested_memberships_are_rejected(self):
+        from scripts.upload_job_security import verify_upload_job_role_memberships
+
+        cases = (
+            (
+                "upload_set_member",
+                "app_runtime",
+                "WITH ADMIN FALSE, INHERIT FALSE, SET TRUE",
+            ),
+            (
+                "upload_inherit_member",
+                "app_runtime",
+                "WITH ADMIN FALSE, INHERIT TRUE, SET FALSE",
+            ),
+            (
+                "upload_unexpected_member",
+                "storage_cleanup_worker",
+                "WITH ADMIN FALSE, INHERIT FALSE, SET FALSE",
+            ),
+            (
+                "upload_worker_set_member",
+                "storage_cleanup_worker",
+                "WITH ADMIN FALSE, INHERIT FALSE, SET TRUE",
+            ),
+        )
+        for member, target, options in cases:
+            with self.subTest(member=member):
+                with self.engine.connect() as connection:
+                    transaction = connection.begin()
+                    savepoint = connection.begin_nested()
+                    connection.exec_driver_sql(
+                        f"CREATE ROLE {member} LOGIN NOINHERIT"
+                    )
+                    connection.exec_driver_sql(
+                        f"GRANT {target} TO {member} {options}"
+                    )
+                    with self.assertRaisesRegex(
+                        RuntimeError, "incoming upload-job capability"
+                    ):
+                        verify_upload_job_role_memberships(connection)
+                    savepoint.rollback()
+                    transaction.rollback()
+
+        with self.engine.connect() as connection:
+            transaction = connection.begin()
+            savepoint = connection.begin_nested()
+            connection.exec_driver_sql(
+                "CREATE ROLE upload_nested_group NOLOGIN NOINHERIT"
+            )
+            connection.exec_driver_sql(
+                "CREATE ROLE upload_nested_login LOGIN NOINHERIT"
+            )
+            connection.exec_driver_sql("""
+                GRANT app_runtime TO upload_nested_group
+                WITH ADMIN FALSE, INHERIT FALSE, SET TRUE
+            """)
+            connection.exec_driver_sql("""
+                GRANT upload_nested_group TO upload_nested_login
+                WITH ADMIN FALSE, INHERIT FALSE, SET TRUE
+            """)
+            self.assertTrue(
+                connection.exec_driver_sql("""
+                    SELECT pg_catalog.pg_has_role(
+                        'upload_nested_login','app_runtime','SET'
+                    )
+                """).scalar_one()
+            )
+            with self.assertRaisesRegex(
+                RuntimeError, "incoming upload-job capability"
+            ):
+                verify_upload_job_role_memberships(connection)
+            savepoint.rollback()
+            transaction.rollback()
+
+        with self.engine.connect() as connection:
+            transaction = connection.begin()
+            savepoint = connection.begin_nested()
+            connection.exec_driver_sql(
+                "CREATE ROLE upload_nested_inherit_group NOLOGIN NOINHERIT"
+            )
+            connection.exec_driver_sql(
+                "CREATE ROLE upload_nested_inherit_login LOGIN NOINHERIT"
+            )
+            connection.exec_driver_sql("""
+                GRANT app_runtime TO upload_nested_inherit_group
+                WITH ADMIN FALSE, INHERIT TRUE, SET FALSE
+            """)
+            connection.exec_driver_sql("""
+                GRANT upload_nested_inherit_group TO upload_nested_inherit_login
+                WITH ADMIN FALSE, INHERIT TRUE, SET FALSE
+            """)
+            self.assertTrue(
+                connection.exec_driver_sql("""
+                    SELECT pg_catalog.pg_has_role(
+                        'upload_nested_inherit_login','app_runtime','USAGE'
+                    )
+                """).scalar_one()
+            )
+            with self.assertRaisesRegex(
+                RuntimeError, "incoming upload-job capability"
+            ):
+                verify_upload_job_role_memberships(connection)
+            savepoint.rollback()
+            transaction.rollback()
+
+    def test_exact_provider_edges_are_allowed_but_do_not_confer_access(self):
+        from scripts import production_migration, storage_production_migration
+        from scripts.upload_job_security import verify_upload_job_role_memberships
+
+        with self.engine.connect() as connection:
+            transaction = connection.begin()
+            savepoint = connection.begin_nested()
+            baseline = connection.exec_driver_sql("""
+                SELECT
+                    pg_catalog.has_table_privilege(
+                        'postgres','public.upload_jobs',
+                        'SELECT,INSERT,UPDATE,DELETE'
+                    ),
+                    pg_catalog.has_function_privilege(
+                        'postgres',
+                        'vervfy_storage.claim_upload_job(integer,integer)',
+                        'EXECUTE'
+                    ),
+                    pg_catalog.has_function_privilege(
+                        'postgres',
+                        'vervfy_storage.get_claimed_upload_job(text,text,uuid,uuid,text)',
+                        'EXECUTE'
+                    ),
+                    pg_catalog.pg_has_role(
+                        'postgres','app_runtime','USAGE'
+                    ),
+                    pg_catalog.pg_has_role(
+                        'postgres','app_runtime','SET'
+                    ),
+                    pg_catalog.pg_has_role(
+                        'postgres','storage_cleanup_worker','USAGE'
+                    ),
+                    pg_catalog.pg_has_role(
+                        'postgres','storage_cleanup_worker','SET'
+                    )
+            """).one()
+            connection.exec_driver_sql("""
+                DELETE FROM pg_catalog.pg_auth_members
+                WHERE roleid IN (
+                    'app_runtime'::regrole,
+                    'storage_cleanup_worker'::regrole
+                )
+                  AND member='postgres'::regrole
+            """)
+            for role in ("app_runtime", "storage_cleanup_worker"):
+                connection.exec_driver_sql(
+                    f"GRANT {role} TO postgres "
+                    "WITH ADMIN TRUE, INHERIT FALSE, SET FALSE"
+                )
+            edges = connection.exec_driver_sql("""
+                SELECT target.rolname,grantor.rolname,
+                       membership.admin_option,
+                       membership.inherit_option,
+                       membership.set_option
+                FROM pg_catalog.pg_auth_members AS membership
+                JOIN pg_catalog.pg_roles AS target
+                  ON target.oid=membership.roleid
+                JOIN pg_catalog.pg_roles AS grantor
+                  ON grantor.oid=membership.grantor
+                WHERE membership.roleid IN (
+                    'app_runtime'::regrole,
+                    'storage_cleanup_worker'::regrole
+                )
+                  AND membership.member='postgres'::regrole
+                ORDER BY target.rolname
+            """).all()
+            self.assertEqual(
+                [tuple(edge) for edge in edges],
+                [
+                    ("app_runtime", "supabase_admin", True, False, False),
+                    (
+                        "storage_cleanup_worker",
+                        "supabase_admin",
+                        True,
+                        False,
+                        False,
+                    ),
+                ],
+            )
+            verify_upload_job_role_memberships(connection)
+            production_migration._check_upload_job_processing_privileges(
+                connection, worker_execute=False
+            )
+            storage_production_migration._check_storage_acl_inventory(
+                connection,
+                owner="vervfy_storage_lifecycle_owner",
+                executor="vervfy_storage_cleanup",
+                worker="storage_cleanup_worker",
+            )
+            after = connection.exec_driver_sql("""
+                SELECT
+                    pg_catalog.has_table_privilege(
+                        'postgres','public.upload_jobs',
+                        'SELECT,INSERT,UPDATE,DELETE'
+                    ),
+                    pg_catalog.has_function_privilege(
+                        'postgres',
+                        'vervfy_storage.claim_upload_job(integer,integer)',
+                        'EXECUTE'
+                    ),
+                    pg_catalog.has_function_privilege(
+                        'postgres',
+                        'vervfy_storage.get_claimed_upload_job(text,text,uuid,uuid,text)',
+                        'EXECUTE'
+                    ),
+                    pg_catalog.pg_has_role(
+                        'postgres','app_runtime','USAGE'
+                    ),
+                    pg_catalog.pg_has_role(
+                        'postgres','app_runtime','SET'
+                    ),
+                    pg_catalog.pg_has_role(
+                        'postgres','storage_cleanup_worker','USAGE'
+                    ),
+                    pg_catalog.pg_has_role(
+                        'postgres','storage_cleanup_worker','SET'
+                    )
+            """).one()
+            self.assertEqual(tuple(after), tuple(baseline))
+            self.assertEqual(
+                tuple(after)[2:], (False, False, False, False, False)
+            )
+            savepoint.rollback()
+            transaction.rollback()
+
+    def test_provider_edges_reject_changed_options_or_grantors(self):
+        from scripts import production_migration, storage_production_migration
+        from scripts.production_migration import MigrationBlocked
+        from scripts.upload_job_security import verify_upload_job_role_memberships
+
+        for role in ("app_runtime", "storage_cleanup_worker"):
+            changes = (
+                ("admin_option", False, "ADMIN"),
+                ("inherit_option", True, "INHERIT"),
+                ("set_option", True, "SET"),
+                ("grantor", "postgres", "grantor"),
+            )
+            for column, value, label in changes:
+                with self.subTest(role=role, change=label):
+                    with self.engine.connect() as connection:
+                        transaction = connection.begin()
+                        savepoint = connection.begin_nested()
+                        connection.exec_driver_sql(
+                            "DELETE FROM pg_catalog.pg_auth_members "
+                            f"WHERE roleid='{role}'::regrole "
+                            "AND member='postgres'::regrole"
+                        )
+                        connection.exec_driver_sql(
+                            f"GRANT {role} TO postgres "
+                            "WITH ADMIN TRUE, INHERIT FALSE, SET FALSE"
+                        )
+                        if column == "grantor":
+                            connection.execute(
+                                sa.text("""
+                                    UPDATE pg_catalog.pg_auth_members
+                                    SET grantor='postgres'::regrole
+                                    WHERE roleid=CAST(:role AS regrole)
+                                      AND member='postgres'::regrole
+                                      AND grantor='supabase_admin'::regrole
+                                """),
+                                {"role": role},
+                            )
+                        else:
+                            connection.execute(
+                                sa.text(f"""
+                                    UPDATE pg_catalog.pg_auth_members
+                                    SET {column}=:value
+                                    WHERE roleid=CAST(:role AS regrole)
+                                      AND member='postgres'::regrole
+                                      AND grantor='supabase_admin'::regrole
+                                """),
+                                {"role": role, "value": value},
+                            )
+                        with self.assertRaisesRegex(
+                            RuntimeError, "incoming upload-job capability"
+                        ):
+                            verify_upload_job_role_memberships(connection)
+                        with self.assertRaises(MigrationBlocked):
+                            production_migration._check_upload_job_processing_privileges(
+                                connection, worker_execute=False
+                            )
+                        with self.assertRaises(RuntimeError):
+                            storage_production_migration._check_storage_acl_inventory(
+                                connection,
+                                owner="vervfy_storage_lifecycle_owner",
+                                executor="vervfy_storage_cleanup",
+                                worker="storage_cleanup_worker",
+                            )
+                        savepoint.rollback()
+                        transaction.rollback()
+
+    def test_provider_admin_edge_cannot_leave_an_unexpected_role_path(self):
+        from scripts import production_migration, storage_production_migration
+        from scripts.production_migration import MigrationBlocked
+        from scripts.upload_job_security import verify_upload_job_role_memberships
+
+        with self.engine.connect() as connection:
+            transaction = connection.begin()
+            savepoint = connection.begin_nested()
+            connection.exec_driver_sql("""
+                DELETE FROM pg_catalog.pg_auth_members
+                WHERE roleid='storage_cleanup_worker'::regrole
+                  AND member='postgres'::regrole
+            """)
+            connection.exec_driver_sql("""
+                GRANT storage_cleanup_worker TO postgres
+                WITH ADMIN TRUE, INHERIT FALSE, SET FALSE
+            """)
+            connection.exec_driver_sql(
+                "CREATE ROLE upload_edge_intruder LOGIN NOINHERIT"
+            )
+            connection.exec_driver_sql("SET LOCAL ROLE postgres")
+            connection.exec_driver_sql("""
+                GRANT storage_cleanup_worker TO upload_edge_intruder
+                WITH ADMIN FALSE, INHERIT FALSE, SET TRUE
+            """)
+            connection.exec_driver_sql("RESET ROLE")
+            self.assertTrue(
+                connection.exec_driver_sql("""
+                    SELECT pg_catalog.pg_has_role(
+                        'upload_edge_intruder',
+                        'storage_cleanup_worker',
+                        'SET'
+                    )
+                """).scalar_one()
+            )
+            with self.assertRaisesRegex(
+                RuntimeError, "incoming upload-job capability"
+            ):
+                verify_upload_job_role_memberships(connection)
+            with self.assertRaisesRegex(
+                MigrationBlocked, "incoming upload-job capability"
+            ):
+                production_migration._check_upload_job_processing_privileges(
+                    connection, worker_execute=False
+                )
+            with self.assertRaisesRegex(
+                RuntimeError, "incoming upload-job capability"
+            ):
+                storage_production_migration._check_storage_acl_inventory(
+                    connection,
+                    owner="vervfy_storage_lifecycle_owner",
+                    executor="vervfy_storage_cleanup",
+                    worker="storage_cleanup_worker",
+                )
+            savepoint.rollback()
+            transaction.rollback()
+
+    def test_acl_inventory_rejects_unknown_grantee_and_grant_option(self):
+        from scripts import production_migration, storage_production_migration
+        from scripts.production_migration import MigrationBlocked
+        from scripts.upload_job_security import (
+            UPLOAD_JOB_PROCESSING_SIGNATURES,
+        )
+
+        signature = UPLOAD_JOB_PROCESSING_SIGNATURES[0]
+        for grantee, grant_option in (
+            ("upload_processing_intruder", False),
+            ("app_runtime", True),
+        ):
+            with self.subTest(grantee=grantee, grant_option=grant_option):
+                savepoint = self.c.begin_nested()
+                if grantee != "app_runtime":
+                    self.c.exec_driver_sql(
+                        f"CREATE ROLE {grantee} NOLOGIN"
+                    )
+                self.c.exec_driver_sql(
+                    "SET LOCAL ROLE vervfy_storage_lifecycle_owner"
+                )
+                option = " WITH GRANT OPTION" if grant_option else ""
+                self.c.exec_driver_sql(
+                    f"GRANT EXECUTE ON FUNCTION {signature} "
+                    f"TO {grantee}{option}"
+                )
+                self.c.exec_driver_sql("RESET ROLE")
+
+                with self.assertRaisesRegex(
+                    MigrationBlocked, "ACLs are not exact"
+                ):
+                    production_migration._check_upload_job_processing_privileges(
+                        self.c, worker_execute=False
+                    )
+                with self.assertRaisesRegex(RuntimeError, "security inventory"):
+                    storage_production_migration._check_storage_acl_inventory(
+                        self.c,
+                        owner="vervfy_storage_lifecycle_owner",
+                        executor="vervfy_storage_cleanup",
+                        worker="storage_cleanup_worker",
+                    )
+                savepoint.rollback()
+
+    def test_writer_gate_waits_for_active_writer_and_rejects_reconnect(self):
+        from scripts.upload_job_security import UPLOAD_JOB_WRITER_LOCK_ID
+
+        writer = self.engine.connect()
+        self.addCleanup(writer.close)
+        writer_transaction = writer.begin()
+        writer.execute(
+            sa.text("SELECT vervfy_storage.assert_upload_jobs_available()")
+        )
+
+        started = threading.Event()
+        acquired = threading.Event()
+        release = threading.Event()
+
+        def acquire_gate():
+            with self.engine.connect() as connection:
+                started.set()
+                connection.execute(
+                    sa.text("SELECT pg_catalog.pg_advisory_lock(:lock_id)"),
+                    {"lock_id": UPLOAD_JOB_WRITER_LOCK_ID},
+                )
+                connection.commit()
+                acquired.set()
+                release.wait(timeout=10)
+                connection.execute(
+                    sa.text("SELECT pg_catalog.pg_advisory_unlock(:lock_id)"),
+                    {"lock_id": UPLOAD_JOB_WRITER_LOCK_ID},
+                )
+                connection.commit()
+
+        gate_thread = threading.Thread(target=acquire_gate, daemon=True)
+        gate_thread.start()
+        self.assertTrue(started.wait(timeout=5))
+        self.assertFalse(acquired.wait(timeout=0.2))
+        writer_transaction.commit()
+        self.assertTrue(acquired.wait(timeout=5))
+
+        try:
+            with self.engine.connect() as connection:
+                transaction = connection.begin()
+                with self.assertRaises(DBAPIError):
+                    connection.execute(
+                        sa.text(
+                            "SELECT vervfy_storage.assert_upload_jobs_available()"
+                        )
+                    )
+                transaction.rollback()
+            with self.engine.connect() as connection:
+                transaction = connection.begin()
+                with self.assertRaises(DBAPIError):
+                    connection.execute(
+                        sa.text("""
+                            INSERT INTO public.upload_jobs(
+                                id,user_id,filename,storage_path,created_at,status
+                            ) VALUES (:id,'a','gate.mp3','gate/path',1,'pending')
+                        """),
+                        {"id": f"gate-{uuid.uuid4()}"},
+                    )
+                transaction.rollback()
+        finally:
+            release.set()
+            gate_thread.join(timeout=10)
+        self.assertFalse(gate_thread.is_alive())
+
+    def test_0053_production_postflight_checks_worker_boundary(self):
+        from scripts import production_migration
+
+        with self.engine.connect() as connection, connection.begin():
+            connection.exec_driver_sql(
+                "SET LOCAL ROLE vervfy_storage_lifecycle_owner"
+            )
+            connection.execute(
+                sa.text(
+                    "SELECT vervfy_storage.set_upload_jobs_maintenance(true)"
+                )
+            )
+            connection.exec_driver_sql("RESET ROLE")
+            connection.exec_driver_sql("SET LOCAL ROLE migration_owner")
+            production_migration._verify_upload_job_worker_access_postflight(
+                connection
+            )
+            connection.exec_driver_sql("SET LOCAL ROLE migration_owner")
+            from scripts import storage_production_migration
+
+            storage_production_migration._check_storage_acl_inventory(
+                connection,
+                owner="vervfy_storage_lifecycle_owner",
+                executor="vervfy_storage_cleanup",
+                worker="storage_cleanup_worker",
+                writer_gate_active=True,
+            )
+            connection.exec_driver_sql(
+                "SET LOCAL ROLE vervfy_storage_lifecycle_owner"
+            )
+            connection.execute(
+                sa.text(
+                    "SELECT vervfy_storage.set_upload_jobs_maintenance(false)"
+                )
+            )
+            connection.exec_driver_sql("RESET ROLE")
+
+
+class UploadWorkerPrivilegeProductionPreflightTests(unittest.TestCase):
+    migration_target = "0052_upload_job_access"
+    account_snapshot = staticmethod(StagingPostgresTests.account_snapshot)
+
+    @classmethod
+    def setUpClass(cls):
+        StagingPostgresTests.setUpClass.__func__(cls)
+
+    def test_0052_exact_source_passes_0053_production_preflight(self):
+        from scripts import production_migration
+
+        with self.engine.connect() as connection, connection.begin():
+            connection.exec_driver_sql("SET TRANSACTION READ ONLY")
+            connection.exec_driver_sql("SET LOCAL ROLE migration_owner")
+            production_migration._check_upload_job_worker_access_preflight(
+                connection
+            )

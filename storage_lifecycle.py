@@ -12,6 +12,7 @@ import hashlib
 import json
 import logging
 import os
+import random
 import re
 import tempfile
 import uuid
@@ -45,6 +46,9 @@ from storage_providers import get_provider, require_provider
 log = logging.getLogger(__name__)
 NETWORK_DEADLINE_SECONDS = 60
 CLOSE_DEADLINE_SECONDS = 5
+TRANSFER_MAX_ATTEMPTS = 3
+TRANSFER_RETRY_BASE_SECONDS = 0.25
+TRANSFER_RETRY_MAX_SECONDS = 2
 LOCK_TIMEOUT_MS = 1000
 STATEMENT_TIMEOUT_MS = 5000
 IDLE_TRANSACTION_TIMEOUT_MS = 70000
@@ -52,6 +56,14 @@ IDLE_TRANSACTION_TIMEOUT_MS = 70000
 
 class StorageWritersPaused(audio_store.StorageError):
     """Raised when storage-affecting writes are paused for maintenance."""
+
+
+class _RetryableProviderResponse(audio_store.StorageError):
+    """A provider response that can safely be retried after verification."""
+
+
+class _ObjectMismatch(audio_store.StorageError):
+    """Remote bytes conflict with the immutable upload reservation."""
 
 
 def require_storage_writes_enabled() -> None:
@@ -222,6 +234,7 @@ class Reservation:
     object_id: uuid.UUID
     path: str
     token: uuid.UUID
+    reused: bool = False
 
 
 @dataclass(frozen=True)
@@ -249,6 +262,15 @@ def _advance(user_id, reservation, state):
 
 class RetainedStorageQuotaExceeded(audio_store.StorageError):
     """A committed retained-byte ceiling prevents another allocation."""
+
+
+RECORDING_CLAIM_HELD_MESSAGE = (
+    "Recording upload requires reconciliation"
+)
+
+
+class RecordingClaimHeld(audio_store.StorageError):
+    """A legacy recording claim must be reconciled before another upload."""
 
 
 def begin_recording_upload(
@@ -300,6 +322,16 @@ def begin_recording_upload(
                     * 1024,
                 },
             ).one()
+            session.execute(
+                text(
+                    "SELECT vervfy_storage.bind_upload_digest(:object,:token,:digest)"
+                ),
+                {
+                    "object": row.object_id,
+                    "token": row.reservation_token,
+                    "digest": digest,
+                },
+            )
             if provider_id == "supabase":
                 _validate(session, row.object_path)
             session.commit()
@@ -321,6 +353,16 @@ def begin_recording_upload(
             raise audio_store.StorageError(
                 "Recording upload is already in progress"
             ) from None
+        if (
+            state == "55000"
+            and getattr(
+                getattr(getattr(exc, "orig", None), "diag", None),
+                "message_primary",
+                "",
+            )
+            == "Legacy recording claim requires reconciliation"
+        ):
+            raise RecordingClaimHeld(RECORDING_CLAIM_HELD_MESSAGE) from None
         if state in {"55000", "42501"}:
             raise audio_store.StorageError(
                 "Recording upload requires reconciliation"
@@ -375,7 +417,7 @@ def finalize_recording_upload(session, content_id, lease_token):
     )
 
 
-def _reserve(user_id, kind, extension, size):
+def _reserve(user_id, kind, extension, size, expected_digest):
     try:
         local_storage_selected()
     except LocalStorageConfigurationError as exc:
@@ -388,12 +430,13 @@ def _reserve(user_id, kind, extension, size):
             bound_transaction(session)
             row = session.execute(
                 text(
-                    "SELECT * FROM vervfy_storage.reserve_sized_object(:kind,:ext,:size,:limit)"
+                    "SELECT * FROM vervfy_storage.reserve_sized_upload_object(:kind,:ext,:size,:digest,:limit)"
                 ),
                 {
                     "kind": kind,
                     "ext": extension,
                     "size": size,
+                    "digest": expected_digest.hex(),
                     "limit": min(int(os.environ.get("VERVFY_USER_QUOTA_MB", "1024")), 1024)
                     * 1024
                     * 1024,
@@ -415,6 +458,47 @@ def _reserve(user_id, kind, extension, size):
         raise audio_store.StorageError("Storage reservation is unavailable") from None
 
 
+def _reuse_abandoned_reservation(user_id, kind, extension, size, expected_digest):
+    try:
+        with tenant_session(user_id) as session:
+            validate_local_session(session)
+            bound_transaction(session)
+            row = session.execute(
+                text("""
+                    SELECT * FROM vervfy_storage.reuse_upload_reservation(
+                        :kind,:ext,:size,:digest
+                    )
+                """),
+                {
+                    "kind": kind,
+                    "ext": extension,
+                    "size": size,
+                    "digest": expected_digest.hex(),
+                },
+            ).one_or_none()
+            if row is None:
+                session.commit()
+                return None
+            _validate(session, row.object_path)
+            session.commit()
+        return Reservation(row.object_id, row.object_path, row.upload_token, True)
+    except SQLAlchemyError:
+        raise audio_store.StorageError(
+            "Storage reconciliation is unavailable"
+        ) from None
+
+
+def _mark_upload_mismatch(user_id, reservation):
+    with tenant_session(user_id) as session:
+        validate_local_session(session)
+        bound_transaction(session)
+        session.execute(
+            text("SELECT vervfy_storage.mark_upload_mismatch(:object,:token)"),
+            {"object": reservation.object_id, "token": reservation.token},
+        )
+        session.commit()
+
+
 def retained_bytes(user_id):
     """Committed charges include failed/retired allocations, never auto-refunded."""
     with tenant_session(user_id) as session:
@@ -422,9 +506,23 @@ def retained_bytes(user_id):
             raise audio_store.StorageError("Managed storage requires PostgreSQL")
         validate_local_session(session)
         bound_transaction(session)
-        return session.execute(
-            text("SELECT vervfy_storage.retained_bytes()")
-        ).scalar_one()
+        return _read_retained_bytes(session)
+
+
+def retained_bytes_for_session(user_id, session):
+    """Read retained usage in an already-bound tenant transaction."""
+    if session.info.get("tenant_id") != user_id or not session.in_transaction():
+        raise RuntimeError("Retained usage requires the matching tenant transaction")
+    if session.bind.dialect.name != "postgresql":
+        raise audio_store.StorageError("Managed storage requires PostgreSQL")
+    validate_local_session(session)
+    return _read_retained_bytes(session)
+
+
+def _read_retained_bytes(session):
+    return session.execute(
+        text("SELECT vervfy_storage.retained_bytes()")
+    ).scalar_one()
 
 
 def _digest(path):
@@ -436,6 +534,49 @@ def _digest(path):
 
 
 async def _transfer(binding, path, source, content_type, size, expected_digest):
+    try:
+        source_position = source.tell()
+    except (AttributeError, OSError):
+        source_position = None
+
+    for attempt in range(TRANSFER_MAX_ATTEMPTS):
+        try:
+            if attempt:
+                if source_position is None:
+                    break
+                source.seek(source_position)
+            await _transfer_once(
+                binding, path, source, content_type, size, expected_digest
+            )
+            return
+        except (
+            _RetryableProviderResponse,
+            httpx.TransportError,
+            TimeoutError,
+        ):
+            if attempt + 1 >= TRANSFER_MAX_ATTEMPTS or source_position is None:
+                break
+            await _retry_transfer(attempt)
+
+    # A timed-out create-only POST may have completed remotely. Verify once more
+    # before reporting failure; mismatched bytes remain quarantined, never deleted.
+    try:
+        if await _verify_remote_object(binding, path, size, expected_digest):
+            return
+    except (_RetryableProviderResponse, httpx.TransportError, TimeoutError):
+        pass
+    raise audio_store.StorageError("Temporary storage provider failure") from None
+
+
+async def _retry_transfer(attempt: int) -> None:
+    ceiling = min(
+        TRANSFER_RETRY_MAX_SECONDS,
+        TRANSFER_RETRY_BASE_SECONDS * 2**attempt,
+    )
+    await asyncio.sleep(random.uniform(ceiling / 2, ceiling))
+
+
+async def _transfer_once(binding, path, source, content_type, size, expected_digest):
     async def chunks():
         while chunk := source.read(64 * 1024):
             # Local file access is deliberately outside the network guarantee;
@@ -463,9 +604,15 @@ async def _transfer(binding, path, source, content_type, size, expected_digest):
     ):
         return
     if not upload_confirmed:
+        if _transient_provider_status(response.status_code):
+            raise _RetryableProviderResponse("Temporary storage provider response")
         raise audio_store.StorageError("Create-only upload was not confirmed")
     if not await _verify_remote_object(binding, path, size, expected_digest):
         raise audio_store.StorageError("Storage verification failed")
+
+
+def _transient_provider_status(status_code: int) -> bool:
+    return status_code in {408, 425, 429} or status_code >= 500
 
 
 async def _verify_remote_object(binding, path, size, expected_digest):
@@ -486,6 +633,8 @@ async def _verify_remote_object(binding, path, size, expected_digest):
                 and error.get("error") == "not_found"
             ):
                 return False
+        if _transient_provider_status(response.status_code):
+            raise _RetryableProviderResponse("Temporary storage provider response")
         if (
             response.status_code != 200
             or response.headers.get("content-encoding", "identity") != "identity"
@@ -496,13 +645,28 @@ async def _verify_remote_object(binding, path, size, expected_digest):
         async for chunk in response.aiter_bytes():
             count += len(chunk)
             if count > size:
-                raise audio_store.StorageError(
+                raise _ObjectMismatch(
                     "Storage verification size mismatch"
                 )
             digest.update(chunk)
     if count != size or digest.digest() != expected_digest:
-        raise audio_store.StorageError("Storage verification digest mismatch")
+        raise _ObjectMismatch("Storage verification digest mismatch")
     return True
+
+
+def _reconcile_supabase_object(binding, path, size, expected_digest):
+    """Confirm exact bytes after an ambiguous write without deleting mismatches."""
+    try:
+        verified = _run(
+            lambda: _verify_remote_object(
+                binding, path, size, expected_digest
+            )
+        )
+        return "verified" if verified else "absent"
+    except _ObjectMismatch:
+        return "mismatch"
+    except audio_store.StorageError:
+        return "unavailable"
 
 
 def upload_recording_file(user_id, content_id, reservation, file_path):
@@ -554,6 +718,50 @@ def upload_recording_file(user_id, content_id, reservation, file_path):
                 )
         _complete_recording_storage(user_id, content_id, reservation.lease_token)
         return reservation.path
+    except Exception as exc:
+        if not local_backend:
+            try:
+                _prepare_recording_storage(
+                    user_id, content_id, reservation.lease_token
+                )
+                binding = _binding(user_id, reservation.path)
+                result = _reconcile_supabase_object(
+                    binding,
+                    reservation.path,
+                    reservation.size,
+                    bytes.fromhex(reservation.digest),
+                )
+                if result == "verified":
+                    _complete_recording_storage(
+                        user_id, content_id, reservation.lease_token
+                    )
+                    return reservation.path
+                if result == "mismatch":
+                    _mark_upload_mismatch(user_id, reservation)
+            except Exception:  # noqa: BLE001 - reconciliation must retain allocations on uncertainty
+                log.info(
+                    "Recording allocation could not be reconciled; retaining it"
+                )
+        try:
+            _recording_transition(
+                user_id,
+                content_id,
+                reservation.lease_token,
+                "release_recording_upload",
+            )
+        except Exception:
+            log.exception("Could not persist failed recording upload state")
+        log.warning(
+            "Recording storage upload failed after reconciliation",
+            extra={
+                "event": "storage_upload_failed",
+                "component": "storage",
+                "operation": "recording_upload",
+                "storage_kind": "recording",
+                "error_type": type(exc).__name__,
+            },
+        )
+        raise
     except BaseException:
         try:
             _recording_transition(
@@ -586,9 +794,15 @@ def upload_file(user_id, kind, file_path, content_type, extension):
             raise audio_store.StorageError(str(exc)) from None
     size = os.path.getsize(file_path)
     expected_digest = _digest(file_path)
-    obj = _reserve(user_id, kind, extension, size)
+    obj = _reuse_abandoned_reservation(
+        user_id, kind, extension, size, expected_digest
+    )
+    if obj is None:
+        obj = _reserve(user_id, kind, extension, size, expected_digest)
+    binding = None
     try:
-        _advance(user_id, obj, "uploading")
+        if not obj.reused:
+            _advance(user_id, obj, "uploading")
         # Binding is immutable in SQL; close validation transaction before I/O.
         # Both requests use one captured, validated endpoint/bucket/client.
         binding = _binding(user_id, obj.path)
@@ -606,6 +820,43 @@ def upload_file(user_id, kind, file_path, content_type, extension):
                 )
         _advance(user_id, obj, "ready")
         return obj.path
+    except Exception as exc:
+        quarantined = False
+        if not local_backend and binding is not None:
+            try:
+                result = _reconcile_supabase_object(
+                    binding, obj.path, size, expected_digest
+                )
+                if result == "verified":
+                    _advance(user_id, obj, "ready")
+                    return obj.path
+                if result == "mismatch":
+                    _mark_upload_mismatch(user_id, obj)
+                    quarantined = True
+            except Exception:  # noqa: BLE001 - reconciliation must retain allocations on uncertainty
+                log.info(
+                    "Storage allocation %s could not be reconciled; retaining it",
+                    obj.object_id,
+                )
+        if not quarantined:
+            try:
+                _advance(user_id, obj, "hold")
+            except Exception:
+                log.exception(
+                    "Could not persist upload hold for reservation %s",
+                    obj.object_id,
+                )
+        log.warning(
+            "Storage upload failed after reconciliation",
+            extra={
+                "event": "storage_upload_failed",
+                "component": "storage",
+                "operation": "upload",
+                "storage_kind": kind,
+                "error_type": type(exc).__name__,
+            },
+        )
+        raise
     except BaseException:
         try:
             _advance(user_id, obj, "hold")

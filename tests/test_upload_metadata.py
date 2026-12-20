@@ -10,9 +10,10 @@ from io import BytesIO
 from unittest.mock import patch
 
 import httpx
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine, event, select
 from sqlalchemy.orm import sessionmaker
 
+import audio_store
 from db import Base, TrackRecord, User
 from library import Library, _same_recording_metadata, make_placeholder_cover
 
@@ -89,9 +90,15 @@ class UploadMetadataTests(unittest.TestCase):
                             False,
                         ),
                     ),
+                    patch(
+                        "library.track_id_for_file",
+                        side_effect=AssertionError("precomputed digest was re-read"),
+                    ),
                 ):
                     result = Library("test-user").add_upload_file(
-                        "different-copy.wav", audio_file.name
+                        "different-copy.wav",
+                        audio_file.name,
+                        precomputed_track_id="f" * 64,
                     )
 
             self.assertIsNotNone(result)
@@ -101,6 +108,173 @@ class UploadMetadataTests(unittest.TestCase):
                     len(session.scalars(select(TrackRecord)).all()),
                     1,
                 )
+        finally:
+            engine.dispose()
+
+    def test_new_audio_upload_requires_b2_before_persisting_a_track(self) -> None:
+        engine = create_engine("sqlite://")
+        Base.metadata.create_all(engine)
+        sessions = sessionmaker(bind=engine, expire_on_commit=False)
+        with sessions.begin() as session:
+            session.add(
+                User(
+                    id="test-user",
+                    username="test-user",
+                    username_key="test-user",
+                    password_hash="test",
+                    created_at=1,
+                )
+            )
+
+        @contextmanager
+        def tenant_session(user_id: str):
+            self.assertEqual(user_id, "test-user")
+            with sessions() as session:
+                yield session
+
+        try:
+            with tempfile.NamedTemporaryFile(suffix=".mp3") as audio_file:
+                audio_file.write(b"synthetic audio")
+                audio_file.flush()
+                with (
+                    patch("library.tenant_session", side_effect=tenant_session),
+                    patch.object(
+                        Library,
+                        "_read_metadata_path",
+                        return_value=(
+                            "Song",
+                            "Artist",
+                            "Album",
+                            1,
+                            make_placeholder_cover("Song"),
+                            False,
+                        ),
+                    ),
+                    self.assertRaises(audio_store.StorageError),
+                ):
+                    Library("test-user").add_upload_file(
+                        "song.mp3",
+                        audio_file.name,
+                        precomputed_track_id="f" * 64,
+                    )
+
+            with sessions() as session:
+                self.assertEqual(len(session.scalars(select(TrackRecord)).all()), 0)
+        finally:
+            engine.dispose()
+
+    def test_duplicate_scan_reads_only_candidate_metadata(self) -> None:
+        engine = create_engine("sqlite://")
+        Base.metadata.create_all(engine)
+        sessions = sessionmaker(bind=engine, expire_on_commit=False)
+        with sessions() as session:
+            session.add(
+                User(
+                    id="test-user",
+                    username="test-user",
+                    username_key="test-user",
+                    password_hash="test",
+                    created_at=1,
+                )
+            )
+            session.add(
+                TrackRecord(
+                    id="existing",
+                    user_id="test-user",
+                    filename="existing.mp3",
+                    title="Existing song",
+                    artist="Existing artist",
+                    album="Existing album",
+                    duration=180,
+                    has_cover=True,
+                    cover_source="embedded",
+                    custom_lyrics="x" * 100_000,
+                )
+            )
+            session.commit()
+
+        statements: list[str] = []
+        event.listen(
+            engine,
+            "before_cursor_execute",
+            lambda _conn, _cursor, statement, _params, _context, _many: statements.append(
+                statement
+            ),
+        )
+        try:
+            with sessions() as session:
+                result = Library("test-user")._find_duplicate_recording(
+                    session, "Different song", "Different artist", 180
+                )
+
+            self.assertIsNone(result)
+            self.assertEqual(len(statements), 1)
+            self.assertIn(
+                "SELECT tracks.id, tracks.title, tracks.artist, tracks.duration",
+                statements[0],
+            )
+            self.assertNotIn("custom_lyrics", statements[0])
+        finally:
+            engine.dispose()
+
+    def test_upload_preflight_uses_one_session_and_skips_aggregate_for_existing(self) -> None:
+        engine = create_engine("sqlite://")
+        Base.metadata.create_all(engine)
+        sessions = sessionmaker(bind=engine, expire_on_commit=False)
+        with sessions() as session:
+            session.add(
+                User(
+                    id="test-user",
+                    username="test-user",
+                    username_key="test-user",
+                    password_hash="test",
+                    created_at=1,
+                )
+            )
+            session.add(
+                TrackRecord(
+                    id="existing",
+                    user_id="test-user",
+                    filename="existing.mp3",
+                    title="Existing",
+                    artist="Artist",
+                    album="Album",
+                    duration=180,
+                    has_cover=False,
+                    size_bytes=1024,
+                )
+            )
+            session.commit()
+
+        @contextmanager
+        def tenant_session(user_id: str):
+            self.assertEqual(user_id, "test-user")
+            with sessions() as session:
+                yield session
+
+        statements: list[str] = []
+        event.listen(
+            engine,
+            "before_cursor_execute",
+            lambda _conn, _cursor, statement, _params, _context, _many: statements.append(
+                statement
+            ),
+        )
+        try:
+            with (
+                patch("library.tenant_session", side_effect=tenant_session) as scoped,
+                patch("library.audio_store.enabled", return_value=False),
+            ):
+                library = Library("test-user")
+                self.assertEqual(library.upload_preflight("existing"), (0, 0, True))
+                self.assertEqual(len(statements), 1)
+                self.assertEqual(scoped.call_count, 1)
+
+                statements.clear()
+                scoped.reset_mock()
+                self.assertEqual(library.upload_preflight("missing"), (1024, 1, False))
+                self.assertEqual(len(statements), 2)
+                self.assertEqual(scoped.call_count, 1)
         finally:
             engine.dispose()
 

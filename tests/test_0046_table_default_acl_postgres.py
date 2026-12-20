@@ -260,9 +260,10 @@ class TableDefaultAclPostgresTests(unittest.TestCase):
             rf"grantee={re.escape(grantee)}, grantor=[^,]+, "
             rf"privilege=SELECT, grant_option={grant_option}"
         )
-        with self.assertRaisesRegex(RuntimeError, diagnostic):
-            with as_migration_login(self.connection):
-                self.migration._check_exposed_role_table_defaults(self.connection)
+        with self.assertRaisesRegex(RuntimeError, diagnostic), as_migration_login(
+            self.connection
+        ):
+            self.migration._check_exposed_role_table_defaults(self.connection)
 
     def test_global_and_schema_specific_exposed_role_defaults_are_rejected(self):
         scopes = (
@@ -483,13 +484,10 @@ class TableDefaultAclPostgresTests(unittest.TestCase):
                     f"GRANT vervfy_prod_migrator TO {role} "
                     "WITH ADMIN FALSE, INHERIT TRUE, SET TRUE"
                 )
-                with as_migration_login(self.connection):
-                    with self.assertRaisesRegex(
-                        RuntimeError, "Unexpected membership graph"
-                    ):
-                        self.migration._check_migration_role_memberships(
-                            self.connection
-                        )
+                with as_migration_login(self.connection), self.assertRaisesRegex(
+                    RuntimeError, "Unexpected membership graph"
+                ):
+                    self.migration._check_migration_role_memberships(self.connection)
 
     def test_builtin_data_roles_with_exact_provider_memberships_are_scoped(self):
         self.connection.exec_driver_sql("CREATE SCHEMA vervfy_rls")
@@ -618,28 +616,25 @@ class TableDefaultAclPostgresTests(unittest.TestCase):
                     f"GRANT pg_read_all_data TO {role} "
                     "WITH ADMIN FALSE, INHERIT TRUE, SET FALSE"
                 )
-                with as_migration_login(self.connection):
-                    with self.assertRaisesRegex(
-                        RuntimeError,
-                        "Application-facing roles",
-                    ):
-                        self.migration._check_approved_provider_read_all_memberships(
-                            self.connection
-                        )
+                with as_migration_login(self.connection), self.assertRaisesRegex(
+                    RuntimeError, "Application-facing roles"
+                ):
+                    self.migration._check_approved_provider_read_all_memberships(
+                        self.connection
+                    )
 
     def test_provider_membership_options_must_match_exact_configuration(self):
         self.connection.exec_driver_sql(
             "GRANT pg_read_all_data TO supabase_etl_admin "
             "WITH ADMIN FALSE, INHERIT FALSE, SET FALSE"
         )
-        with as_migration_login(self.connection):
-            with self.assertRaisesRegex(
-                RuntimeError,
-                "approved configuration",
-            ):
-                self.migration._check_approved_provider_read_all_memberships(
-                    self.connection
-                )
+        with as_migration_login(self.connection), self.assertRaisesRegex(
+            RuntimeError,
+            "approved configuration",
+        ):
+            self.migration._check_approved_provider_read_all_memberships(
+                self.connection
+            )
 
     def test_arbitrary_role_cannot_assume_provider_read_all_role(self):
         self.connection.exec_driver_sql(
@@ -654,11 +649,10 @@ class TableDefaultAclPostgresTests(unittest.TestCase):
             "GRANT USAGE ON SCHEMA vervfy_rls "
             "TO app_runtime, vervfy_rls_data_owner"
         )
-        with as_migration_login(self.connection):
-            with self.assertRaisesRegex(RuntimeError, "arbitrary_reader"):
-                self.migration._check_private_schema_role_access(
-                    self.connection
-                )
+        with as_migration_login(self.connection), self.assertRaisesRegex(
+            RuntimeError, "arbitrary_reader"
+        ):
+            self.migration._check_private_schema_role_access(self.connection)
 
     def test_inherited_builtin_data_role_access_is_rejected(self):
         self.connection.exec_driver_sql("CREATE SCHEMA vervfy_rls")

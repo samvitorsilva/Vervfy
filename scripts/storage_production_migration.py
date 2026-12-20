@@ -16,6 +16,12 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.engine import URL, Connection, make_url
 from sqlalchemy.pool import NullPool
 
+from scripts.upload_job_security import (
+    verify_upload_job_processing_acl,
+    verify_upload_job_role_memberships,
+    verify_upload_job_writer_gate,
+)
+
 ROOT = Path(__file__).resolve().parents[1]
 START_REVISION = "0031_cleanup_retry_limits"
 AUTH_SESSIONS_REVISION = "0032_auth_sessions"
@@ -44,6 +50,12 @@ AUTH_SESSIONS_PRESENT_REVISIONS = (
     "0043_read_track_artwork_holds",
     "0044_b2_multi_account_inventory",
     "0045_recording_upload_recovery",
+    "0046_account_rls_remediation",
+    "0047_recording_claim_guards",
+    "0048_track_cover_cache_reader",
+    "0049_upload_queue_reconciliation",
+    "0050_upload_retry_backoff",
+    "0051_supabase_upload_recon",
 )
 AUTHORIZATION = f"{START_REVISION}..{TARGET_REVISION}"
 AUTHORIZATION_TTL = timedelta(minutes=15)
@@ -78,12 +90,75 @@ FORBIDDEN_PG_ENV = (
     "PGSSLROOTCERT",
 )
 MIGRATION_LOCK_ID = 0x564552564659
+UPLOAD_QUEUE_FUNCTIONS = (
+    "claim_upload_job(p_lease_seconds integer, p_max_attempts integer)",
+    "renew_upload_job_lease(p_job_id text, p_user_id text, p_lease_token uuid, p_lease_seconds integer)",
+    "release_upload_job_lease(p_job_id text, p_user_id text, p_lease_token uuid)",
+)
+UPLOAD_QUEUE_ACCESS_SIGNATURES = (
+    "vervfy_storage.claim_upload_job(integer,integer)",
+    "vervfy_storage.renew_upload_job_lease(text,text,uuid,integer)",
+    "vervfy_storage.release_upload_job_lease(text,text,uuid)",
+)
+UPLOAD_JOB_API_FUNCTIONS = (
+    "create_upload_job(p_id text, p_filename text, p_storage_path text, p_created_at double precision)",
+    "get_upload_job_status(p_id text)",
+)
+UPLOAD_JOB_WORKER_FUNCTIONS = (
+    "get_claimed_upload_job(p_job_id text, p_user_id text, p_lease_token uuid, p_processing_token uuid, p_expected_status text)",
+    "validate_upload_job_claim(p_job_id text, p_user_id text, p_lease_token uuid, p_processing_token uuid)",
+    "complete_upload_job(p_job_id text, p_user_id text, p_lease_token uuid, p_processing_token uuid, p_track_id text, p_artwork_fence uuid)",
+    "set_upload_job_artwork_error(p_job_id text, p_user_id text, p_lease_token uuid, p_processing_token uuid, p_track_id text, p_error_code text)",
+    "finish_upload_job_artwork(p_job_id text, p_user_id text, p_lease_token uuid, p_processing_token uuid, p_track_id text, p_cover_data bytea)",
+    "record_upload_job_failure(p_job_id text, p_user_id text, p_lease_token uuid, p_processing_token uuid, p_max_attempts integer)",
+)
+UPLOAD_JOB_ACCESS_SIGNATURES = (
+    "vervfy_storage.create_upload_job(text,text,text,double precision)",
+    "vervfy_storage.get_upload_job_status(text)",
+    "vervfy_storage.get_claimed_upload_job(text,text,uuid,uuid,text)",
+    "vervfy_storage.validate_upload_job_claim(text,text,uuid,uuid)",
+    "vervfy_storage.complete_upload_job(text,text,uuid,uuid,text,uuid)",
+    "vervfy_storage.set_upload_job_artwork_error(text,text,uuid,uuid,text,text)",
+    "vervfy_storage.finish_upload_job_artwork(text,text,uuid,uuid,text,bytea)",
+    "vervfy_storage.record_upload_job_failure(text,text,uuid,uuid,integer)",
+    *UPLOAD_QUEUE_ACCESS_SIGNATURES,
+)
+RECONCILIATION_FUNCTION_SIGNATURES = (
+    "vervfy_storage.advance_upload(uuid,uuid,text)",
+    "vervfy_storage.complete_recording_storage(text,uuid)",
+)
+RECORDING_RECOVERY_REVISIONS = (
+    ["0045_recording_upload_recovery"],
+    ["0046_account_rls_remediation"],
+    ["0047_recording_claim_guards"],
+    ["0048_track_cover_cache_reader"],
+    ["0049_upload_queue_reconciliation"],
+    ["0050_upload_retry_backoff"],
+    ["0051_supabase_upload_recon"],
+    ["0052_upload_job_access"],
+    ["0053_upload_job_worker"],
+)
+UPLOAD_QUEUE_REVISIONS = (
+    ["0049_upload_queue_reconciliation"],
+    ["0050_upload_retry_backoff"],
+    ["0051_supabase_upload_recon"],
+    ["0052_upload_job_access"],
+    ["0053_upload_job_worker"],
+)
+MULTI_ACCOUNT_REVISIONS = (
+    ["0044_b2_multi_account_inventory"],
+    *RECORDING_RECOVERY_REVISIONS,
+)
+HELD_ARTWORK_REVISIONS = (
+    ["0043_read_track_artwork_holds"],
+    *MULTI_ACCOUNT_REVISIONS,
+)
 QUOTA_REVISIONS = (
     ["0041_user_storage_quota"],
     ["0042_b2_transfer_budgets"],
     ["0043_read_track_artwork_holds"],
     ["0044_b2_multi_account_inventory"],
-    ["0045_recording_upload_recovery"],
+    *RECORDING_RECOVERY_REVISIONS,
 )
 B2_RUNTIME_REVISIONS = (
     ["0037_b2_track_runtime_api"],
@@ -105,7 +180,7 @@ TRANSFER_REVISIONS = (
     ["0042_b2_transfer_budgets"],
     ["0043_read_track_artwork_holds"],
     ["0044_b2_multi_account_inventory"],
-    ["0045_recording_upload_recovery"],
+    *RECORDING_RECOVERY_REVISIONS,
 )
 
 
@@ -253,6 +328,19 @@ def validate_migration_chain() -> None:
     script = ScriptDirectory.from_config(Config(str(ROOT / "alembic.ini")))
     chain = list(script.walk_revisions())
     heads = script.get_heads()
+    later_revisions = {
+        "0053_upload_job_worker",
+        "0052_upload_job_access",
+        "0051_supabase_upload_recon",
+        "0050_upload_retry_backoff",
+        "0049_upload_queue_reconciliation",
+        "0048_track_cover_cache_reader",
+        "0047_recording_claim_guards",
+        "0046_account_rls_remediation",
+    }
+    while heads != ["0045_recording_upload_recovery"] and chain and chain[0].revision in later_revisions:
+        chain = chain[1:]
+        heads = [chain[0].revision] if chain else []
     # Recognize only the reviewed additive source revisions. This runner still
     # upgrades explicitly to 0034; database pre/postflight rejects 0035 and later.
     if heads == ["0045_recording_upload_recovery"] and chain and chain[0].down_revision == "0044_b2_multi_account_inventory":
@@ -686,6 +774,14 @@ def _check_role_graph(connection: Connection, migration_user: str) -> None:
             "app_runtime must not hold role memberships before 0029",
         )
 
+    try:
+        verify_upload_job_role_memberships(connection)
+    except RuntimeError:
+        _block_role_graph(
+            ROLE_GRAPH_CATEGORY_APP_RUNTIME_MEMBERSHIPS,
+            "app_runtime and storage_cleanup_worker must have no unauthorized incoming memberships",
+        )
+
     _check_storage_membership_options(
         connection,
         migration,
@@ -736,6 +832,7 @@ def _check_storage_acl_inventory(
     owner: str,
     executor: str,
     worker: str,
+    writer_gate_active: bool = False,
 ) -> None:
     """Accept reviewed lifecycle ACLs for the installed revision; reject drift.
 
@@ -814,6 +911,166 @@ def _check_storage_acl_inventory(
         .scalars()
         .all()
     )
+    if installed_revision in (
+        ["0051_supabase_upload_recon"],
+        ["0052_upload_job_access"],
+        ["0053_upload_job_worker"],
+    ):
+        replaced_function_access = connection.execute(
+            text("""
+                SELECT pg_catalog.pg_get_userbyid(function.proowner) AS owner,
+                       function.prosecdef AS security_definer,
+                       function.proconfig,
+                       COALESCE(bool_or(
+                           acl.grantee=0 AND acl.privilege_type='EXECUTE'
+                       ),false) AS public_execute,
+                       array_agg(DISTINCT role.rolname ORDER BY role.rolname)
+                           FILTER (
+                               WHERE NOT role.rolsuper
+                                 AND pg_catalog.has_function_privilege(
+                                     role.oid,function.oid,'EXECUTE'
+                                 )
+                           ) AS effective_roles
+                FROM unnest(CAST(:signatures AS regprocedure[]))
+                     AS wanted(signature)
+                JOIN pg_catalog.pg_proc AS function
+                  ON function.oid=wanted.signature
+                CROSS JOIN pg_catalog.pg_roles AS role
+                LEFT JOIN LATERAL pg_catalog.aclexplode(
+                    COALESCE(
+                        function.proacl,
+                        pg_catalog.acldefault('f'::"char",function.proowner)
+                    )
+                ) AS acl ON true
+                GROUP BY function.oid
+            """),
+            {"signatures": list(RECONCILIATION_FUNCTION_SIGNATURES)},
+        ).mappings().all()
+        expected_roles = sorted((owner, "app_runtime"))
+        if (
+            len(replaced_function_access) != len(RECONCILIATION_FUNCTION_SIGNATURES)
+            or any(
+                row["owner"] != owner
+                or not row["security_definer"]
+                or tuple(row["proconfig"] or ())
+                != ("search_path=pg_catalog, pg_temp",)
+                or row["public_execute"]
+                or sorted(row["effective_roles"] or ()) != expected_roles
+                for row in replaced_function_access
+            )
+        ):
+            raise RuntimeError(
+                "Replaced recording/upload functions must be executable only "
+                "by app_runtime and their lifecycle owner"
+            )
+
+    if installed_revision in (
+        ["0052_upload_job_access"],
+        ["0053_upload_job_worker"],
+    ):
+        try:
+            verify_upload_job_processing_acl(
+                connection,
+                worker_execute=installed_revision == ["0052_upload_job_access"],
+            )
+            verify_upload_job_role_memberships(connection)
+            if installed_revision == ["0053_upload_job_worker"]:
+                connection.exec_driver_sql(
+                    "SET LOCAL ROLE vervfy_storage_lifecycle_owner"
+                )
+                try:
+                    verify_upload_job_writer_gate(
+                        connection, maintenance_active=writer_gate_active
+                    )
+                finally:
+                    connection.exec_driver_sql("RESET ROLE")
+        except RuntimeError as exc:
+            raise RuntimeError(
+                f"Upload-job security inventory differs: {exc}"
+            ) from exc
+
+    if installed_revision in (
+        ["0052_upload_job_access"],
+        ["0053_upload_job_worker"],
+    ):
+        direct_access = connection.execute(
+            text("""
+                SELECT
+                    pg_catalog.has_table_privilege(
+                        'app_runtime','public.upload_jobs',
+                        'SELECT,INSERT,UPDATE,DELETE'
+                    ) AS runtime_table_access,
+                    pg_catalog.has_any_column_privilege(
+                        'app_runtime','public.upload_jobs',
+                        'SELECT,INSERT,UPDATE,REFERENCES'
+                    ) AS runtime_column_access,
+                    pg_catalog.has_table_privilege(
+                        'storage_cleanup_worker','public.upload_jobs',
+                        'SELECT,INSERT,UPDATE,DELETE'
+                    ) AS worker_table_access,
+                    pg_catalog.has_any_column_privilege(
+                        'storage_cleanup_worker','public.upload_jobs',
+                        'SELECT,INSERT,UPDATE,REFERENCES'
+                    ) AS worker_column_access
+            """)
+        ).one()
+        if any(
+            (
+                direct_access.runtime_table_access,
+                direct_access.runtime_column_access,
+                direct_access.worker_table_access,
+                direct_access.worker_column_access,
+            )
+        ):
+            raise RuntimeError(
+                "Upload-job function-only access is required for runtime and worker roles"
+            )
+
+        function_access = connection.execute(
+            text("""
+                SELECT 'vervfy_storage.' || routine.proname || '(' ||
+                           pg_catalog.pg_get_function_identity_arguments(routine.oid)
+                           || ')' AS signature,
+                       pg_catalog.has_function_privilege(
+                           'app_runtime',signature,'EXECUTE'
+                       ) AS runtime_execute,
+                       pg_catalog.has_function_privilege(
+                           'storage_cleanup_worker',signature,'EXECUTE'
+                       ) AS worker_execute,
+                       pg_catalog.has_function_privilege(
+                           'vervfy_storage_cleanup',signature,'EXECUTE'
+                       ) AS cleanup_execute
+                FROM unnest(CAST(:signatures AS regprocedure[])) AS wanted(signature)
+                JOIN pg_catalog.pg_proc AS routine ON routine.oid=signature
+            """),
+            {"signatures": list(UPLOAD_JOB_ACCESS_SIGNATURES)},
+        ).mappings().all()
+        is_0053 = installed_revision == ["0053_upload_job_worker"]
+        expected = {
+            **{
+                "vervfy_storage." + signature: (True, False)
+                for signature in UPLOAD_JOB_API_FUNCTIONS
+            },
+            **{
+                "vervfy_storage." + signature: (True, not is_0053)
+                for signature in UPLOAD_JOB_WORKER_FUNCTIONS
+            },
+            **{
+                "vervfy_storage." + signature: (False, True)
+                for signature in UPLOAD_QUEUE_FUNCTIONS
+            },
+        }
+        if len(function_access) != len(expected) or any(
+            (row["runtime_execute"], row["worker_execute"])
+            != expected.get(row["signature"])
+            or row["cleanup_execute"]
+            for row in function_access
+        ):
+            label = "0053" if is_0053 else "0052"
+            raise RuntimeError(
+                f"{label} upload-job function grants do not match the reviewed role contract"
+            )
+
     provider_aware = installed_revision in (
         ["0035_storage_providers"],
         ["0036_b2_disabled"],
@@ -851,28 +1108,48 @@ def _check_storage_acl_inventory(
         allowed.add((owner, "FUNCTION", "vervfy_storage.claim_recording(p_content text, p_title text, p_artist text, p_duration double precision)", "EXECUTE", False))
         for privilege in ("SELECT", "INSERT"):
             allowed.add((owner, "TABLE", "vervfy_storage.recording_claims", privilege, False))
-        if installed_revision == ["0045_recording_upload_recovery"]:
-            allowed.update(
+    if installed_revision == ["0053_upload_job_worker"]:
+        for privilege in (
+            "DELETE",
+            "INSERT",
+            "MAINTAIN",
+            "REFERENCES",
+            "SELECT",
+            "TRIGGER",
+            "TRUNCATE",
+            "UPDATE",
+        ):
+            allowed.add(
                 (
                     owner,
-                    "COLUMN",
-                    f"vervfy_storage.recording_claims.{column}",
-                    "UPDATE",
+                    "TABLE",
+                    "vervfy_storage.upload_jobs_maintenance_gate",
+                    privilege,
                     False,
                 )
-                for column in (
-                    "state",
-                    "provider_id",
-                    "object_id",
-                    "object_path",
-                    "reservation_token",
-                    "size_bytes",
-                    "sha256",
-                    "content_type",
-                    "lease_token",
-                    "lease_expires_at",
-                )
             )
+    if installed_revision in RECORDING_RECOVERY_REVISIONS:
+        allowed.update(
+            (
+                owner,
+                "COLUMN",
+                f"vervfy_storage.recording_claims.{column}",
+                "UPDATE",
+                False,
+            )
+            for column in (
+                "state",
+                "provider_id",
+                "object_id",
+                "object_path",
+                "reservation_token",
+                "size_bytes",
+                "sha256",
+                "content_type",
+                "lease_token",
+                "lease_expires_at",
+            )
+        )
 
     if quota_aware:
         for privilege in ("SELECT", "UPDATE"):
@@ -940,6 +1217,80 @@ def _check_storage_acl_inventory(
         ("public.upload_jobs", "storage_path"),
     ):
         allowed.add((owner, "COLUMN", f"{table}.{column}", "SELECT", False))
+    if installed_revision in RECORDING_RECOVERY_REVISIONS:
+        allowed.add(
+            (owner, "COLUMN", "public.tracks.size_bytes", "SELECT", False)
+        )
+    if installed_revision in UPLOAD_QUEUE_REVISIONS:
+        for column in (
+            "id",
+            "user_id",
+            "status",
+            "attempts",
+            "cover_data",
+            "processing_token",
+            "queue_lease_token",
+            "queue_lease_expires_at",
+            "queue_attempts",
+            "artwork_attempts",
+            "created_at",
+            "error",
+        ):
+            allowed.add(
+                (owner, "COLUMN", f"public.upload_jobs.{column}", "SELECT", False)
+            )
+        for column in (
+            "status",
+            "attempts",
+            "error",
+            "processing_token",
+            "queue_lease_token",
+            "queue_lease_expires_at",
+            "queue_attempts",
+            "artwork_attempts",
+        ):
+            allowed.add(
+                (owner, "COLUMN", f"public.upload_jobs.{column}", "UPDATE", False)
+            )
+    if installed_revision in (
+        ["0050_upload_retry_backoff"],
+        ["0051_supabase_upload_recon"],
+        ["0052_upload_job_access"],
+        ["0053_upload_job_worker"],
+    ):
+        for privilege in ("SELECT", "UPDATE"):
+            allowed.add(
+                (
+                    owner,
+                    "COLUMN",
+                    "public.upload_jobs.retry_not_before",
+                    privilege,
+                    False,
+                )
+            )
+    if installed_revision in (
+        ["0052_upload_job_access"],
+        ["0053_upload_job_worker"],
+    ):
+        for column in ("filename", "track_id"):
+            allowed.add(
+                (owner, "COLUMN", f"public.upload_jobs.{column}", "SELECT", False)
+            )
+        for column in (
+            "id",
+            "user_id",
+            "filename",
+            "storage_path",
+            "created_at",
+            "status",
+        ):
+            allowed.add(
+                (owner, "COLUMN", f"public.upload_jobs.{column}", "INSERT", False)
+            )
+        for column in ("storage_path", "track_id", "cover_data"):
+            allowed.add(
+                (owner, "COLUMN", f"public.upload_jobs.{column}", "UPDATE", False)
+            )
 
     lifecycle_functions = (
         "guard_namespace()",
@@ -961,18 +1312,43 @@ def _check_storage_acl_inventory(
             "reserve_sized_object(p_kind text, p_extension text, p_bytes bigint, p_limit bigint)",
             "retained_bytes()",
         )
-    if installed_revision == ["0045_recording_upload_recovery"]:
+    if installed_revision in RECORDING_RECOVERY_REVISIONS:
         lifecycle_functions += (
+            "reconcile_verified_recording_claim(p_content text, p_provider text, p_object uuid)",
             "begin_recording_upload(p_content text, p_title text, p_artist text, p_duration double precision, p_provider text, p_size bigint, p_sha256 text, p_content_type text, p_extension text, p_limit bigint)",
             "prepare_recording_upload(p_content text, p_lease uuid)",
             "complete_recording_storage(p_content text, p_lease uuid)",
             "release_recording_upload(p_content text, p_lease uuid)",
             "finalize_recording_upload(p_content text, p_lease uuid)",
         )
+    if installed_revision in UPLOAD_QUEUE_REVISIONS:
+        lifecycle_functions += UPLOAD_QUEUE_FUNCTIONS
     if provider_aware:
         lifecycle_functions += (
             "_reserve_sized_global(p_kind text, p_extension text, p_bytes bigint, p_limit bigint)",
             "reserve_provider_object(p_provider text, p_kind text, p_extension text, p_bytes bigint, p_limit bigint)",
+        )
+    if installed_revision in (
+        ["0051_supabase_upload_recon"],
+        ["0052_upload_job_access"],
+        ["0053_upload_job_worker"],
+    ):
+        lifecycle_functions += (
+            "reserve_sized_upload_object(p_kind text, p_extension text, p_bytes bigint, p_sha256 text, p_limit bigint)",
+            "reuse_upload_reservation(p_kind text, p_extension text, p_bytes bigint, p_sha256 text)",
+            "bind_upload_digest(p_object uuid, p_token uuid, p_sha256 text)",
+            "mark_upload_mismatch(p_object uuid, p_token uuid)",
+        )
+    if installed_revision in (
+        ["0052_upload_job_access"],
+        ["0053_upload_job_worker"],
+    ):
+        lifecycle_functions += UPLOAD_JOB_API_FUNCTIONS + UPLOAD_JOB_WORKER_FUNCTIONS
+    if installed_revision == ["0053_upload_job_worker"]:
+        lifecycle_functions += (
+            "assert_upload_jobs_available()",
+            "guard_upload_jobs_write()",
+            "set_upload_jobs_maintenance(p_active boolean)",
         )
     for signature in lifecycle_functions:
         allowed.add(
@@ -990,6 +1366,24 @@ def _check_storage_acl_inventory(
     for signature in executor_functions:
         allowed.add(
             (executor, "FUNCTION", f"vervfy_storage.{signature}", "EXECUTE", False)
+        )
+    if installed_revision in UPLOAD_QUEUE_REVISIONS:
+        for signature in UPLOAD_QUEUE_FUNCTIONS:
+            allowed.add(
+                (worker, "FUNCTION", f"vervfy_storage.{signature}", "EXECUTE", False)
+            )
+    if installed_revision == ["0052_upload_job_access"]:
+        for signature in UPLOAD_JOB_WORKER_FUNCTIONS:
+            allowed.add(
+                (worker, "FUNCTION", f"vervfy_storage.{signature}", "EXECUTE", False)
+            )
+    if installed_revision == ["0053_upload_job_worker"]:
+        allowed.update(
+            {
+                (owner, "FUNCTION", "vervfy_storage.assert_upload_jobs_available()", "EXECUTE", False),
+                (owner, "FUNCTION", "vervfy_storage.guard_upload_jobs_write()", "EXECUTE", False),
+                (worker, "FUNCTION", "vervfy_storage.assert_upload_jobs_available()", "EXECUTE", False),
+            }
         )
 
     # Also inspect effective privileges, not just direct ACL entries. This
@@ -1020,6 +1414,23 @@ def _check_storage_acl_inventory(
     if installed_revision in QUOTA_REVISIONS:
         for privilege in ("SELECT", "INSERT"):
             effective_allowed.add((owner, "vervfy_storage.recording_claims", privilege))
+    if installed_revision == ["0053_upload_job_worker"]:
+        for privilege in (
+            "SELECT",
+            "INSERT",
+            "UPDATE",
+            "DELETE",
+            "TRUNCATE",
+            "REFERENCES",
+            "TRIGGER",
+        ):
+            effective_allowed.add(
+                (
+                    owner,
+                    "vervfy_storage.upload_jobs_maintenance_gate",
+                    privilege,
+                )
+            )
     for table, privileges in {
         "vervfy_storage.namespaces": ("SELECT",),
         "vervfy_storage.objects": ("SELECT", "INSERT", "UPDATE"),
@@ -1101,12 +1512,78 @@ def _check_storage_acl_inventory(
         (owner, "public.artist_photos.storage_path", "SELECT"),
         (owner, "public.upload_jobs.storage_path", "SELECT"),
     }
+    if installed_revision in RECORDING_RECOVERY_REVISIONS:
+        expected_columns.add((owner, "public.tracks.size_bytes", "SELECT"))
     if b2_runtime_api:
         expected_columns.update(
             {
                 (owner, "public.tracks.user_id", "SELECT"),
                 (owner, "public.tracks.id", "SELECT"),
             }
+        )
+    if installed_revision in UPLOAD_QUEUE_REVISIONS:
+        expected_columns.update(
+            (owner, f"public.upload_jobs.{column}", "SELECT")
+            for column in (
+                "id",
+                "user_id",
+                "status",
+                "attempts",
+                "cover_data",
+                "processing_token",
+                "queue_lease_token",
+                "queue_lease_expires_at",
+                "queue_attempts",
+                "artwork_attempts",
+                "created_at",
+                "error",
+            )
+        )
+        expected_columns.update(
+            (owner, f"public.upload_jobs.{column}", "UPDATE")
+            for column in (
+                "status",
+                "attempts",
+                "error",
+                "processing_token",
+                "queue_lease_token",
+                "queue_lease_expires_at",
+                "queue_attempts",
+                "artwork_attempts",
+            )
+        )
+    if installed_revision in (
+        ["0050_upload_retry_backoff"],
+        ["0051_supabase_upload_recon"],
+        ["0052_upload_job_access"],
+        ["0053_upload_job_worker"],
+    ):
+        expected_columns.update(
+            (owner, "public.upload_jobs.retry_not_before", privilege)
+            for privilege in ("SELECT", "UPDATE")
+        )
+    if installed_revision in (
+        ["0052_upload_job_access"],
+        ["0053_upload_job_worker"],
+    ):
+        expected_columns.update(
+            (owner, f"public.upload_jobs.{column}", "SELECT")
+            for column in ("filename", "track_id")
+        )
+        expected_columns.update(
+            (owner, f"public.upload_jobs.{column}", "INSERT")
+            for column in (
+                "id",
+                "user_id",
+                "filename",
+                "storage_path",
+                "created_at",
+                "status",
+            )
+        )
+        expected_columns.update(
+            (owner, f"public.upload_jobs.{column}", "UPDATE")
+            for column in ("storage_path", "track_id", "cover_data")
         )
     unexpected_columns = {
         (row.role_name, row.object_name, row.privilege_type)
@@ -1181,10 +1658,7 @@ def _check_storage_acl_inventory(
                 "inventory_match(p_id uuid, p_size bigint, p_version text)",
                 "charge_egress(p_bytes bigint)",
                 *(("inventory_matches(p_ids uuid[], p_sizes bigint[], p_versions text[])",)
-                  if installed_revision in (
-                      ["0044_b2_multi_account_inventory"],
-                      ["0045_recording_upload_recovery"],
-                  ) else ()),
+                  if installed_revision in MULTI_ACCOUNT_REVISIONS else ()),
                 *(("charge_egress(p_bytes bigint, p_purpose text)",)
                   if installed_revision in TRANSFER_REVISIONS
                   else ("charge_egress(p_bytes bigint)",)),
@@ -1196,21 +1670,14 @@ def _check_storage_acl_inventory(
                   if installed_revision in ARTWORK_REVISIONS else ()),
             )
         )
-        if installed_revision in (
-            ["0044_b2_multi_account_inventory"],
-            ["0045_recording_upload_recovery"],
-        ):
+        if installed_revision in MULTI_ACCOUNT_REVISIONS:
             expected_function_access.add(
                 (
                     "app_runtime",
                     "vervfy_b2.inventory_matches(p_ids uuid[], p_sizes bigint[], p_versions text[])",
                 )
             )
-    if installed_revision in (
-        ["0043_read_track_artwork_holds"],
-        ["0044_b2_multi_account_inventory"],
-        ["0045_recording_upload_recovery"],
-    ):
+    if installed_revision in HELD_ARTWORK_REVISIONS:
         for role in (owner, "app_runtime"):
             expected_function_access.add(
                 (role, "vervfy_b2.has_held_track_artwork(p_track text)")
@@ -1238,12 +1705,12 @@ def _check_storage_acl_inventory(
     if installed_revision in QUOTA_REVISIONS:
         claim_roles = (
             (owner,)
-            if installed_revision == ["0045_recording_upload_recovery"]
+            if installed_revision in RECORDING_RECOVERY_REVISIONS
             else (owner, "app_runtime")
         )
         for role in claim_roles:
             expected_function_access.add((role, "vervfy_storage.claim_recording(p_content text, p_title text, p_artist text, p_duration double precision)"))
-    if installed_revision == ["0045_recording_upload_recovery"]:
+    if installed_revision in RECORDING_RECOVERY_REVISIONS:
         for role in (owner, "app_runtime"):
             expected_function_access.update(
                 (role, "vervfy_storage." + signature)
@@ -1255,6 +1722,47 @@ def _check_storage_acl_inventory(
                     "finalize_recording_upload(p_content text, p_lease uuid)",
                 )
             )
+    if installed_revision in UPLOAD_QUEUE_REVISIONS:
+        expected_function_access.update(
+            (worker, "vervfy_storage." + signature)
+            for signature in UPLOAD_QUEUE_FUNCTIONS
+        )
+    if installed_revision == ["0052_upload_job_access"]:
+        expected_function_access.update(
+            (worker, "vervfy_storage." + signature)
+            for signature in UPLOAD_JOB_WORKER_FUNCTIONS
+        )
+    if installed_revision in (
+        ["0052_upload_job_access"],
+        ["0053_upload_job_worker"],
+    ):
+        expected_function_access.update(
+            ("app_runtime", "vervfy_storage." + signature)
+            for signature in UPLOAD_JOB_API_FUNCTIONS + UPLOAD_JOB_WORKER_FUNCTIONS
+        )
+    if installed_revision == ["0053_upload_job_worker"]:
+        expected_function_access.update(
+            {
+                (owner, "vervfy_storage.assert_upload_jobs_available()"),
+                (owner, "vervfy_storage.guard_upload_jobs_write()"),
+                (owner, "vervfy_storage.set_upload_jobs_maintenance(p_active boolean)"),
+                (worker, "vervfy_storage.assert_upload_jobs_available()"),
+            }
+        )
+    if installed_revision in (
+        ["0051_supabase_upload_recon"],
+        ["0052_upload_job_access"],
+        ["0053_upload_job_worker"],
+    ):
+        expected_function_access.update(
+            ("app_runtime", "vervfy_storage." + signature)
+            for signature in (
+                "reserve_sized_upload_object(p_kind text, p_extension text, p_bytes bigint, p_sha256 text, p_limit bigint)",
+                "reuse_upload_reservation(p_kind text, p_extension text, p_bytes bigint, p_sha256 text)",
+                "bind_upload_digest(p_object uuid, p_token uuid, p_sha256 text)",
+                "mark_upload_mismatch(p_object uuid, p_token uuid)",
+            )
+        )
     actual_function_access = {
         (row.role_name, row.object_name) for row in effective_functions
     }
@@ -1291,10 +1799,7 @@ def _check_storage_acl_inventory(
                 "get_object(p_id uuid)",
                 "inventory_match(p_id uuid, p_size bigint, p_version text)",
                 *(("inventory_matches(p_ids uuid[], p_sizes bigint[], p_versions text[])",)
-                  if installed_revision in (
-                      ["0044_b2_multi_account_inventory"],
-                      ["0045_recording_upload_recovery"],
-                  ) else ()),
+                  if installed_revision in MULTI_ACCOUNT_REVISIONS else ()),
                 *(("charge_egress(p_bytes bigint, p_purpose text)",)
                   if installed_revision in TRANSFER_REVISIONS
                   else ("charge_egress(p_bytes bigint)",)),
@@ -1302,18 +1807,11 @@ def _check_storage_acl_inventory(
                 "get_track_object(p_track text)",
             )
         }
-        if installed_revision in (
-            ["0044_b2_multi_account_inventory"],
-            ["0045_recording_upload_recovery"],
-        ):
+        if installed_revision in MULTI_ACCOUNT_REVISIONS:
             expected_runtime_functions.add(
                 "vervfy_b2.inventory_matches(p_ids uuid[], p_sizes bigint[], p_versions text[])"
             )
-        if installed_revision in (
-            ["0043_read_track_artwork_holds"],
-            ["0044_b2_multi_account_inventory"],
-            ["0045_recording_upload_recovery"],
-        ):
+        if installed_revision in HELD_ARTWORK_REVISIONS:
             expected_runtime_functions.add(
                 "vervfy_b2.has_held_track_artwork(p_track text)"
             )
@@ -1370,7 +1868,8 @@ def _check_storage_acl_inventory(
     ).first()
     if unsafe_schema_create:
         raise RuntimeError(
-            "Storage capability roles have unexpected schema CREATE access"
+            "Storage capability roles have unexpected schema CREATE access: "
+            f"{unsafe_schema_create.rolname} on {unsafe_schema_create.nspname}"
         )
 
     unexpected = actual - allowed
@@ -1430,10 +1929,7 @@ def _check_storage_acl_inventory(
                 "inventory_match(p_id uuid, p_size bigint, p_version text)",
                 "charge_egress(p_bytes bigint)",
                 *(("inventory_matches(p_ids uuid[], p_sizes bigint[], p_versions text[])",)
-                  if installed_revision in (
-                      ["0044_b2_multi_account_inventory"],
-                      ["0045_recording_upload_recovery"],
-                  ) else ()),
+                  if installed_revision in MULTI_ACCOUNT_REVISIONS else ()),
                 *(("charge_egress(p_bytes bigint, p_purpose text)",)
                   if installed_revision in TRANSFER_REVISIONS
                   else ("charge_egress(p_bytes bigint)",)),
@@ -1447,11 +1943,7 @@ def _check_storage_acl_inventory(
                   if installed_revision in ARTWORK_REVISIONS else ()),
             )
         )
-    if installed_revision in (
-        ["0043_read_track_artwork_holds"],
-        ["0044_b2_multi_account_inventory"],
-        ["0045_recording_upload_recovery"],
-    ):
+    if installed_revision in HELD_ARTWORK_REVISIONS:
         expected_owned_functions.add(
             "vervfy_b2.has_held_track_artwork(p_track text)"
         )
@@ -1461,10 +1953,16 @@ def _check_storage_acl_inventory(
         )
     if installed_revision in QUOTA_REVISIONS:
         expected_owned_functions.add("vervfy_storage.claim_recording(p_content text, p_title text, p_artist text, p_duration double precision)")
-    if installed_revision == ["0045_recording_upload_recovery"]:
+    expected_owned_relations = set()
+    if installed_revision == ["0053_upload_job_worker"]:
+        expected_owned_relations.add(
+            "vervfy_storage.upload_jobs_maintenance_gate"
+        )
+    if installed_revision in RECORDING_RECOVERY_REVISIONS:
         expected_owned_functions.update(
             "vervfy_storage." + signature
             for signature in (
+                "reconcile_verified_recording_claim(p_content text, p_provider text, p_object uuid)",
                 "begin_recording_upload(p_content text, p_title text, p_artist text, p_duration double precision, p_provider text, p_size bigint, p_sha256 text, p_content_type text, p_extension text, p_limit bigint)",
                 "prepare_recording_upload(p_content text, p_lease uuid)",
                 "complete_recording_storage(p_content text, p_lease uuid)",
@@ -1477,8 +1975,16 @@ def _check_storage_acl_inventory(
         for row in ownership
         if not (
             row.role_name == owner
-            and row.object_type == "FUNCTION"
-            and row.object_name in expected_owned_functions
+            and (
+                (
+                    row.object_type == "FUNCTION"
+                    and row.object_name in expected_owned_functions
+                )
+                or (
+                    row.object_type == "TABLE"
+                    and row.object_name in expected_owned_relations
+                )
+            )
         )
     ]
     if unexpected_ownership:

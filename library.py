@@ -22,6 +22,7 @@ from sqlalchemy.orm import load_only
 
 import audio_store
 import storage_lifecycle
+import upload_queue
 from db import TrackRecord, User, tenant_session
 from design_tokens import PALETTE
 
@@ -63,6 +64,19 @@ class AudioUnavailableError(RuntimeError):
     """A track has neither a Storage object nor a legacy database audio blob."""
 
 
+def _upload_claim(
+    user_id: str, context: tuple[str, uuid.UUID, uuid.UUID]
+) -> upload_queue.UploadJobClaim:
+    job_id, processing_token, lease_token = context
+    return upload_queue.UploadJobClaim(
+        job_id=job_id,
+        user_id=user_id,
+        lease_token=lease_token,
+        processing_token=processing_token,
+        status="processing",
+    )
+
+
 def _normalized_track_metadata(value: str) -> str:
     decomposed = unicodedata.normalize("NFKD", value.casefold())
     without_marks = "".join(
@@ -77,12 +91,27 @@ def _same_recording_metadata(
     artist: str,
     duration: float,
 ) -> bool:
+    return _same_recording_metadata_values(
+        track.title, track.artist, track.duration, title, artist, duration
+    )
+
+
+def _same_recording_metadata_values(
+    candidate_title: str,
+    candidate_artist: str,
+    candidate_duration: float,
+    title: str,
+    artist: str,
+    duration: float,
+) -> bool:
     return (
         duration > 0
-        and track.duration > 0
-        and abs(track.duration - duration) <= 2
-        and _normalized_track_metadata(track.title) == _normalized_track_metadata(title)
-        and _normalized_track_metadata(track.artist) == _normalized_track_metadata(artist)
+        and candidate_duration > 0
+        and abs(candidate_duration - duration) <= 2
+        and _normalized_track_metadata(candidate_title)
+        == _normalized_track_metadata(title)
+        and _normalized_track_metadata(candidate_artist)
+        == _normalized_track_metadata(artist)
     )
 
 
@@ -290,6 +319,32 @@ class Library:
             rows = s.scalars(select(TrackRecord).options(load_only(*selected)).where(TrackRecord.user_id == self.user_id)).all()
             return sorted((self._track(r) for r in rows), key=lambda t: (t.artist.lower(), t.title.lower()))
 
+    def upload_preflight(self, track_id: str) -> tuple[int, int, bool]:
+        with tenant_session(self.user_id) as session:
+            existing = session.scalar(
+                select(TrackRecord.id).where(
+                    TrackRecord.id == track_id,
+                    TrackRecord.user_id == self.user_id,
+                )
+            )
+            if existing is not None:
+                return 0, 0, True
+            track_count, active_bytes = session.execute(
+                select(
+                    func.count(),
+                    func.coalesce(func.sum(TrackRecord.size_bytes), 0),
+                ).where(TrackRecord.user_id == self.user_id)
+            ).one()
+            if audio_store.enabled():
+                storage_lifecycle.bound_transaction(session)
+                active_bytes = max(
+                    active_bytes,
+                    storage_lifecycle.retained_bytes_for_session(
+                        self.user_id, session
+                    ),
+                )
+            return int(active_bytes or 0), int(track_count or 0), False
+
     def get(self, track_id: str, include_audio: bool = False, include_cover: bool = False):
         with tenant_session(self.user_id) as s:
             selected = [
@@ -325,6 +380,25 @@ class Library:
             return max(active_bytes, storage_lifecycle.retained_bytes(self.user_id))
         return active_bytes
 
+    def usage_summary(self) -> tuple[int, int]:
+        """Return active bytes and track count from one tenant transaction."""
+        with tenant_session(self.user_id) as session:
+            track_count, active_bytes = session.execute(
+                select(
+                    func.count(),
+                    func.coalesce(func.sum(TrackRecord.size_bytes), 0),
+                ).where(TrackRecord.user_id == self.user_id)
+            ).one()
+            if audio_store.enabled():
+                storage_lifecycle.bound_transaction(session)
+                active_bytes = max(
+                    active_bytes,
+                    storage_lifecycle.retained_bytes_for_session(
+                        self.user_id, session
+                    ),
+                )
+            return int(active_bytes or 0), int(track_count or 0)
+
     def set_custom_lyrics(self, track_id: str, lyrics: str):
         with tenant_session(self.user_id) as s:
             row = s.get(TrackRecord, {"id": track_id, "user_id": self.user_id})
@@ -342,6 +416,7 @@ class Library:
         quota_bytes: int | None = None,
         max_tracks: int | None = None,
         storage_path_override: str | None = None,
+        b2_adapter=None,
     ):
         storage_lifecycle.require_storage_writes_enabled()
         path = None
@@ -357,7 +432,7 @@ class Library:
                 quota_bytes=quota_bytes,
                 max_tracks=max_tracks,
                 storage_path_override=storage_path_override,
-                legacy_data=data,
+                b2_adapter=b2_adapter,
             )
         finally:
             if path:
@@ -374,8 +449,8 @@ class Library:
         quota_bytes: int | None = None,
         max_tracks: int | None = None,
         storage_path_override: str | None = None,
-        legacy_data: BytesLike | None = None,
-        job_context: tuple[str, uuid.UUID] | None = None,
+        precomputed_track_id: str | None = None,
+        job_context: tuple[str, uuid.UUID, uuid.UUID] | None = None,
         b2_adapter=None,
     ):
         storage_lifecycle.require_storage_writes_enabled()
@@ -388,7 +463,12 @@ class Library:
             or any(suffix.lower() in EXECUTABLE_UPLOAD_SUFFIXES for suffix in suffixes)
         ):
             return None
-        track_id=track_id_for_file(path)
+        if precomputed_track_id is None:
+            track_id = track_id_for_file(path)
+        elif re.fullmatch(r"[a-f0-9]{64}", precomputed_track_id):
+            track_id = precomputed_track_id
+        else:
+            raise ValueError("Invalid precomputed track ID")
         size_bytes=os.path.getsize(path)
         with tenant_session(self.user_id) as s:
             storage_lifecycle.bound_transaction(s)
@@ -419,13 +499,10 @@ class Library:
             storage_lifecycle.bound_transaction(s)
             if s.get(User, self.user_id) is None:
                 raise RuntimeError("Account no longer exists")
-            if job_context is not None:
-                from db import UploadJob
-                job = s.get(UploadJob, job_context[0])
-                if (job is None or job.user_id != self.user_id
-                    or job.processing_token != job_context[1]
-                    or job.status != "processing"):
-                    raise StaleUploadOperation("Upload job no longer owns this attempt")
+            if job_context is not None and not upload_queue.validate_upload_job_claim(
+                s, _upload_claim(self.user_id, job_context)
+            ):
+                raise StaleUploadOperation("Upload job no longer owns this attempt")
             duplicate = s.get(TrackRecord, {"id": track_id, "user_id": self.user_id})
             if duplicate is None:
                 duplicate = self._find_duplicate_recording(s, title, artist, duration)
@@ -435,71 +512,62 @@ class Library:
                 # A queued duplicate needs no second audio object. Complete its
                 # fenced job while retaining the staged allocation for cleanup.
                 owner = s.get(User, self.user_id, with_for_update=True)
-                from db import UploadJob
-                job = s.get(UploadJob, job_context[0], with_for_update=True)
-                if (owner is None or job is None or job.user_id != self.user_id
-                    or job.processing_token != job_context[1]
-                    or job.status != "processing"):
+                claim = _upload_claim(self.user_id, job_context)
+                if owner is None or not upload_queue.complete_upload_job(
+                    s, claim, duplicate.id, None
+                ):
                     raise StaleUploadOperation("Upload job no longer owns this attempt")
-                job.status = "completed"
-                job.track_id = duplicate.id
-                job.storage_path = None
-                if job.cover_data is not None:
-                    job.processing_token = None  # Do not attach art to another recording.
                 s.commit()
                 return self._track(duplicate)
             if duplicate is None:
-                current_count = s.scalar(
-                    select(func.count()).select_from(TrackRecord)
-                    .where(TrackRecord.user_id == self.user_id)
-                ) or 0
+                current_count, current_bytes = s.execute(
+                    select(
+                        func.count(),
+                        func.coalesce(func.sum(TrackRecord.size_bytes), 0),
+                    ).where(TrackRecord.user_id == self.user_id)
+                ).one()
                 if max_tracks is not None and current_count >= max_tracks:
                     raise UploadQuotaExceeded()
-                current_bytes = s.scalar(
-                    select(func.coalesce(func.sum(TrackRecord.size_bytes), 0))
-                    .where(TrackRecord.user_id == self.user_id)
-                ) or 0
                 if audio_store.enabled():
                     current_bytes = max(
-                        current_bytes, storage_lifecycle.retained_bytes(self.user_id)
+                        current_bytes,
+                        storage_lifecycle.retained_bytes_for_session(
+                            self.user_id, s
+                        ),
                     )
                 if quota_bytes is not None and current_bytes + size_bytes > quota_bytes:
                     raise UploadQuotaExceeded()
 
-        storage_path=None
-        cover_path=None
+        if b2_adapter is None:
+            raise audio_store.StorageError(
+                "Backblaze B2 is required for new audio uploads"
+            )
+
         object_id = None
         recording_reservation = None
-        provider_id = "b2" if b2_adapter is not None else (
-            "supabase" if audio_store.enabled() else None
-        )
-        if b2_adapter is not None:
-            from b2_storage import MAX_OBJECT
-            if size_bytes > MAX_OBJECT:
-                raise UploadQuotaExceeded()
-            b2_adapter.prepare_upload(self.user_id)
-        elif provider_id == "supabase":
-            audio_store.require_supabase_storage_available()
-        if provider_id is not None:
-            extension=os.path.splitext(safe)[1].lower().lstrip('.')
-            content_type = audio_store.guess_content_type(safe)
-            with tenant_session(self.user_id) as s:
-                storage_lifecycle.bound_transaction(s)
-                postgres_storage = s.bind.dialect.name == "postgresql"
-            if postgres_storage:
-                recording_reservation = storage_lifecycle.begin_recording_upload(
-                    self.user_id,
-                    track_id,
-                    _normalized_track_metadata(title),
-                    _normalized_track_metadata(artist),
-                    duration,
-                    provider_id,
-                    path,
-                    content_type,
-                    extension,
-                )
+        from b2_storage import MAX_OBJECT
+        if size_bytes > MAX_OBJECT:
+            raise UploadQuotaExceeded()
+        b2_adapter.prepare_upload(self.user_id)
+        extension=os.path.splitext(safe)[1].lower().lstrip('.')
+        content_type = audio_store.guess_content_type(safe)
+        with tenant_session(self.user_id) as s:
+            storage_lifecycle.bound_transaction(s)
+            postgres_storage = s.bind.dialect.name == "postgresql"
+        if postgres_storage:
+            recording_reservation = storage_lifecycle.begin_recording_upload(
+                self.user_id,
+                track_id,
+                _normalized_track_metadata(title),
+                _normalized_track_metadata(artist),
+                duration,
+                "b2",
+                path,
+                content_type,
+                extension,
+            )
         try:
-            if recording_reservation is not None and provider_id == "b2":
+            if recording_reservation is not None:
                 storage_lifecycle.prepare_recording_upload(
                     self.user_id, track_id, recording_reservation.lease_token
                 )
@@ -511,58 +579,53 @@ class Library:
                 storage_lifecycle.complete_recording_storage(
                     self.user_id, track_id, recording_reservation.lease_token
                 )
-            elif recording_reservation is not None and provider_id == "supabase":
-                storage_path = storage_lifecycle.upload_recording_file(
-                    self.user_id, track_id, recording_reservation, path
-                )
-                if has_cover:
-                    cover_path=storage_lifecycle.upload_bytes(self.user_id,'track-cover',output.getvalue())
-            elif b2_adapter is not None:
+            else:
                 object_id = b2_adapter.upload(
                     self.user_id,
                     Path(path).read_bytes(),
-                    audio_store.guess_content_type(safe),
+                    content_type,
                     _prepared=True,
                 )
-            elif audio_store.enabled():
-                extension=os.path.splitext(safe)[1].lower().lstrip('.')
-                storage_path=storage_lifecycle.upload_file(self.user_id,'audio',path,audio_store.guess_content_type(safe),extension)
-                if has_cover:
-                    cover_path=storage_lifecycle.upload_bytes(self.user_id,'track-cover',output.getvalue())
+            if not object_id:
+                raise audio_store.StorageError(
+                    "Backblaze B2 upload was not confirmed"
+                )
         except BaseException:
             if recording_reservation is not None:
                 storage_lifecycle.release_recording_upload(
                     self.user_id, track_id, recording_reservation.lease_token
                 )
             raise
-        if object_id is None and not storage_path and legacy_data is None:
-            with open(path, "rb") as audio_file:
-                legacy_data = audio_file.read()
-        # B2 audio does not replace the account's independently stored artwork.
-        # Keep the extracted, normalized cover with the track for both providers.
-        row=TrackRecord(id=track_id,user_id=self.user_id,filename=safe,title=title,artist=artist,album=album,duration=duration,has_cover=has_cover,cover_source="embedded" if has_cover else "generated",cover_url=None,audio_data=None if storage_path or object_id else legacy_data,storage_path=storage_path,size_bytes=size_bytes,cover_data=None if cover_path or object_id else output.getvalue(),cover_path=cover_path)
+        # B2 audio keeps artwork separately from its audio object.
+        row=TrackRecord(id=track_id,user_id=self.user_id,filename=safe,title=title,artist=artist,album=album,duration=duration,has_cover=has_cover,cover_source="embedded" if has_cover else "generated",cover_url=None,audio_data=None,storage_path=None,size_bytes=size_bytes,cover_data=None,cover_path=None)
         try:
             with tenant_session(self.user_id) as s:
                 storage_lifecycle.bound_transaction(s)
                 owner=s.get(User,self.user_id,with_for_update=True)
                 if owner is None:raise RuntimeError("Account no longer exists")
-                job=None
+                claim = None
                 if job_context is not None:
-                    from db import UploadJob
-                    job=s.get(UploadJob,job_context[0],with_for_update=True)
-                    if job is None or job.user_id!=self.user_id or job.processing_token!=job_context[1] or job.status!='processing':
+                    claim = _upload_claim(self.user_id, job_context)
+                    if not upload_queue.validate_upload_job_claim(s, claim):
                         raise StaleUploadOperation("Upload job no longer owns this attempt")
                 duplicate=s.get(TrackRecord,{'id':track_id,'user_id':self.user_id})
                 if duplicate is None:duplicate=self._find_duplicate_recording(s,title,artist,duration)
                 if duplicate is None:
-                    current_bytes=s.scalar(select(func.coalesce(func.sum(TrackRecord.size_bytes),0)).where(TrackRecord.user_id==self.user_id)) or 0
-                    current_count=s.scalar(select(func.count()).select_from(TrackRecord).where(TrackRecord.user_id==self.user_id)) or 0
+                    current_count, current_bytes = s.execute(
+                        select(
+                            func.count(),
+                            func.coalesce(func.sum(TrackRecord.size_bytes), 0),
+                        ).where(TrackRecord.user_id == self.user_id)
+                    ).one()
                     # The new audio reservation is already included in retained_bytes().
                     # Adding size_bytes again would charge this upload twice.
                     accounted_bytes = current_bytes + size_bytes
                     if audio_store.enabled():
                         accounted_bytes = max(
-                            accounted_bytes, storage_lifecycle.retained_bytes(self.user_id)
+                            accounted_bytes,
+                            storage_lifecycle.retained_bytes_for_session(
+                                self.user_id, s
+                            ),
                         )
                     if ((quota_bytes is not None and accounted_bytes > quota_bytes)
                         or (max_tracks is not None and current_count>=max_tracks)):
@@ -570,8 +633,6 @@ class Library:
                     s.add(row)
                     chosen=row
                 else:chosen=duplicate
-                if job is not None:
-                    job.status='completed';job.track_id=chosen.id;job.storage_path=None
                 s.flush()
                 if object_id is not None and duplicate is None:
                     b2_adapter.link_ready_track(s, track_id, object_id)
@@ -580,11 +641,13 @@ class Library:
                         s, track_id, recording_reservation.lease_token
                     )
                 s.refresh(chosen,["media_version"])
-                if job is not None and job.cover_data is not None:
-                    # In completed state this is a durable artwork-version fence,
-                    # not an audio-attempt token. Never authorize a duplicate track
-                    # overwrite: retain that sidecar for explicit recovery instead.
-                    job.processing_token = chosen.media_version if duplicate is None else None
+                if claim is not None and not upload_queue.complete_upload_job(
+                    s,
+                    claim,
+                    chosen.id,
+                    chosen.media_version if duplicate is None else None,
+                ):
+                    raise StaleUploadOperation("Upload job no longer owns this attempt")
                 s.commit()
                 track = self._track(chosen)
                 if duplicate is None:
@@ -606,35 +669,30 @@ class Library:
     def _find_duplicate_recording(
         self, session, title: str, artist: str, duration: float
     ) -> TrackRecord | None:
-        candidates = session.scalars(
-            select(TrackRecord)
-            .options(
-                load_only(
-                    TrackRecord.id,
-                    TrackRecord.filename,
-                    TrackRecord.title,
-                    TrackRecord.artist,
-                    TrackRecord.album,
-                    TrackRecord.duration,
-                    TrackRecord.has_cover,
-                    TrackRecord.cover_source,
-                    TrackRecord.custom_lyrics,
-                    TrackRecord.cover_path,
-                    TrackRecord.cover_url,
-                )
-            )
-            .where(TrackRecord.user_id == self.user_id)
+        candidates = session.execute(
+            select(
+                TrackRecord.id,
+                TrackRecord.title,
+                TrackRecord.artist,
+                TrackRecord.duration,
+            ).where(TrackRecord.user_id == self.user_id)
         )
         matching = [
-            track
-            for track in candidates
-            if _same_recording_metadata(track, title, artist, duration)
+            (abs(candidate_duration - duration), track_id)
+            for track_id, candidate_title, candidate_artist, candidate_duration in candidates
+            if _same_recording_metadata_values(
+                candidate_title,
+                candidate_artist,
+                candidate_duration,
+                title,
+                artist,
+                duration,
+            )
         ]
-        return min(
-            matching,
-            key=lambda track: (abs(track.duration - duration), track.id),
-            default=None,
-        )
+        if not matching:
+            return None
+        _, track_id = min(matching, key=lambda match: (match[0], match[1]))
+        return session.get(TrackRecord, {"id": track_id, "user_id": self.user_id})
 
     def remove(self, track_id: str):
         storage_lifecycle.require_storage_writes_enabled()

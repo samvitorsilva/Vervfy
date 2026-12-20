@@ -21,6 +21,7 @@ class Runner0034Tests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         original = command.upgrade
+        cls.migration_target = cls.start_revision
 
         def baseline(config, revision, *args, **kwargs):
             return original(
@@ -32,6 +33,12 @@ class Runner0034Tests(unittest.TestCase):
 
         with patch.object(command, "upgrade", baseline):
             fixtures.StagingPostgresTests.setUpClass.__func__(cls)
+        # The TLS runner fixture authenticates as test_admin. Provision it in
+        # this disposable cluster before switching from the Unix socket.
+        with cls.engine.begin() as connection:
+            connection.exec_driver_sql(
+                "CREATE ROLE test_admin LOGIN SUPERUSER"
+            )
         cert, key = cls.root / "server.crt", cls.root / "server.key"
         subprocess.run(
             [
@@ -91,8 +98,6 @@ class Runner0034Tests(unittest.TestCase):
         cls.engine = sa.create_engine(cls.url)
         cls.addClassCleanup(cls.engine.dispose)
         with cls.engine.begin() as c:
-            for role in ("anon", "authenticated", "service_role"):
-                c.exec_driver_sql(f"CREATE ROLE {role} NOLOGIN")
             c.exec_driver_sql(
                 "GRANT ALL PRIVILEGES ON TABLE public.artist_images, "
                 "public.track_cover_cache TO postgres"

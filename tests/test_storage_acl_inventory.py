@@ -7,6 +7,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
+from scripts.upload_job_security import UPLOAD_JOB_WRITER_LOCK_ID
+
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location(
     "storage_production_runner_acl_test",
@@ -69,16 +71,16 @@ def inventory_connection(
     b2_runtime_api=False,
     b2_direct_upload=False,
     runtime_direct_table=False,
+    upload_job_direct_access=(False, False, False, False),
+    upload_job_function_overrides=None,
+    reconciliation_function_overrides=None,
 ):
-    held_artwork_api = revision in (
-        "0043_read_track_artwork_holds",
-        "0044_b2_multi_account_inventory",
-        "0045_recording_upload_recovery",
-    )
-    multi_account_inventory = revision in (
-        "0044_b2_multi_account_inventory",
-        "0045_recording_upload_recovery",
-    )
+    def has_revision(revisions):
+        return [revision] in revisions
+
+    b2_runtime_api = b2_runtime_api or has_revision(RUNNER.B2_RUNTIME_REVISIONS)
+    held_artwork_api = has_revision(RUNNER.HELD_ARTWORK_REVISIONS)
+    multi_account_inventory = has_revision(RUNNER.MULTI_ACCOUNT_REVISIONS)
     rows = [
         acl(OWNER, "SCHEMA", "vervfy_storage", "USAGE"),
         acl(OWNER, "SCHEMA", "public", "USAGE"),
@@ -98,11 +100,44 @@ def inventory_connection(
         ("public.upload_jobs", "storage_path"),
     ):
         rows.append(acl(OWNER, "COLUMN", f"{table}.{column}", "SELECT"))
+    if has_revision(RUNNER.RECORDING_RECOVERY_REVISIONS):
+        rows.append(
+            acl(OWNER, "COLUMN", "public.tracks.size_bytes", "SELECT")
+        )
+        rows.extend(
+            acl(
+                OWNER,
+                "COLUMN",
+                f"vervfy_storage.recording_claims.{column}",
+                "UPDATE",
+            )
+            for column in (
+                "state",
+                "provider_id",
+                "object_id",
+                "object_path",
+                "reservation_token",
+                "size_bytes",
+                "sha256",
+                "content_type",
+                "lease_token",
+                "lease_expires_at",
+            )
+        )
     rows.extend(
         acl(OWNER, "FUNCTION", f"vervfy_storage.{signature}", "EXECUTE")
         for signature in OWNER_FUNCTIONS
     )
-    if revision == "0045_recording_upload_recovery":
+    if has_revision(RUNNER.RECORDING_RECOVERY_REVISIONS):
+        rows.append(
+            acl(
+                OWNER,
+                "FUNCTION",
+                "vervfy_storage.reconcile_verified_recording_claim(p_content text, p_provider text, p_object uuid)",
+                "EXECUTE",
+            )
+        )
+    if has_revision(RUNNER.RECORDING_RECOVERY_REVISIONS):
         rows.extend(
             acl(
                 OWNER,
@@ -127,6 +162,25 @@ def inventory_connection(
         acl(EXECUTOR, "FUNCTION", f"vervfy_storage.{signature}", "EXECUTE")
         for signature in EXECUTOR_FUNCTIONS
     )
+    if revision in ("0052_upload_job_access", "0053_upload_job_worker"):
+        rows.extend(
+            acl(OWNER, "FUNCTION", f"vervfy_storage.{signature}", "EXECUTE")
+            for signature in (
+                *RUNNER.UPLOAD_JOB_API_FUNCTIONS,
+                *RUNNER.UPLOAD_JOB_WORKER_FUNCTIONS,
+            )
+        )
+        rows.extend(
+            acl(WORKER, "FUNCTION", f"vervfy_storage.{signature}", "EXECUTE")
+            for signature in (
+                *RUNNER.UPLOAD_QUEUE_FUNCTIONS,
+                *(
+                    RUNNER.UPLOAD_JOB_WORKER_FUNCTIONS
+                    if revision == "0052_upload_job_access"
+                    else ()
+                ),
+            )
+        )
     rows.extend(extra_acl)
     if b2_runtime_api:
         rows.append(acl(OWNER, "SCHEMA", "vervfy_b2", "USAGE"))
@@ -148,7 +202,23 @@ def inventory_connection(
         )
         for signature in OWNER_FUNCTIONS
     ]
+    if has_revision(RUNNER.RECORDING_RECOVERY_REVISIONS):
+        ownership.append(
+            SimpleNamespace(
+                role_name=OWNER,
+                object_type="FUNCTION",
+                object_name="vervfy_storage.reconcile_verified_recording_claim(p_content text, p_provider text, p_object uuid)",
+            )
+        )
     ownership.extend(extra_owner)
+    if revision == "0053_upload_job_worker":
+        ownership.append(
+            SimpleNamespace(
+                role_name=OWNER,
+                object_type="TABLE",
+                object_name="vervfy_storage.upload_jobs_maintenance_gate",
+            )
+        )
     b2_functions = (
         "check_combined_quota()",
         "guard_track_link()",
@@ -159,13 +229,7 @@ def inventory_connection(
         "inventory_match(p_id uuid, p_size bigint, p_version text)",
         *(
             ("charge_egress(p_bytes bigint, p_purpose text)",)
-            if revision
-            in (
-                "0042_b2_transfer_budgets",
-                "0043_read_track_artwork_holds",
-                "0044_b2_multi_account_inventory",
-                "0045_recording_upload_recovery",
-            )
+            if has_revision(RUNNER.TRANSFER_REVISIONS)
             else ("charge_egress(p_bytes bigint)",)
         ),
         "reserve_track_object(p_id uuid, p_track text, p_size bigint, p_digest text, p_content_type text)",
@@ -177,42 +241,18 @@ def inventory_connection(
         )
     if held_artwork_api:
         b2_functions += ("has_held_track_artwork(p_track text)",)
-    if revision in (
-        "0039_b2_artwork_mappings",
-        "0040_atomic_artwork_tombstones",
-        "0041_user_storage_quota",
-        "0042_b2_transfer_budgets",
-        "0043_read_track_artwork_holds",
-        "0044_b2_multi_account_inventory",
-        "0045_recording_upload_recovery",
-    ):
+    if has_revision(RUNNER.ARTWORK_REVISIONS):
         b2_functions += (
             "reserve_track_artwork(p_id uuid, p_track text, p_size bigint, p_digest text, p_content_type text)",
             "get_track_artwork(p_track text)",
             "reset_track_artwork(p_track text)",
             "guard_artwork_link()",
         )
-    if revision in (
-        "0040_atomic_artwork_tombstones",
-        "0041_user_storage_quota",
-        "0042_b2_transfer_budgets",
-        "0043_read_track_artwork_holds",
-        "0044_b2_multi_account_inventory",
-        "0045_recording_upload_recovery",
-    ):
+    if has_revision(RUNNER.ARTWORK_VERSION_REVISIONS):
         b2_functions += (
             "reset_track_artwork_if_version(p_track text, p_version uuid)",
         )
-    if b2_direct_upload or revision in (
-        "0038_b2_direct_upload",
-        "0039_b2_artwork_mappings",
-        "0040_atomic_artwork_tombstones",
-        "0041_user_storage_quota",
-        "0042_b2_transfer_budgets",
-        "0043_read_track_artwork_holds",
-        "0044_b2_multi_account_inventory",
-        "0045_recording_upload_recovery",
-    ):
+    if b2_direct_upload or revision == "0038_b2_direct_upload" or has_revision(RUNNER.ARTWORK_REVISIONS):
         b2_functions += ("link_ready_track(track text, obj uuid)",)
     if b2_runtime_api:
         ownership.extend(
@@ -227,7 +267,17 @@ def inventory_connection(
     effective_relations = MagicMock()
     effective_relations.all.return_value = list(extra_effective_relation)
     effective_columns = MagicMock()
-    effective_columns.all.return_value = list(extra_effective_column)
+    effective_columns.all.return_value = list(extra_effective_column) + (
+        [
+            SimpleNamespace(
+                role_name=OWNER,
+                object_name="public.tracks.size_bytes",
+                privilege_type="SELECT",
+            )
+        ]
+        if has_revision(RUNNER.RECORDING_RECOVERY_REVISIONS)
+        else []
+    )
     effective_sequences = MagicMock()
     effective_sequences.all.return_value = list(extra_effective_sequence)
     effective_functions = MagicMock()
@@ -237,8 +287,28 @@ def inventory_connection(
             SimpleNamespace(role_name=OWNER, object_name="vervfy_b2." + name)
             for name in b2_functions
         ]
+        + (
+            [
+                SimpleNamespace(
+                    role_name=OWNER,
+                    object_name="vervfy_storage.reconcile_verified_recording_claim(p_content text, p_provider text, p_object uuid)",
+                )
+            ]
+            if has_revision(RUNNER.RECORDING_RECOVERY_REVISIONS)
+            else []
+        )
         if b2_runtime_api
         else list(extra_effective_function)
+        + (
+            [
+                SimpleNamespace(
+                    role_name=OWNER,
+                    object_name="vervfy_storage.reconcile_verified_recording_claim(p_content text, p_provider text, p_object uuid)",
+                )
+            ]
+            if has_revision(RUNNER.RECORDING_RECOVERY_REVISIONS)
+            else []
+        )
     )
     runtime_functions = MagicMock()
     runtime_functions.scalars.return_value.all.return_value = [
@@ -271,20 +341,198 @@ def inventory_connection(
         owned,
         default_acls,
     ]
+    if revision in (
+        "0051_supabase_upload_recon",
+        "0052_upload_job_access",
+        "0053_upload_job_worker",
+    ):
+        reconciliation_access = MagicMock()
+        reconciliation_rows = {
+            "vervfy_storage." + signature: {
+                "owner": OWNER,
+                "security_definer": True,
+                "proconfig": ["search_path=pg_catalog, pg_temp"],
+                "public_execute": False,
+                "effective_roles": [OWNER, "app_runtime"],
+            }
+            for signature in RUNNER.RECONCILIATION_FUNCTION_SIGNATURES
+        }
+        reconciliation_rows.update(reconciliation_function_overrides or {})
+        reconciliation_access.mappings.return_value.all.return_value = [
+            {
+                "signature": signature,
+                **row,
+            }
+            for signature, row in reconciliation_rows.items()
+        ]
+        calls[2:2] = [reconciliation_access]
+    if revision in ("0052_upload_job_access", "0053_upload_job_worker"):
+        worker_execute = revision == "0052_upload_job_access"
+        function_acl = MagicMock()
+        function_acl.mappings.return_value.all.return_value = [
+            {
+                "owner": OWNER,
+                "security_definer": True,
+                "proconfig": ["search_path=pg_catalog, pg_temp"],
+                "direct_acl": [
+                    "app_runtime:EXECUTE:false",
+                    *(
+                        ["storage_cleanup_worker:EXECUTE:false"]
+                        if worker_execute
+                        else []
+                    ),
+                ],
+                "effective_roles": [
+                    OWNER,
+                    "app_runtime",
+                    *(
+                        ["storage_cleanup_worker"]
+                        if worker_execute
+                        else []
+                    ),
+                ],
+            }
+            for _ in RUNNER.UPLOAD_JOB_WORKER_FUNCTIONS
+        ]
+        direct_memberships = MagicMock()
+        direct_memberships.mappings.return_value.all.return_value = []
+        membership_paths = MagicMock()
+        membership_paths.mappings.return_value.all.return_value = []
+        security_calls = [function_acl, direct_memberships, membership_paths]
+        if revision == "0053_upload_job_worker":
+            gate_functions = MagicMock()
+            gate_functions.mappings.return_value.all.return_value = [
+                {
+                    "proname": "assert_upload_jobs_available",
+                    "owner": OWNER,
+                    "security_definer": True,
+                    "proconfig": ["search_path=pg_catalog, pg_temp"],
+                    "direct_acl": [
+                        "app_runtime:EXECUTE:false",
+                        "storage_cleanup_worker:EXECUTE:false",
+                    ],
+                    "effective_roles": [
+                        OWNER,
+                        "app_runtime",
+                        "storage_cleanup_worker",
+                    ],
+                    "definition": (
+                        f"pg_try_advisory_xact_lock_shared("
+                        f"{UPLOAD_JOB_WRITER_LOCK_ID})"
+                    ),
+                },
+                {
+                    "proname": "guard_upload_jobs_write",
+                    "owner": OWNER,
+                    "security_definer": True,
+                    "proconfig": ["search_path=pg_catalog, pg_temp"],
+                    "direct_acl": [],
+                    "effective_roles": [OWNER],
+                    "definition": "assert_upload_jobs_available",
+                },
+                {
+                    "proname": "set_upload_jobs_maintenance",
+                    "owner": OWNER,
+                    "security_definer": True,
+                    "proconfig": ["search_path=pg_catalog, pg_temp"],
+                    "direct_acl": [],
+                    "effective_roles": [OWNER],
+                    "definition": "",
+                },
+            ]
+            trigger = MagicMock()
+            trigger.one_or_none.return_value = ("O", 31, False, True)
+            gate_state = MagicMock()
+            gate_state.one_or_none.return_value = (True, 1, False)
+            gate_table_acl = MagicMock()
+            gate_table_acl.all.return_value = []
+            security_calls.extend(
+                [gate_functions, trigger, gate_state, gate_table_acl]
+            )
+        calls[3:3] = security_calls
+    if revision in ("0052_upload_job_access", "0053_upload_job_worker"):
+        direct_access = MagicMock()
+        direct_access.one.return_value = SimpleNamespace(
+            runtime_table_access=upload_job_direct_access[0],
+            runtime_column_access=upload_job_direct_access[1],
+            worker_table_access=upload_job_direct_access[2],
+            worker_column_access=upload_job_direct_access[3],
+        )
+        function_grants = {
+            "vervfy_storage." + signature: (
+                True,
+                False,
+                False,
+            )
+            for signature in RUNNER.UPLOAD_JOB_API_FUNCTIONS
+        }
+        worker_processing_execute = revision == "0052_upload_job_access"
+        function_grants.update(
+            {
+                "vervfy_storage." + signature: (
+                    True,
+                    worker_processing_execute,
+                    False,
+                )
+                for signature in RUNNER.UPLOAD_JOB_WORKER_FUNCTIONS
+            }
+        )
+        function_grants.update(
+            {
+                "vervfy_storage." + signature: (False, True, False)
+                for signature in RUNNER.UPLOAD_QUEUE_FUNCTIONS
+            }
+        )
+        function_grants.update(upload_job_function_overrides or {})
+        function_access = MagicMock()
+        function_access.mappings.return_value.all.return_value = [
+            {
+                "signature": signature,
+                "runtime_execute": grants[0],
+                "worker_execute": grants[1],
+                "cleanup_execute": grants[2],
+            }
+            for signature, grants in function_grants.items()
+        ]
+        insert_at = 3 + (
+            3
+            + (
+                4
+                if revision == "0053_upload_job_worker"
+                else 0
+            )
+        )
+        calls[insert_at:insert_at] = [direct_access, function_access]
     if b2_runtime_api:
-        calls[6:6] = [runtime_functions, runtime_schema, runtime_direct]
-        if revision in (
-            "0039_b2_artwork_mappings",
-            "0040_atomic_artwork_tombstones",
-            "0041_user_storage_quota",
-            "0042_b2_transfer_budgets",
-            "0043_read_track_artwork_holds",
-            "0044_b2_multi_account_inventory",
-            "0045_recording_upload_recovery",
-        ):
+        offset = (
+            1
+            if revision
+            in (
+                "0051_supabase_upload_recon",
+                "0052_upload_job_access",
+                "0053_upload_job_worker",
+            )
+            else 0
+        ) + (
+            2
+            if revision in ("0052_upload_job_access", "0053_upload_job_worker")
+            else 0
+        ) + (
+            3
+            if revision in ("0052_upload_job_access", "0053_upload_job_worker")
+            else 0
+        ) + (
+            4 if revision == "0053_upload_job_worker" else 0
+        )
+        calls[6 + offset : 6 + offset] = [
+            runtime_functions,
+            runtime_schema,
+            runtime_direct,
+        ]
+        if has_revision(RUNNER.ARTWORK_REVISIONS):
             artwork_direct = MagicMock()
             artwork_direct.scalar_one.return_value = False
-            calls.insert(9, artwork_direct)
+            calls.insert(9 + offset, artwork_direct)
     connection.execute.side_effect = calls
     return connection
 
@@ -298,6 +546,109 @@ def check(connection):
 class StorageAclInventoryTests(unittest.TestCase):
     def test_accepts_exact_reviewed_storage_acl_inventory(self):
         check(inventory_connection())
+
+    def test_accepts_0052_function_only_upload_job_access(self):
+        check(inventory_connection(revision="0052_upload_job_access"))
+
+    def test_0051_replaced_functions_are_runtime_and_owner_only(self):
+        check(inventory_connection(revision="0051_supabase_upload_recon"))
+
+    def test_0051_rejects_unintended_replaced_function_privileges(self):
+        signature = "vervfy_storage.advance_upload(uuid,uuid,text)"
+        for override in (
+            {"public_execute": True},
+            {"effective_roles": [OWNER, "app_runtime", WORKER]},
+            {"effective_roles": [OWNER, "app_runtime", "anon"]},
+            {"proconfig": []},
+            {"security_definer": False},
+        ):
+            with self.subTest(override=override), self.assertRaisesRegex(
+                RuntimeError, "Replaced recording/upload functions"
+            ):
+                check(
+                    inventory_connection(
+                        revision="0051_supabase_upload_recon",
+                        reconciliation_function_overrides={
+                            signature: {
+                                "owner": OWNER,
+                                "security_definer": True,
+                                "proconfig": [
+                                    "search_path=pg_catalog, pg_temp"
+                                ],
+                                "public_execute": False,
+                                "effective_roles": [OWNER, "app_runtime"],
+                                **override,
+                            }
+                        },
+                    )
+                )
+
+    def test_0052_rejects_runtime_or_worker_direct_upload_job_access(self):
+        for direct_access in (
+            (True, False, False, False),
+            (False, True, False, False),
+            (False, False, True, False),
+            (False, False, False, True),
+        ):
+            with self.subTest(direct_access=direct_access), self.assertRaisesRegex(
+                RuntimeError, "function-only"
+            ):
+                check(
+                    inventory_connection(
+                        revision="0052_upload_job_access",
+                        upload_job_direct_access=direct_access,
+                    )
+                )
+
+    def test_0052_rejects_worker_access_to_tenant_api_functions(self):
+        with self.assertRaisesRegex(RuntimeError, "function grants"):
+            check(
+                inventory_connection(
+                    revision="0052_upload_job_access",
+                    upload_job_function_overrides={
+                        "vervfy_storage.get_upload_job_status(p_id text)": (
+                            True,
+                            True,
+                            False,
+                        )
+                    },
+                )
+            )
+
+    def test_accepts_0053_worker_lease_only_access(self):
+        check(inventory_connection(revision="0053_upload_job_worker"))
+
+    def test_0053_rejects_runtime_or_worker_direct_upload_job_access(self):
+        for direct_access in (
+            (True, False, False, False),
+            (False, True, False, False),
+            (False, False, True, False),
+            (False, False, False, True),
+        ):
+            with self.subTest(direct_access=direct_access), self.assertRaisesRegex(
+                RuntimeError, "function-only"
+            ):
+                check(
+                    inventory_connection(
+                        revision="0053_upload_job_worker",
+                        upload_job_direct_access=direct_access,
+                    )
+                )
+
+    def test_0053_rejects_worker_processing_function_access(self):
+        signature = (
+            "vervfy_storage."
+            + RUNNER.UPLOAD_JOB_WORKER_FUNCTIONS[0]
+        )
+        with self.assertRaisesRegex(RuntimeError, "function grants"):
+            check(
+                inventory_connection(
+                    revision="0053_upload_job_worker",
+                    upload_job_function_overrides={
+                        signature: (True, True, False)
+                    },
+                )
+            )
 
     def test_rejects_unexpected_direct_table_grant(self):
         connection = inventory_connection(

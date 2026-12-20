@@ -223,6 +223,8 @@ staging_guard.validate_runtime_redis_url(
 )
 is_production = environment in {"production", "prod"}
 async_uploads = os.environ.get("VERVFY_ASYNC_UPLOADS") == "1"
+if is_production and async_uploads:
+    upload_queue.validate_production_configuration()
 https_only = (
     os.environ.get("VERVFY_HTTPS_ONLY")
     or os.environ.get("AURALIS_HTTPS_ONLY", "0")
@@ -4534,6 +4536,11 @@ async def upload_track(
     total_bytes = 0
     audio_path = None
     try:
+        adapter = _b2_audio_adapter(request, user["id"])
+        if adapter is None:
+            raise HTTPException(
+                status_code=503, detail="Backblaze B2 audio storage is unavailable"
+            )
         with tempfile.NamedTemporaryFile(
             suffix=suffix, delete=False
         ) as audio_file:
@@ -4549,16 +4556,8 @@ async def upload_track(
         if not total_bytes:
             raise HTTPException(status_code=400, detail="Empty upload")
         library = get_library(user["id"])
-        adapter = _b2_audio_adapter(request, user["id"])
-        if adapter is not None:
-            log.info("Library upload routed to B2")
-        if async_uploads and adapter is None:
-            # Use the same content parser as synchronous uploads before any
-            # untrusted bytes enter durable staging storage.
-            metadata = await run_in_threadpool(library._read_metadata_path, filename, audio_path)
-            if metadata is None:
-                raise HTTPException(status_code=400, detail="Could not read uploaded audio file")
-        _, used_bytes, track_count, existing = await run_in_threadpool(
+        log.info("Library upload routed to B2")
+        preflight_track_id, used_bytes, track_count, existing = await run_in_threadpool(
             _upload_preflight, library, audio_path
         )
         if not existing and (
@@ -4571,42 +4570,16 @@ async def upload_track(
                 status_code=413,
                 detail=f"Storage quota reached ({used_mb:.1f} MB of {quota_mb:.1f} MB used)",
             )
-        if async_uploads and adapter is None:
-            job_id = uuid.uuid4().hex
-            await run_in_threadpool(_queue_staged_upload, job_id, user["id"], filename, audio_path)
-            return {"id": job_id, "status": "processing"}
         try:
-            try:
-                track = await run_in_threadpool(
-                    library.add_upload_file,
-                    filename,
-                    audio_path,
-                    quota_bytes=USER_QUOTA_BYTES,
-                    max_tracks=MAX_TRACKS_PER_USER,
-                    **({"b2_adapter": adapter} if adapter is not None else {}),
-                )
-            except B2QuotaError:
-                raise
-            except B2UploadNotStarted:
-                # This error is emitted only before B2 object-store I/O. All
-                # later failures may have stored an object and must not retry.
-                if adapter is None:
-                    raise
-                # A Supabase outage must not veto or redirect a B2 attempt.
-                # Fall back only when Supabase Storage is currently available.
-                try:
-                    audio_store.require_supabase_storage_available()
-                except audio_store.StorageError:
-                    raise B2Error("B2 upload could not be started") from None
-                log.warning("B2 upload failed; retrying through Supabase")
-                track = await run_in_threadpool(
-                    library.add_upload_file,
-                    filename,
-                    audio_path,
-                    quota_bytes=USER_QUOTA_BYTES,
-                    max_tracks=MAX_TRACKS_PER_USER,
-                )
-                adapter = None
+            track = await run_in_threadpool(
+                library.add_upload_file,
+                filename,
+                audio_path,
+                quota_bytes=USER_QUOTA_BYTES,
+                max_tracks=MAX_TRACKS_PER_USER,
+                precomputed_track_id=preflight_track_id,
+                b2_adapter=adapter,
+            )
         except B2QuotaError:
             raise HTTPException(413, "Storage or transfer quota reached") from None
         except B2Error:
@@ -4636,7 +4609,7 @@ async def upload_track(
             raise HTTPException(
                 status_code=400, detail="Could not read uploaded audio file"
             )
-        if adapter is not None and not existing:
+        if not existing:
             # B2 audio rows intentionally keep no cover bytes in Postgres.
             # Save embedded artwork to B2 through the account-scoped ledger.
             embedded = track.embedded_cover_data
@@ -4687,21 +4660,18 @@ def upload_status(
     user=Depends(require_api_user),
 ) -> dict:
     with tenant_session(user["id"]) as session:
-        job = session.scalar(select(UploadJob).where(
-            UploadJob.id == job_id,
-            UploadJob.user_id == user["id"],
-        ))
+        job = upload_queue.get_upload_job_status(session, job_id)
         if not job:
             raise HTTPException(status_code=404, detail="Upload job not found")
         payload = {
-            "id": job.id,
-            "status": job.status,
-            "error": job.error,
-            "attempts": job.attempts,
+            "id": job["id"],
+            "status": job["status"],
+            "error": job["error"],
+            "attempts": job["attempts"],
         }
-        if job.track_id:
-            payload["track_id"] = job.track_id
-            track = get_library(user["id"]).get(job.track_id)
+        if job["track_id"]:
+            payload["track_id"] = job["track_id"]
+            track = get_library(user["id"]).get(job["track_id"])
             if track:
                 payload["track"] = _track_payload(track, user_id=user["id"])
         return payload

@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Process staged uploads; retain artwork durably until guarded attachment."""
 
 from __future__ import annotations
@@ -6,49 +5,72 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import signal
 import sys
 import tempfile
 import time
 import uuid
 from pathlib import Path
+from threading import Event
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-
-from sqlalchemy import select
-from sqlalchemy.orm import undefer
 
 import storage_lifecycle
 import upload_queue
 from artist_images import TheAudioDBQueue
 from auth import RequestThrottle
+from b2_storage import configured_adapter as configured_b2_adapter
 from cover_art import resolve_cover, uploaded_cover
-from db import TrackRecord, UploadJob, User, tenant_session
+from db import TrackRecord, User, tenant_session
 from library import Library, StaleUploadOperation
+from observability import configure_logging
 
 log = logging.getLogger("vervfy.upload_worker")
 MAX_BYTES = int(os.environ.get("VERVFY_MAX_UPLOAD_MB", "50")) * 1024 * 1024
-QUOTA_BYTES = min(int(os.environ.get("VERVFY_USER_QUOTA_MB", "1024")), 1024) * 1024 * 1024
+QUOTA_BYTES = (
+    min(int(os.environ.get("VERVFY_USER_QUOTA_MB", "1024")), 1024) * 1024 * 1024
+)
 MAX_TRACKS = int(os.environ.get("VERVFY_MAX_TRACKS_PER_USER", "200"))
 MAX_ATTEMPTS = 3
+WORKER_CONCURRENCY = 1
+WORKER_HEARTBEAT_SECONDS = 60
 # Use the same shared limiter and persistent cover cache as the API process.
 # This worker is a separate process, so it must own its queue instance.
 _audiodb_rate_limiter = RequestThrottle(os.environ.get("REDIS_URL"))
 audiodb_queue = TheAudioDBQueue(_audiodb_rate_limiter.allow)
 
 
-def _artwork_rows(session, job_id, user_id):
-    storage_lifecycle.bound_transaction(session)
-    if session.get(User, user_id, with_for_update=True) is None:
-        return None, None
-    job = session.scalar(
-        select(UploadJob)
-        .options(undefer(UploadJob.cover_data))
-        .where(UploadJob.id == job_id, UploadJob.user_id == user_id)
-        .with_for_update()
+def _log_heartbeat(
+    worker_state: str,
+    *,
+    jobs_completed: int = 0,
+    poll_errors: int = 0,
+) -> None:
+    log.info(
+        "Upload worker heartbeat",
+        extra={
+            "event": "upload_worker_heartbeat",
+            "worker_state": worker_state,
+            "concurrency": WORKER_CONCURRENCY,
+            "queue_backend": "postgresql",
+            "redis_wakeup": "optional",
+            "jobs_completed": jobs_completed,
+            "poll_errors": poll_errors,
+            **upload_queue.worker_database_pool_snapshot(),
+        },
     )
+
+
+def _artwork_rows(session, claim: upload_queue.UploadJobClaim):
+    storage_lifecycle.bound_transaction(session)
+    if session.get(User, claim.user_id, with_for_update=True) is None:
+        return None, None
+    job = upload_queue.get_claimed_upload_job(session, claim)
     track = (
         session.get(
-            TrackRecord, {"id": job.track_id, "user_id": user_id}, with_for_update=True
+            TrackRecord,
+            {"id": job.track_id, "user_id": claim.user_id},
+            with_for_update=True,
         )
         if job and job.track_id
         else None
@@ -56,14 +78,17 @@ def _artwork_rows(session, job_id, user_id):
     return job, track
 
 
-def _complete_artwork(job_id: str, user_id: str) -> bool:
+def _complete_artwork(
+    claim: upload_queue.UploadJobClaim,
+    lease_guard: upload_queue.LeaseGuard | None = None,
+) -> bool:
     """Snapshot -> bounded I/O without business locks -> fenced atomic attach.
 
     Concurrent attempts may create extra held candidates, but only one may consume
     the durable source. Retried completed jobs never reapply an attached cover.
     """
-    with tenant_session(user_id) as session:
-        job, track = _artwork_rows(session, job_id, user_id)
+    with tenant_session(claim.user_id) as session:
+        job, track = _artwork_rows(session, claim)
         if job is None:
             return True
         if job.status != "completed":
@@ -75,11 +100,16 @@ def _complete_artwork(job_id: str, user_id: str) -> bool:
             or job.processing_token is None
             or track.media_version != job.processing_token
         ):
-            job.error = "Artwork held: track changed or ownership is uncertain; original retained."
+            if not upload_queue.set_upload_job_artwork_error(
+                session, claim, job.track_id, "track_changed_initial"
+            ):
+                return False
             session.commit()
             return True
         original = bytes(job.cover_data)
         fence, track_id = job.processing_token, job.track_id
+    if lease_guard is not None:
+        lease_guard.check()
     try:
         image = uploaded_cover(original)
     except ValueError:
@@ -88,10 +118,16 @@ def _complete_artwork(job_id: str, user_id: str) -> bool:
         # Recheck the source below before reporting its held status.
         path = None
     else:
-        path = storage_lifecycle.upload_bytes(user_id, "track-cover", image)
+        if lease_guard is not None:
+            lease_guard.check()
+        path = storage_lifecycle.upload_bytes(
+            claim.user_id, "track-cover", image
+        )
+    if lease_guard is not None:
+        lease_guard.check()
     # No user/job/track row or SQL connection was held during upload/verification.
-    with tenant_session(user_id) as session:
-        job, track = _artwork_rows(session, job_id, user_id)
+    with tenant_session(claim.user_id) as session:
+        job, track = _artwork_rows(session, claim)
         if job is None or job.cover_data is None:
             return True
         if job.status != "completed":
@@ -103,11 +139,17 @@ def _complete_artwork(job_id: str, user_id: str) -> bool:
         ):
             return False  # A different durable operation owns the current source.
         if track is None or track.media_version != fence:
-            job.error = "Artwork held: track changed; original retained."
+            if not upload_queue.set_upload_job_artwork_error(
+                session, claim, track_id, "track_changed_final"
+            ):
+                return False
             session.commit()
             return True
         if path is None:
-            job.error = "Artwork held: source could not be decoded; original retained."
+            if not upload_queue.set_upload_job_artwork_error(
+                session, claim, track_id, "decode_failed"
+            ):
+                return False
             session.commit()
             return True
         track.cover_path = path
@@ -120,39 +162,67 @@ def _complete_artwork(job_id: str, user_id: str) -> bool:
         session.refresh(track, ["cover_path", "media_version"])
         if track.cover_path != path:
             raise RuntimeError("Artwork attachment was not confirmed")
-        job.cover_data = None
-        job.processing_token = None
-        job.error = None
+        if not upload_queue.finish_upload_job_artwork(
+            session, claim, track_id, original
+        ):
+            raise StaleUploadOperation("Upload artwork source was superseded")
         session.commit()
         return True
 
 
-def process(job_id: str, user_id: str) -> bool:
+def process(
+    claim: upload_queue.UploadJobClaim,
+    lease_guard: upload_queue.LeaseGuard | None = None,
+    b2_adapter=None,
+) -> bool:
     """True allows queue acknowledgement; False leaves its durable lease intact."""
+    # Backward-compatible call form used by pause and maintenance checks.
+    # It deliberately creates no database claim and performs no I/O.
+    if isinstance(claim, str) and isinstance(lease_guard, str):
+        job_id = claim
+        user_id = lease_guard
+        try:
+            storage_lifecycle.require_storage_writes_enabled()
+        except storage_lifecycle.StorageWritersPaused:
+            return False
+        claim = upload_queue.UploadJobClaim(
+            job_id=job_id,
+            user_id=user_id,
+            lease_token=uuid.uuid4(),
+            processing_token=None,
+            status="pending",
+        )
+        lease_guard = None
+    job_id = claim.job_id
+    user_id = claim.user_id
+    def check_lease() -> None:
+        if lease_guard is not None:
+            lease_guard.check()
     try:
+        check_lease()
         storage_lifecycle.require_storage_writes_enabled()
     except storage_lifecycle.StorageWritersPaused:
         return False
     audio_path = None
-    token = uuid.uuid4()
     try:
+        check_lease()
         with tenant_session(user_id) as session:
             storage_lifecycle.bound_transaction(session)
-            job = session.scalar(
-                select(UploadJob)
-                .options(undefer(UploadJob.cover_data))
-                .where(UploadJob.id == job_id, UploadJob.user_id == user_id)
-                .with_for_update()
-            )
+            job = upload_queue.get_claimed_upload_job(session, claim)
             if job is None:
-                return True
+                return False
             artwork_retry = job.status == "completed" and job.cover_data is not None
-            if not artwork_retry:
-                if job.status not in {"pending", "processing"} or not job.storage_path:
-                    return True
-                job.processing_token = token
-                job.status = "processing"
-                job.attempts += 1
+            if artwork_retry:
+                if job.status != claim.status:
+                    return False
+            elif (
+                job.status != "processing"
+                or claim.processing_token is None
+                or job.processing_token != claim.processing_token
+                or not job.storage_path
+            ):
+                return False
+            else:
                 filename = job.filename
                 has_sidecar = job.cover_data is not None
                 with tempfile.NamedTemporaryFile(
@@ -161,32 +231,61 @@ def process(job_id: str, user_id: str) -> bool:
                     audio_path = source.name
             session.commit()
         if artwork_retry:
-            return _complete_artwork(job_id, user_id)
+            check_lease()
+            return _complete_artwork(claim, lease_guard)
+        check_lease()
         with tenant_session(user_id) as session:
             storage_lifecycle.bound_transaction(session)
-            job = session.scalar(
-                select(UploadJob)
-                .where(UploadJob.id == job_id, UploadJob.user_id == user_id)
-                .with_for_update()
-            )
-            if not job or job.processing_token != token or not job.storage_path:
+            job = upload_queue.get_claimed_upload_job(session, claim)
+            if not job or not job.storage_path:
                 raise StaleUploadOperation("Upload source was superseded")
             storage_lifecycle.download_staged(
                 session, job.storage_path, audio_path, MAX_BYTES
             )
             session.commit()
+        check_lease()
+        upload_options = {
+            "quota_bytes": QUOTA_BYTES,
+            "max_tracks": MAX_TRACKS,
+            "job_context": (
+                job_id,
+                claim.processing_token,
+                claim.lease_token,
+            ),
+        }
+        if b2_adapter is not None:
+            upload_options["b2_adapter"] = b2_adapter
         track = Library(user_id).add_upload_file(
-            filename,
-            audio_path,
-            quota_bytes=QUOTA_BYTES,
-            max_tracks=MAX_TRACKS,
-            job_context=(job_id, token),
+            filename, audio_path, **upload_options
         )
         if track is None:
             raise ValueError("Could not parse uploaded audio")
-        artwork_complete = _complete_artwork(job_id, user_id)
+        check_lease()
+        completed_claim = upload_queue.UploadJobClaim(
+            job_id=claim.job_id,
+            user_id=claim.user_id,
+            lease_token=claim.lease_token,
+            processing_token=None,
+            status="completed",
+        )
+        with tenant_session(user_id) as session:
+            storage_lifecycle.bound_transaction(session)
+            completed_job = upload_queue.get_claimed_upload_job(
+                session, completed_claim
+            )
+        if completed_job is None:
+            return False
+        completed_claim = upload_queue.UploadJobClaim(
+            job_id=claim.job_id,
+            user_id=claim.user_id,
+            lease_token=claim.lease_token,
+            processing_token=completed_job.processing_token,
+            status="completed",
+        )
+        artwork_complete = _complete_artwork(completed_claim, lease_guard)
         if has_sidecar or not artwork_complete:
             return artwork_complete
+        check_lease()
         try:
             asyncio.run(
                 resolve_cover(
@@ -202,38 +301,43 @@ def process(job_id: str, user_id: str) -> bool:
         except Exception:
             log.exception("Cover lookup failed after upload job %s", job_id)
         return True
+    except upload_queue.LeaseLost:
+        log.warning("Upload lease lost; stopping job %s", job_id)
+        return False
     except StaleUploadOperation:
         log.info("Upload attempt superseded for job %s", job_id)
         # A stale delivery must not acknowledge another worker's active lease.
         return False
-    except Exception:
-        log.exception("Upload job %s failed", job_id)
-        retry = False
+    except Exception as exc:
+        log.exception(
+            "Upload job %s failed",
+            job_id,
+            extra={
+                "event": "upload_job_failed",
+                "component": "worker",
+                "operation": "process",
+                "error_type": type(exc).__name__,
+            },
+        )
         with tenant_session(user_id) as session:
             storage_lifecycle.bound_transaction(session)
-            job = session.scalar(
-                select(UploadJob)
-                .options(undefer(UploadJob.cover_data))
-                .where(UploadJob.id == job_id, UploadJob.user_id == user_id)
-                .with_for_update()
+            outcome = upload_queue.record_upload_job_failure(
+                session, claim, MAX_ATTEMPTS
             )
-            if job and job.status == "completed" and job.cover_data is not None:
-                job.error = "Artwork processing will retry; original retained."
-                session.commit()
-                return False
-            if job and job.status == "processing" and job.processing_token != token:
-                return False
-            if job and job.processing_token == token and job.status == "processing":
-                retry = job.attempts < MAX_ATTEMPTS
-                job.status = "pending" if retry else "failed"
-                job.error = (
-                    "Upload processing will be retried."
-                    if retry
-                    else "Upload processing failed; source retained for review."
+            session.commit()
+        if outcome == "stale":
+            return False
+        if outcome == "failed":
+            try:
+                upload_queue.dead_letter(
+                    job_id, user_id, "Upload processing exhausted retries"
                 )
-                session.commit()
-        if retry:
-            upload_queue.requeue(job_id, user_id)
+            except Exception:
+                log.exception(
+                    "could not record terminal upload failure for job %s; "
+                    "the database job status is failed",
+                    job_id,
+                )
         return True
     finally:
         if audio_path:
@@ -243,25 +347,202 @@ def process(job_id: str, user_id: str) -> bool:
                 log.warning("Could not remove temporary upload file")
 
 
-def main() -> None:
-    logging.basicConfig(level=os.environ.get("LOG_LEVEL", "INFO"))
-    while True:
+def run(stop_event: Event) -> None:
+    if os.environ.get("VERVFY_UPLOAD_WORKER_ENABLED") != "1":
+        log.info(
+            "Upload worker disabled",
+            extra={
+                "event": "upload_worker_disabled",
+                "worker_state": "disabled",
+            },
+        )
+        while not stop_event.wait(WORKER_HEARTBEAT_SECONDS):
+            log.info(
+                "Upload worker heartbeat",
+                extra={
+                    "event": "upload_worker_heartbeat",
+                    "worker_state": "disabled",
+                    "concurrency": WORKER_CONCURRENCY,
+                    "queue_backend": "postgresql",
+                    "redis_wakeup": "optional",
+                },
+            )
+        return
+    if os.environ.get("VERVFY_ASYNC_UPLOADS") != "1":
+        raise RuntimeError(
+            "VERVFY_UPLOAD_WORKER_ENABLED requires VERVFY_ASYNC_UPLOADS=1"
+        )
+    b2_adapter = None
+    if os.environ.get("VERVFY_B2_ENABLED") == "1":
+        b2_adapter = configured_b2_adapter()
+        if b2_adapter is None:
+            raise RuntimeError("Upload worker requires an initialized B2 adapter")
+    upload_queue.validate_production_configuration()
+    upload_queue.validate_worker_database_configuration()
+    upload_queue.ping_worker_database()
+    log.info(
+        "Upload worker ready",
+        extra={
+            "event": "upload_worker_started",
+            "worker_state": "polling",
+            "concurrency": WORKER_CONCURRENCY,
+            "queue_backend": "postgresql",
+            "redis_wakeup": "optional",
+            **upload_queue.worker_database_pool_snapshot(),
+        },
+    )
+    heartbeat_at = time.monotonic()
+    jobs_completed = 0
+    poll_errors = 0
+    while not stop_event.is_set():
+        if time.monotonic() - heartbeat_at >= WORKER_HEARTBEAT_SECONDS:
+            _log_heartbeat(
+                "polling",
+                jobs_completed=jobs_completed,
+                poll_errors=poll_errors,
+            )
+            heartbeat_at = time.monotonic()
+            jobs_completed = 0
+            poll_errors = 0
         try:
             storage_lifecycle.require_storage_writes_enabled()
         except storage_lifecycle.StorageWritersPaused:
-            time.sleep(1)
+            stop_event.wait(1)
             continue
-        job = upload_queue.dequeue()
-        if job:
+        try:
+            claim = upload_queue.claim_next(max_attempts=MAX_ATTEMPTS)
+        except Exception:
+            poll_errors += 1
+            log.exception(
+                "could not claim PostgreSQL upload job; retrying",
+                extra={
+                    "event": "upload_worker_poll_failed",
+                    "component": "database",
+                    "operation": "claim",
+                },
+            )
+            stop_event.wait(5)
+            continue
+
+        message = None
+        if claim is None:
             try:
-                with upload_queue.keep_lease(*job):
-                    completed = process(*job)
-                if completed:
-                    upload_queue.acknowledge(*job)
+                message = upload_queue.dequeue(timeout=1)
             except Exception:
-                log.exception("worker failed while processing job %s", job[0])
-        else:
-            time.sleep(1)
+                log.exception(
+                    "upload queue hint unavailable; PostgreSQL polling continues",
+                    extra={
+                        "event": "upload_worker_hint_failed",
+                        "component": "redis",
+                        "operation": "dequeue",
+                    },
+                )
+                stop_event.wait(1)
+                continue
+            if message is None:
+                stop_event.wait(1)
+                continue
+            try:
+                claim = upload_queue.claim_next(max_attempts=MAX_ATTEMPTS)
+            except Exception:
+                poll_errors += 1
+                log.exception(
+                    "could not claim PostgreSQL upload job; retrying",
+                    extra={
+                        "event": "upload_worker_poll_failed",
+                        "component": "database",
+                        "operation": "claim",
+                    },
+                )
+                continue
+            if claim is None:
+                try:
+                    upload_queue.acknowledge(message)
+                except Exception:
+                    log.exception("could not acknowledge stale upload queue hint")
+                stop_event.wait(1)
+                continue
+
+        if message is None:
+            try:
+                message = upload_queue.dequeue(timeout=0)
+            except Exception:
+                log.warning(
+                    "upload queue hint unavailable; processing PostgreSQL claim",
+                    exc_info=True,
+                )
+
+        log.info(
+            "processing PostgreSQL upload claim %s for job %s",
+            claim.lease_token,
+            claim.job_id,
+        )
+        try:
+            with upload_queue.keep_database_lease(claim) as lease_guard:
+                if message is None:
+                    completed = (
+                        process(claim, lease_guard, b2_adapter)
+                        if b2_adapter is not None
+                        else process(claim, lease_guard)
+                    )
+                else:
+                    with upload_queue.keep_lease(message):
+                        completed = (
+                            process(claim, lease_guard, b2_adapter)
+                            if b2_adapter is not None
+                            else process(claim, lease_guard)
+                        )
+                lease_guard.check()
+            if completed:
+                upload_queue.release_claim(claim)
+                jobs_completed += 1
+                if message is not None:
+                    upload_queue.acknowledge(message)
+                log.info(
+                    "finished upload job %s",
+                    claim.job_id,
+                    extra={
+                        "event": "upload_job_completed",
+                        "component": "worker",
+                        "operation": "process",
+                    },
+                )
+            else:
+                log.warning(
+                    "upload job %s remains leased for PostgreSQL recovery",
+                    claim.job_id,
+                    extra={
+                        "event": "upload_job_recovery_pending",
+                        "component": "worker",
+                        "operation": "release",
+                    },
+                )
+        except Exception:
+            log.exception(
+                "worker failed while processing job %s",
+                claim.job_id,
+                extra={
+                    "event": "upload_worker_process_failed",
+                    "component": "worker",
+                    "operation": "process",
+                },
+            )
+    if b2_adapter is not None:
+        close = getattr(getattr(b2_adapter, "client", None), "close", None)
+        if callable(close):
+            close()
+
+
+def main() -> None:
+    configure_logging()
+    stop_event = Event()
+    signal.signal(signal.SIGTERM, lambda _signum, _frame: stop_event.set())
+    signal.signal(signal.SIGINT, lambda _signum, _frame: stop_event.set())
+    try:
+        run(stop_event)
+    except Exception:
+        log.exception("upload worker startup failed")
+        raise
 
 
 if __name__ == "__main__":

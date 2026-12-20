@@ -49,6 +49,7 @@ def _member(member: int, *, inherit: bool, set_option: bool, admin: bool):
 def _result(rows=None, *, scalar=None, first=None):
     result = MagicMock()
     result.all.return_value = list(rows or ())
+    result.mappings.return_value.all.return_value = list(rows or ())
     result.first.return_value = first
     result.scalar_one.return_value = scalar
     result.scalar_one_or_none.return_value = scalar
@@ -349,6 +350,10 @@ def test_check_role_graph_detects_executor_holding_memberships():
 def _role_graph_execute(*, effective_hit=False):
     def execute(statement, params=None):
         sql = str(statement)
+        if "target.rolname IN ('app_runtime','storage_cleanup_worker')" in sql:
+            return _result([])
+        if "pg_catalog.pg_has_role(member.oid,target.oid,'USAGE')" in sql:
+            return _result([])
         if "WHERE rolname IN (:owner, :executor, :worker)" in sql:
             return _result(_capability_rows())
         if "WHERE rolname = :name" in sql:
