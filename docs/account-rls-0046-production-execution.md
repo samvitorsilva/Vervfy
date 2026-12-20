@@ -3,40 +3,18 @@
 **Status:** prepared for separately approved execution; migration not executed.
 This document is not authorization to run the migration.
 
-## Previously verified read-only catalog state
+## Required preflight
 
-The last direct production catalog inspection used the approved read-only
-connection and reported the following selected facts. It was not the
-production runner's `check` command and should not be represented as a complete
-runner preflight:
-
-| Check | Observed result |
-|---|---|
-| Project reference and host | `llxmskxxchpmeavorusj`; `db.llxmskxxchpmeavorusj.supabase.co` |
-| Database and schema | `postgres`; current schema `public` |
-| Server | PostgreSQL 17.11 |
-| Connected identity | `session_user=current_user=vervfy_prod_migrator` |
-| Migration role | LOGIN, non-superuser, no BYPASSRLS, CREATEDB, CREATEROLE, or REPLICATION; NOINHERIT |
-| Current Alembic revision | Exactly `0045_recording_upload_recovery` |
-| Private schema | `vervfy_rls` absent |
-| Required migration privileges | Database CREATE and `public` USAGE/CREATE present |
-| Target relations | The five 0046 tables exist and are owned by `vervfy_prod_migrator`; RLS is not yet enabled, as expected before migration |
-| Provider read role memberships | `supabase_etl_admin` and `supabase_read_only_user` are each granted `pg_read_all_data` by `supabase_admin` with `ADMIN=false, INHERIT=true, SET=true` |
-| Application-facing role paths | No `app_runtime`, `anon`, `authenticated`, `service_role`, or checked capability role inherits or can SET to `pg_read_all_data` or either provider role |
-
-This evidence is time-bound. The runner's `check` verifies connection
-identity/TLS, migration role and ownership, expected source revision,
-prerequisite role graph, and absence of `vervfy_rls`. It does **not** call
-0046's provider-membership check. Immediately before execution, run that
-runner check and the provider-specific read-only queries below; stop if any
-result differs from the expected state. Migration 0046 repeats its provider
-membership and application-reachability checks before the first mutation.
+Do not treat any prior production snapshot as current. Run the restricted
+runner's read-only `check` and the provider-specific read-only queries below
+immediately before execution. Stop on any unexpected state. Migration 0046
+repeats its provider-membership and application-reachability checks before the
+first mutation.
 The repository has one Alembic head: `0046_account_rls_remediation`.
 
-The production read-only query earlier returned RLS disabled for all target
-tables. That is the expected **pre-migration** state and is not a successful
-postflight. Do not treat this preflight as evidence that migration 0046 has
-been applied.
+Verify the source revision and every target-table RLS state afresh before
+execution. Preflight results are not evidence that migration 0046 has been
+applied or that postflight checks pass.
 
 ## Required approvals and safeguards
 
@@ -71,18 +49,18 @@ Session Pooler mode (the runner permits it only for `check`). The runner
 requires the project reference, expected database/user, password-bearing
 production URL, and readable CA bundle. Set the URL through the approved
 secret mechanism; do not print it. It must
-resolve to `postgresql+psycopg`, host
-`db.llxmskxxchpmeavorusj.supabase.co`, port `5432`, database `postgres`, user
-`vervfy_prod_migrator`, and query options `sslmode=verify-full` plus
-`sslrootcert` matching `VERVFY_PRODUCTION_CA_FILE`.
+resolve to `postgresql+psycopg`, the direct database host for the approved
+project, port `5432`, database `postgres`, the restricted migration user, and
+query options `sslmode=verify-full` plus `sslrootcert` matching
+`VERVFY_PRODUCTION_CA_FILE`.
 
 Set the following non-secret values in the approved runner environment:
 
 ```sh
 export VERVFY_ENVIRONMENT=production
-export VERVFY_PRODUCTION_PROJECT_REF=llxmskxxchpmeavorusj
+: "${VERVFY_PRODUCTION_PROJECT_REF:?set approved project reference}"
 export VERVFY_PRODUCTION_EXPECTED_DATABASE=postgres
-export VERVFY_PRODUCTION_EXPECTED_USER=vervfy_prod_migrator
+: "${VERVFY_PRODUCTION_EXPECTED_USER:?set restricted migration user}"
 export VERVFY_PRODUCTION_CONNECTION_MODE=direct
 export VERVFY_PRODUCTION_CA_FILE=/secure/path/to/approved-supabase-ca.pem
 ```
@@ -97,7 +75,7 @@ First perform the final read-only runner check:
 
 ```sh
 python scripts/production_migration.py check \
-  --confirm-project-ref llxmskxxchpmeavorusj
+  --confirm-project-ref "$VERVFY_PRODUCTION_PROJECT_REF"
 ```
 
 Require exit status 0 and the message that the read-only preflight passed at
@@ -159,7 +137,7 @@ Set `MIGRATION_AUTHORIZATION_EXPIRY` to a real UTC RFC3339 timestamp ending in
 
 ```sh
 python scripts/production_migration.py upgrade \
-  --confirm-project-ref llxmskxxchpmeavorusj \
+  --confirm-project-ref "$VERVFY_PRODUCTION_PROJECT_REF" \
   --authorize-production-migration 0046_account_rls_remediation \
   --authorization-expires-at "$MIGRATION_AUTHORIZATION_EXPIRY"
 ```

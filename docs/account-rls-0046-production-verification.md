@@ -1,22 +1,9 @@
 # Production verification: account RLS migration 0046
 
-**Status: READ-ONLY PREFLIGHT CATALOG VERIFIED; migration remains unapplied.**
-The catalog was inspected in a read-only transaction as
-`vervfy_prod_migrator`. This procedure does not authorize or apply migration
-0046.
-
-The observed production roles include a non-superuser `postgres`, the
-`LOGIN SUPERUSER` `supabase_admin`, and a non-superuser migration login. The
-migration role has the reviewed `postgres` membership
-(`ADMIN=false, INHERIT=true, SET=true`) plus the provider-managed
-`supabase_admin` membership (`ADMIN=true, INHERIT=false, SET=false`). Provider
-default ACLs for `postgres` and `supabase_admin` include table grants for
-exposed roles in application schemas; no corresponding migration-login or
-data-owner defaults were present. PostgreSQL applies a role's defaults to
-objects created as that role, so those provider ACLs cannot affect objects
-created as `vervfy_prod_migrator`. The ACL preflight therefore checks the
-migration login's defaults strictly and separately checks function defaults
-for `vervfy_rls_data_owner`, which 0046 uses as the function creator.
+**Status: procedure only; no current production snapshot is included.**
+This procedure does not authorize or apply migration 0046. Run its checks
+through the approved read-only connection and keep project-specific output in
+the private release record.
 
 ## Secure access
 

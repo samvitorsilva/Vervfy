@@ -2,7 +2,7 @@
 
 **Subject:** Supported remediation for provider-role access blocking account RLS migration
 
-**Project reference:** `llxmskxxchpmeavorusj`
+**Project reference:** supplied only through the private support portal
 
 Hello Supabase Support,
 
@@ -11,15 +11,17 @@ Its postflight check requires strict isolation of the `vervfy_rls` private
 schema: application-exposed roles and other unapproved roles must not inherit
 or `SET ROLE` into schema access.
 
-In the project catalog, both `supabase_etl_admin` and
-`supabase_read_only_user` are members of PostgreSQL's `pg_read_all_data` role.
-Those membership edges currently have `INHERIT=true` and `SET=true`. Because
-`pg_read_all_data` grants read access and `USAGE` on all schemas, these paths
-make the provider roles private-schema access holders and block the migration.
+In a fresh private catalog audit, verify whether
+`supabase_etl_admin` or `supabase_read_only_user` are members of PostgreSQL's
+`pg_read_all_data` role and whether their membership options grant inherited
+or assumable access. Share project-specific findings only through the private
+support channel. Because `pg_read_all_data` grants read access and `USAGE` on
+all schemas, such paths can make provider roles private-schema access holders.
 
-The narrow proposed change is to set `INHERIT=false` and `SET=false` on only
-the two membership edges, leaving other role memberships and provider
-administrator roles unchanged. **This change has not been made.** We are
+The narrow proposed change, if supported, would be to set `INHERIT=false` and
+`SET=false` on only the affected membership edges, leaving other role
+memberships and provider administrator roles unchanged. **No change is
+authorized by this request template.** We are
 concerned it could affect Supabase-managed operations: Supabase documents
 `supabase_etl_admin` as used by Pipelines and as having read-all access; the
 impact on `supabase_read_only_user` is unclear.

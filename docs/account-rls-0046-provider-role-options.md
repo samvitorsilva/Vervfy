@@ -1,6 +1,6 @@
 # 0046 provider-role membership options
 
-**Project:** `llxmskxxchpmeavorusj`
+**Project:** supplied only through the approved private support channel
 **Scope:** read-only investigation of options for
 `supabase_etl_admin` and `supabase_read_only_user`.
 **Status:** blocked; no provider change is approved.
@@ -31,86 +31,17 @@ and Pipelines behavior, but not a customer-approved narrow replacement for
 
 ## Before-state
 
-The read-only catalog inspection found the following:
+Do not treat previously observed memberships, role attributes, schema access,
+table counts, owners, or default ACLs as current. Re-run the read-only queries
+in the private production verification procedure and retain their output only
+in the approved private record. The result is project-specific and must not be
+copied into this public runbook.
 
-| Member | Granted role | Grantor | ADMIN | INHERIT | SET | Directly relevant role attributes |
-|---|---|---|---:|---:|---:|---|
-| `supabase_etl_admin` | `pg_read_all_data` | `supabase_admin` | false | true | true | LOGIN, NOBYPASSRLS false, replication true |
-| `supabase_read_only_user` | `pg_read_all_data` | `supabase_admin` | false | true | true | LOGIN, NOBYPASSRLS false |
-| `postgres` | `pg_read_all_data` | `supabase_admin` | true | true | true | No change; migration exception |
-| `supabase_etl_admin` | `pg_monitor` | `supabase_admin` | false | true | true | Separate membership |
-| `supabase_etl_admin` | `supabase_privileged_role` | `supabase_admin` | false | true | true | Separate membership |
-| `supabase_read_only_user` | `pg_monitor` | `supabase_admin` | false | true | true | Separate membership |
-
-`supabase_admin` is a login superuser and is the grantor of the provider
-memberships. It is not enough to describe an edge as provider-managed; it must
-remain an explicit stop condition for both the change and rollback. The exact
-`postgres` membership also remains unchanged.
-
-Effective read membership was confirmed:
-
-| Role | Direct/indirect `pg_read_all_data` MEMBER | USAGE | SET |
-|---|---:|---:|---:|
-| `supabase_admin` | true | true | true |
-| `supabase_etl_admin` | true | true | true |
-| `supabase_read_only_user` | true | true | true |
-| `postgres` | true | true | true |
-| `app_runtime` | false | false | false |
-| `anon` | false | false | false |
-| `authenticated` | false | false | false |
-| `service_role` | false | false | false |
-
-This means the provider roles do not need a private-schema ACL: PostgreSQL's
-`pg_read_all_data` gives read access to tables and `USAGE` on all schemas. It
-is therefore a generalized read-all capability, not an isolated
-`vervfy_rls` ACL.
-
-## Effective table access
-
-The catalog showed effective `SELECT` access, not direct role-specific table
-ACL rows:
-
-| Schema | `supabase_etl_admin` effective SELECT | `supabase_read_only_user` effective SELECT |
-|---|---:|---:|
-| `auth` | 27/27 relations | 27/27 relations |
-| `public` | 20/20 relations | 20/20 relations |
-| `storage` | 10/10 relations | 10/10 relations |
-
-Neither role had effective INSERT, UPDATE, or DELETE on those sampled
-application schemas. Direct table ACLs for the provider roles were not found;
-read access was the effective result of role membership. Existing direct and
-default ACLs for `PUBLIC`, exposed roles, provider-owned schemas, and
-`postgres` remain separate findings and must not be confused with this
-membership blocker.
-
-## Provider ownership and dependencies
-
-`supabase_admin` owns the provider schemas `auth`, `graphql`,
-`graphql_public`, `storage`, `realtime`, and `vault`, while service-specific
-objects are also owned by service roles such as `supabase_auth_admin` and
-`supabase_storage_admin`.
-
-Examples of provider ownership:
-
-- `auth`: schema owner `supabase_admin`; application relations owned by
-  `supabase_auth_admin`.
-- `storage`: schema owner `supabase_admin`; relations and functions owned by
-  `supabase_storage_admin`.
-- `realtime`: schema and some objects owned by `supabase_admin`;
-  realtime objects also owned by `supabase_realtime_admin`.
-- `vervfy_prod_migrator` owns public application relations.
-
-No object ownership by `supabase_etl_admin` or `supabase_read_only_user` was
-found outside provider/global catalog dependencies. Their membership edges
-therefore appear as capabilities rather than a path to owned application
-objects. The `supabase_etl_admin` role had a database dependency
-(`pg_shdepend`, type `a`) for `postgres`, and direct database `CREATE`,
-`TEMP`, and `CONNECT`; those separate privileges must remain untouched.
-
-There are no direct provider-owned default ACLs for
-`pg_read_all_data`, `supabase_etl_admin`, or
-`supabase_read_only_user`. The provider default ACL findings for
-`supabase_admin` and `postgres` are separate.
+PostgreSQL documents `pg_read_all_data` as granting read access to tables,
+views, and sequences plus `USAGE` on all schemas. Determine actual membership
+paths and effective privileges from a fresh catalog snapshot; direct object
+ACLs, provider-owned objects, default ACLs, and role memberships are distinct
+findings.
 
 ## Candidate 1: change membership options
 
@@ -121,20 +52,11 @@ GRANT pg_read_all_data TO member
 WITH ADMIN false, INHERIT false, SET false;
 ```
 
-This SQL is shown only for the before/after analysis. It was not executed.
+This SQL is illustrative only and was not executed. Confirm exact role names,
+grantor, and before-state from a fresh private audit before considering any
+change.
 
-The candidate before/after state is:
-
-| Member | Before | After |
-|---|---|---|
-| `supabase_etl_admin` | `ADMIN=false, INHERIT=true, SET=true` | `ADMIN=false, INHERIT=false, SET=false` |
-| `supabase_read_only_user` | `ADMIN=false, INHERIT=true, SET=true` | `ADMIN=false, INHERIT=false, SET=false` |
-| `postgres` | `ADMIN=true, INHERIT=true, SET=true` | unchanged |
-| `supabase_admin` | superuser and grantor | unchanged |
-| `pg_monitor` | separate membership | unchanged |
-| `supabase_privileged_role` | separate membership | unchanged |
-
-Changing both options would produce the desired PostgreSQL mechanics:
+Changing the options would produce these PostgreSQL mechanics:
 
 - `INHERIT=false` removes automatic use of the read-all privileges.
 - `SET=false` removes the ability to assume `pg_read_all_data`.
@@ -171,13 +93,9 @@ REVOKE pg_read_all_data FROM member;
 
 It was not executed. The before/after implications are:
 
-| Member | Before | After |
-|---|---|---|
-| `supabase_etl_admin` | member of `pg_read_all_data` | not a member |
-| `supabase_read_only_user` | member of `pg_read_all_data` | not a member |
-| `pg_monitor` | unchanged membership | unchanged |
-| `supabase_privileged_role` | unchanged membership | unchanged |
-| `postgres` | membership unchanged | membership unchanged |
+This would remove all capabilities supplied through that membership edge.
+Confirm exact role names and related memberships from a fresh private audit;
+this public runbook does not record a project-specific before-state.
 
 Revocation removes inherited and assumable access to the predefined role.
 It does not alter `pg_read_all_data`, and it does not revoke direct object

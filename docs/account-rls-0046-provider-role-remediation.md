@@ -7,35 +7,15 @@ or disabling those grants may satisfy 0046, but the available Supabase
 documentation does not establish that doing so is supported or operationally
 safe.
 
-No production SQL was run for this investigation. The catalog facts below are
-from the earlier read-only inspection; `vervfy_rls` was absent after the failed
-0046 transaction, so effective privileges on that schema must be verified
-after it exists (or inferred from membership and PostgreSQL's predefined-role
-semantics).
+No project-specific catalog findings are included here. Run a fresh approved
+read-only audit before planning; do not infer schema state, role memberships,
+or effective privileges from this document.
 
-## Observed memberships
+## Membership review
 
-The production catalog showed these relevant edges:
-
-| Member role | Granted role | Grantor | ADMIN | INHERIT | SET | Meaning |
-|---|---|---|---:|---:|---:|---|
-| `supabase_etl_admin` | `pg_read_all_data` | `supabase_admin` | false | true | true | Can inherit or assume the read-all role |
-| `supabase_read_only_user` | `pg_read_all_data` | `supabase_admin` | false | true | true | Can inherit or assume the read-all role |
-| `postgres` | `pg_read_all_data` | `supabase_admin` | true | true | true | Provider/migration path; 0046 has a narrow `postgres` exception |
-| `supabase_etl_admin` | `pg_monitor` | `supabase_admin` | false | true | true | Separate monitoring capability |
-| `supabase_etl_admin` | `supabase_privileged_role` | `supabase_admin` | false | true | true | Separate provider capability |
-| `supabase_read_only_user` | `pg_monitor` | `supabase_admin` | false | true | true | Separate monitoring capability |
-
-`supabase_etl_admin` and `supabase_read_only_user` were login, non-superuser
-roles with `INHERIT` enabled. `supabase_admin` was the provider's login
-superuser and the grantor of the listed memberships. Do not change
-`supabase_admin`, its administrator status, or the approved `postgres` path as
-part of this remediation. No direct `supabase_admin` membership in
-`pg_read_all_data` appeared in the inspected rows; its superuser status already
-gives it unrestricted access. The query below enumerates all direct edges
-touching `supabase_admin` as well, so do not treat that observation as a claim
-that it has no other memberships.
-
+The approved private audit must identify any provider membership edges,
+grantors, role attributes, and application-facing paths. Do not change any
+provider-managed role or membership based on an example or stale snapshot.
 `pg_read_all_data` is not a schema ACL that can be removed from just
 `vervfy_rls`: PostgreSQL documents it as granting read access to all tables,
 views, and sequences plus `USAGE` on all schemas, even without explicit ACLs.
@@ -46,16 +26,10 @@ cannot override this predefined-role capability.
 
 ## Proposed after-state and impact
 
-If, and only if, Supabase confirms that these edges are optional and that the
-change is supported, the narrowest membership-edge change to remove both
-access paths while preserving the other listed memberships would be:
-
-| Member role | Edge before | Candidate edge after | Expected effect |
-|---|---|---|---|
-| `supabase_etl_admin` | `pg_read_all_data` (`ADMIN=false, INHERIT=true, SET=true`) | Same membership with `ADMIN=false, INHERIT=false, SET=false` | Removes inherited and assumable read-all privileges; leaves `pg_monitor` and `supabase_privileged_role` edges unchanged |
-| `supabase_read_only_user` | `pg_read_all_data` (`ADMIN=false, INHERIT=true, SET=true`) | Same membership with `ADMIN=false, INHERIT=false, SET=false` | Removes inherited and assumable read-all privileges; leaves `pg_monitor` unchanged |
-| `postgres` | `pg_read_all_data` (`ADMIN=true, INHERIT=true, SET=true`) | No change | Preserves provider administration and the exact 0046 exception |
-| `supabase_admin` | Provider superuser/grantor | No change | Preserves provider administration |
+If, and only if, Supabase confirms that a specific provider membership is
+optional and that changing it is supported, evaluate the narrowest
+membership-edge change. Record exact role names, grantor, and before/after
+options only in the private approval record.
 
 This is a candidate target, **not an approved or safe-to-run change**. Supabase
 documents `supabase_etl_admin` as the role used by Supabase Pipelines for

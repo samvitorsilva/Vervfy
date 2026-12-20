@@ -11,6 +11,9 @@
 -- 0034 is forward-only. Existing objects receive reserved_bytes = NULL and
 -- block new reservations until a separately approved, complete inventory
 -- reconciliation. SQL cannot enumerate provider-side orphans/shared objects.
+--
+-- Replace __APPROVED_NAMESPACE_UUID__ and __APPROVED_PROJECT_REF__ from the
+-- private deployment record before running. Never commit populated values.
 
 -- 1. Session identity and server version. The runner requires PostgreSQL 16+,
 -- public schema, and its own restricted migration login.
@@ -279,9 +282,9 @@ ORDER BY 1, 2, 3, 4;
 -- physical_cleanup_enabled must remain false.
 SELECT namespace_id::text, environment, endpoint, bucket,
        physical_cleanup_enabled,
-       namespace_id::text = '31daf7cc-8563-411f-94c7-944d607d1ef1'
+       namespace_id::text = '__APPROVED_NAMESPACE_UUID__'
            AND environment = 'production'
-           AND endpoint = 'https://llxmskxxchpmeavorusj.supabase.co'
+           AND endpoint = 'https://__APPROVED_PROJECT_REF__.supabase.co'
            AND bucket = 'songs'
            AND physical_cleanup_enabled = false AS approved_binding
 FROM vervfy_storage.namespaces

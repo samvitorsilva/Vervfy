@@ -1,9 +1,9 @@
 # Production ACL and legacy-inventory preparation
 
-These are separate, explicit plan/apply operations, updated from the
-read-only audit on 2026-11-22. They do not run migrations or call provider
-write/delete endpoints. No production write, migration, or deployment has been
-run.
+These are separate, explicit plan/apply operations. This public runbook contains
+no current production snapshot; obtain fresh evidence through the approved
+read-only audit before planning. The procedures do not run migrations or call
+provider write/delete endpoints by themselves.
 
 ## Required execution order
 
@@ -39,65 +39,40 @@ roles currently have broad table privileges. Repository code accesses
 `auth_sessions`, `artist_images`, and `track_cover_cache` through `app_runtime`;
 the ACL repair preserves those intended grants. The service key is used by the
 repository's Storage API adapter, not for these table queries.
-The fresh 2026-11-22 read-only snapshot confirms all four tables are owned by
-`vervfy_prod_migrator`, have RLS and FORCE RLS disabled, and have no
-column-level ACLs. Current `app_runtime` grants match the intended auth/cache
-privileges but also grant `SELECT, INSERT, UPDATE, DELETE` on
-`alembic_version`; the repair removes that overgrant. All three exposed roles
-have the full direct table privilege set on each target, including `MAINTAIN`
-on PostgreSQL 17. The repair removes those grants, preserves the existing
-`postgres` grants on the two cache tables, and leaves table ownership and RLS
-unchanged. Local preparation tests verify that auth-session data and tenant
-RLS state survive repair.
+Do not treat any previous production snapshot as current. Re-run the guarded
+read-only audit and verify table ownership, RLS state, ACLs, application role
+grants, and tenant data before preparing a plan. The repair only applies to the
+specific tables and privileges confirmed by that fresh, reviewed plan.
 
-The database has active PostgREST 14.18 connections. Cumulative
-`pg_stat_statements` data (reset 2026-10-20 20:22 UTC) showed 10,991 target-table
-calls under `app_runtime`, but none under `authenticator`, `anon`,
-`authenticated`, or `service_role`. The latest connection snapshot had two
-idle PostgREST connections and five idle `app_runtime` connections; no
-`storage_cleanup_worker` connection. The PostgREST schema configuration was
-not visible in database role/database settings. `authenticator` can SET ROLE
-to `anon`, `authenticated`, and `service_role`, and each has `public` schema
-USAGE. Thus these un-RLS-protected tables are Data API-reachable if `public`
-is in PostgREST's exposed schema list; that configuration remains unverified.
-The query history is evidence, not proof that no external client depends on
-these grants: activity history and idle connections cannot identify every
-consumer. Obtain API/service-owner confirmation before revoking.
+Do not infer production connections, query history, external role usage, or
+Data API exposure from this document. Obtain API/service-owner confirmation
+before revoking grants; query history and idle connections cannot identify
+every consumer.
 
-The MCP audit connection negotiated TLS 1.3, but it connected as
-`supabase_read_only_user`, not `vervfy_prod_migrator`; this does not verify the
-production runner's `sslmode=verify-full`, CA binding, or client TLS. SQL
-metadata checks matched the migration role's expected attributes, database and
-schema privileges, and ownership of all 12 required application tables. The
-strict runner preflight and its read-only plan-file generation were not run:
-the local `VERVFY_PRODUCTION_*` connection and CA settings are unset. Do not
-treat the MCP session or this ACL snapshot as the runner's signed plan/digest.
+The strict runner preflight and its signed read-only plan are required; an
+ad hoc connection or snapshot does not verify the runner's TLS, project, role,
+or authorization requirements.
 
-The current inventory query reconfirmed 196 `songs` catalog objects, eight
-lifecycle rows, 188 unregistered catalog objects, and two missing audio
-references with no inline audio. All eight cleanup jobs are held; at revision
-0032 the cleanup owner, executor, and worker still have claim permission, while
-`app_runtime` does not. Current database sessions were idle, but this does not
-prove that external services are paused. Before any apply, stop uploads,
-processing/artwork workers, retries/schedulers, out-of-band object writers,
-and the cleanup worker at their control planes; wait for in-flight database
-transactions and Storage requests to drain; then recheck for zero active
-claims and stable inventory. Keep them paused through all approved changes.
-The repair does not alter grants or policies on the six tenant-RLS tables or
-the other `service_role`-accessible tables; it is not a general API hardening.
+Do not infer production inventory, cleanup claims, or service state from this
+document. Before any apply, stop uploads, processing/artwork workers,
+retries/schedulers, out-of-band object writers, and cleanup workers at their
+control planes; wait for in-flight database transactions and Storage requests
+to drain; then recheck for zero active claims and stable inventory. Keep them
+paused through all approved changes. The repair does not alter grants or
+policies on tenant-RLS tables or unrelated service-role-accessible tables.
 
-The live ACL snapshot above is not a signed runner plan. Do not generate an
-apply authorization from it. After configuring the restricted migration URL
-and CA in the approved environment, obtain external API-owner approval and
-pause/drain writers. Then generate a fresh guarded read-only plan:
+After configuring the restricted migration URL and CA in the approved
+environment, obtain external API-owner approval and pause/drain writers. Then
+generate a fresh guarded read-only plan:
 Use `docs/storage-production-runner.env.example` as the placeholder-only
 template; keep any populated copy outside the repository with owner-only
 permissions.
 
 ```sh
+: "${VERVFY_PRODUCTION_PROJECT_REF:?set approved project ref}"
 python scripts/storage_production_acl_repair.py plan \
   --plan-file /secure/path/internal-acl-plan.json \
-  --confirm-project-ref llxmskxxchpmeavorusj \
+  --confirm-project-ref "$VERVFY_PRODUCTION_PROJECT_REF" \
   --confirm-maintenance-window
 ```
 
@@ -119,38 +94,32 @@ paths, or a count other than the approved count block the operation.
 
 Each new row gets a stable UUIDv5 derived from the immutable namespace and
 path, with `tenant_id=NULL`, `kind/classification='legacy'`, `state='hold'`,
-and no reservation token. The latest audit found eight existing ledger rows:
-six managed and two held legacy rows, all with matching catalog objects. They
-are preserved. The apply transaction locks reference tables and the ledger,
+and no reservation token. Use the private audit to identify existing ledger
+rows and confirm their catalog matches; compatible rows are preserved. The
+apply transaction locks reference tables and the ledger,
 rechecks the plan snapshot, inserts only those rows, and creates no cleanup
 jobs. Replaying the same plan is a no-op.
 
-The latest audit found 196 objects in the private `songs` bucket, eight
-ledger matches, and 188 unledgered catalog objects. The reference audit found
-196 distinct paths: six already ledgered, 188 catalog-backed paths to register,
-and two stale audio references with no Storage object, ledger row, or inline
-audio. Their approved hashes and recorded sizes are:
-
-| Path hash | Historical bytes |
-|---|---:|
-| `120ed875180f5a7c090e34f1d89cf286` | 30,780,168 |
-| `9f964fb1a025533f6df8bb931ac4b3ff` | 5,759,110 |
-
-Before legacy registration,
-detach them through the guarded stale-audio tool at revision 0032 or 0033. This
+Use a fresh private audit to identify stale references, their approved path
+hashes, and historical byte counts. Never place those identifiers or counts in
+this public runbook. Before legacy registration, detach approved stale
+references through the guarded stale-audio tool at revision 0032 or 0033. This
 uses the `app_runtime` tenant-scoped update and normal lifecycle trigger to
-create two held legacy tombstones. It preserves the track rows, playlists, and
-history, and does not delete storage data. The tombstones remain uncharged
-until after migration 0034.
+create held legacy tombstones. It preserves track rows, playlists, and history,
+and does not delete storage data. Tombstones remain uncharged until after
+migration 0034.
 
 Plan and independently approve the detach stage separately:
 
 ```sh
+: "${VERVFY_PRODUCTION_PROJECT_REF:?set approved project ref}"
+: "${STALE_AUDIO_TARGET_1:?set private-audit hash:bytes}"
+: "${STALE_AUDIO_TARGET_2:?set private-audit hash:bytes}"
 python scripts/storage_production_stale_audio_repair.py plan --stage detach \
   --plan-file /secure/path/stale-audio-detach.json \
-  --confirm-project-ref llxmskxxchpmeavorusj \
-  --target 120ed875180f5a7c090e34f1d89cf286:30780168 \
-  --target 9f964fb1a025533f6df8bb931ac4b3ff:5759110 \
+  --confirm-project-ref "$VERVFY_PRODUCTION_PROJECT_REF" \
+  --target "$STALE_AUDIO_TARGET_1" \
+  --target "$STALE_AUDIO_TARGET_2" \
   --confirm-storage-writers-paused \
   --confirm-no-alternative-copies
 ```
@@ -159,26 +128,27 @@ Apply with the same arguments plus `apply`, the reviewed
 `--approved-sha256 <digest>`, and
 `--authorization-expires-at <UTC-expiry-within-15-minutes>`. This is a separate
 authorization from registration and migration. Then rerun the read-only
-reference and catalog audits. If unchanged, registration should now see 188
-unregistered catalog-backed paths, matching the 188 objects without ledger
-rows. Stop if the new audit differs; the CLI count is not a way to override it.
+reference and catalog audits. If unchanged, use the new private inventory count
+for unregistered catalog-backed paths. Stop if the new audit differs; the CLI
+count is not a way to override it.
 
 ```sh
+: "${VERVFY_PRODUCTION_PROJECT_REF:?set approved project ref}"
+: "${EXPECTED_UNREGISTERED_COUNT:?set private-audit count}"
 python scripts/storage_production_legacy_registration.py plan \
   --plan-file /secure/path/legacy-registration-plan.json \
-  --confirm-project-ref llxmskxxchpmeavorusj \
+  --confirm-project-ref "$VERVFY_PRODUCTION_PROJECT_REF" \
   --confirm-uploads-paused \
-  --expected-unregistered-count 188
+  --expected-unregistered-count "$EXPECTED_UNREGISTERED_COUNT"
 ```
 
 Review the private plan (it contains object paths) and its SHA-256. Independently
 approve it, then use the same arguments with `apply`,
 `--approved-sha256 <approved-digest>`, and
 `--authorization-expires-at <UTC-expiry-within-15-minutes>`. Keep all storage
-writers paused. The expected lifecycle inventory after detachment and
-registration is eight existing rows, two trigger-created stale tombstones,
-and 188 catalog-backed registrations: 198 rows total. Do not change the
-expected count to make a mismatched plan pass. The registration tool does not
+writers paused. Derive the expected lifecycle inventory after detachment and
+registration from the fresh private audit. Do not change the expected count to
+make a mismatched plan pass. The registration tool does not
 verify provider object existence itself; compare its paths to a fresh,
 read-only storage catalog inventory before approving any plan.
 
@@ -186,17 +156,16 @@ After separate approval, run the guarded 0032→0034 migration. The migration
 sets existing `reserved_bytes` to NULL, so new reservations remain blocked.
 At 0034, freshly plan and independently approve the stale-audio `charge`
 stage, then apply it. This records the positive historical `tracks.size_bytes`
-values against the two held tombstones (30,780,168 and 5,759,110 bytes); it
-does not claim the files exist or permit cleanup. This is a new digest and
-approval from the pre-migration detach stage.
+values against the held tombstones; it does not claim the files exist or permit
+cleanup. This is a new digest and approval from the pre-migration detach stage.
 
 Before resuming writers, use `scripts/storage_inventory_reconcile.py` at 0034:
 its read-only plan streams every unknown object twice, requires matching
 positive byte counts, SHA-256 and strong ETag, and covers the complete unknown
 ledger set. Review and independently approve that plan; apply fills only NULL
-charges. The reconciliation should cover 196 physical objects (eight existing
-catalog-backed rows plus 188 registrations). The two stale tombstones are
-positively charged separately and are excluded from object reads.
+charges. The reconciliation scope must match the freshly approved inventory.
+Stale tombstones are positively charged separately and excluded from object
+reads.
 Missing, unreadable, changing, or active objects block reconciliation; leave
 writers paused and preserve the fail-closed quota gate until resolved. The
 byte-read phase transfers object data and can incur provider egress charges;

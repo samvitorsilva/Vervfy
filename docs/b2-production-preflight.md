@@ -271,12 +271,12 @@ in-flight work and cleanup claims. Do not pause user reads longer than needed.
 unset DATABASE_URL MIGRATION_DATABASE_URL PGHOST PGPORT PGDATABASE PGUSER \
   PGPASSWORD PGOPTIONS PGSERVICE PGSERVICEFILE PGSSLMODE PGSSLROOTCERT
 export VERVFY_ENVIRONMENT=production
-export VERVFY_PRODUCTION_PROJECT_REF=llxmskxxchpmeavorusj
+: "${VERVFY_PRODUCTION_PROJECT_REF:?set approved project ref}"
 export VERVFY_PRODUCTION_EXPECTED_DATABASE=postgres
-export VERVFY_PRODUCTION_EXPECTED_USER=vervfy_prod_migrator
+: "${VERVFY_PRODUCTION_EXPECTED_USER:?set restricted migration role}"
 export VERVFY_PRODUCTION_CONNECTION_MODE=direct
-export VERVFY_PRODUCTION_CA_FILE=/secure/path/to/verified-ca.pem
-export VERVFY_PRODUCTION_DATABASE_URL='postgresql+psycopg://vervfy_prod_migrator:REDACTED@db.llxmskxxchpmeavorusj.supabase.co:5432/postgres?sslmode=verify-full&sslrootcert=/secure/path/to/verified-ca.pem'
+: "${VERVFY_PRODUCTION_CA_FILE:?set verified CA bundle path}"
+: "${VERVFY_PRODUCTION_DATABASE_URL:?set protected production database URL}"
 export VERVFY_PRODUCTION_START_REVISION=0038_b2_direct_upload
 export VERVFY_B2_ENABLED=0
 export VERVFY_B2_ACCOUNT_ALLOWLIST=
@@ -286,8 +286,8 @@ python3 scripts/storage_production_b2_migration.py check \
   --confirm-project-ref "$VERVFY_PRODUCTION_PROJECT_REF"
 ```
 
-The sample URL contains a placeholder password. Populate it only in the
-approved local secret environment, never in shell history, logs, or a report.
+Populate connection details only in the approved local secret environment,
+never in shell history, logs, or a report.
 After the check passes, backup verification, writer drain, and lock-window
 approval:
 
@@ -321,7 +321,8 @@ export PGSSLMODE=verify-full
 export PGSSLROOTCERT="$VERVFY_PRODUCTION_CA_FILE"
 psql --no-psqlrc --set=ON_ERROR_STOP=1 \
   --host="db.$VERVFY_PRODUCTION_PROJECT_REF.supabase.co" --port=5432 \
-  --username=vervfy_prod_migrator --dbname=postgres <<'SQL'
+  --username="$VERVFY_PRODUCTION_EXPECTED_USER" --dbname=postgres \
+  --set=migration_role="$VERVFY_PRODUCTION_EXPECTED_USER" <<'SQL'
 BEGIN READ ONLY;
 SET LOCAL ROLE vervfy_storage_lifecycle_owner;
 SELECT version_num FROM public.alembic_version;
@@ -339,7 +340,7 @@ ORDER BY relname;
 SELECT p.proname,pg_catalog.pg_get_function_identity_arguments(p.oid),
        pg_catalog.pg_get_userbyid(p.proowner) AS owner,
        has_function_privilege('app_runtime',p.oid,'EXECUTE') AS runtime_execute,
-       has_function_privilege('vervfy_prod_migrator',p.oid,'EXECUTE') AS migrator_execute
+       has_function_privilege(:'migration_role',p.oid,'EXECUTE') AS migrator_execute
 FROM pg_catalog.pg_proc p
 JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
 WHERE n.nspname='vervfy_b2'
