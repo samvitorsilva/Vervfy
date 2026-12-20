@@ -822,14 +822,44 @@ export default function AccountSettings({
 
       <section className="acct-settings acct-settings-group" aria-labelledby="account-preferences-title">
         <h2 className="acct-section-heading" id="account-preferences-title">{t("Preferences")}</h2>
-        <div className="acct-setting-row">
+        <div className="acct-setting-row crossfade-setting">
           <div className="acct-setting-copy">
             <h3>{t("Crossfade")}</h3>
             <p>{t("Blend into the next song. Gapless playback stays on when crossfade is off.")}</p>
           </div>
-          <div className="acct-setting-control">
-            <label><input type="checkbox" checked={crossfadeEnabled} onChange={(event) => setCrossfade(event.target.checked, crossfadeSeconds)} /> {t("Enable crossfade")}</label>
-            <label>{t("Crossfade length")} <input type="range" min="1" max="12" step="1" value={crossfadeSeconds} onChange={(event) => setCrossfade(crossfadeEnabled, Number(event.target.value))} disabled={!crossfadeEnabled} aria-label={t("Crossfade length")} /> <output>{crossfadeSeconds}s</output></label>
+          <button
+            className="crossfade-switch"
+            type="button"
+            role="switch"
+            aria-checked={crossfadeEnabled}
+            aria-label={t("Enable crossfade")}
+            onClick={() => setCrossfade(!crossfadeEnabled, crossfadeSeconds)}
+          >
+            <span>{t("Enable crossfade")}</span>
+            <span className="crossfade-switch-track" aria-hidden="true">
+              <span />
+            </span>
+          </button>
+          <div className={`crossfade-length${crossfadeEnabled ? " is-enabled" : ""}`}>
+            <div className="crossfade-length-heading">
+              <label htmlFor="crossfade-duration">{t("Crossfade length")}</label>
+              <output htmlFor="crossfade-duration">{crossfadeSeconds}s</output>
+            </div>
+            <input
+              id="crossfade-duration"
+              type="range"
+              min="1"
+              max="12"
+              step="1"
+              value={crossfadeSeconds}
+              onChange={(event) => setCrossfade(crossfadeEnabled, Number(event.target.value))}
+              disabled={!crossfadeEnabled}
+              aria-label={t("Crossfade length")}
+            />
+            <div className="crossfade-length-scale" aria-hidden="true">
+              <span>1s</span>
+              <span>12s</span>
+            </div>
           </div>
         </div>
         <div className="acct-setting-row">
