@@ -26,6 +26,7 @@ from alembic import command
 
 ROOT = Path(__file__).resolve().parents[1]
 HEAD = "0053_upload_job_worker"
+CHAIN_HEAD = "0054_b2_track_lookup_requires_live_track"
 POSTGRES_TEST_PORT = 55432
 PRE_ACCOUNT_MIGRATION_HEAD = "0020_playlist_last_played"
 ACCOUNT_TABLES = {
@@ -53,9 +54,9 @@ def migration(filename):
 class MigrationChainTests(unittest.TestCase):
     def test_complete_linear_chain_includes_oauth_migrations(self):
         script = ScriptDirectory.from_config(Config(str(ROOT / "alembic.ini")))
-        self.assertEqual(script.get_heads(), ["0053_upload_job_worker"])
+        self.assertEqual(script.get_heads(), [CHAIN_HEAD])
         chain = list(script.walk_revisions())
-        self.assertEqual(len(chain), 53)
+        self.assertEqual(len(chain), 54)
         for newer, older in itertools.pairwise(chain):
             self.assertEqual(newer.down_revision, older.revision)
         self.assertIsNone(chain[-1].down_revision)
@@ -608,7 +609,10 @@ class StagingPostgresTests(unittest.TestCase):
             },
         ):
             config = Config(str(ROOT / "alembic.ini"))
-            target = getattr(cls, "migration_target", "head")
+            # Existing staging regression cases pin 0053 explicitly. The 0054
+            # lookup regression opts into head so the broader fixture stays
+            # stable while the new boundary receives real PostgreSQL coverage.
+            target = getattr(cls, "migration_target", "0053_upload_job_worker")
             if target == "head":
                 # Exercise a real 0040 -> 0041 upgrade with pre-existing rows,
                 # then apply the final upload migrations at separate revision
@@ -620,11 +624,12 @@ class StagingPostgresTests(unittest.TestCase):
                 command.upgrade(config, "0051_supabase_upload_recon")
                 command.upgrade(config, "0052_upload_job_access")
                 command.upgrade(config, "0053_upload_job_worker")
+                command.upgrade(config, "0054_b2_track_lookup_requires_live_track")
             else:
                 if target == "0050_upload_retry_backoff":
                     command.upgrade(config, "0049_upload_queue_reconciliation")
                 command.upgrade(config, target)
-        if target in ("head", "0053_upload_job_worker"):
+        if target in ("head", "0053_upload_job_worker", "0054_b2_track_lookup_requires_live_track"):
             with cls.engine.begin() as connection:
                 connection.exec_driver_sql(
                     "SET LOCAL ROLE vervfy_storage_lifecycle_owner"

@@ -645,6 +645,7 @@ class ProductionAuthorizationTests(unittest.TestCase):
                 "0051_supabase_upload_recon",
                 "0052_upload_job_access",
                 "0053_upload_job_worker",
+                "0054_b2_track_lookup_requires_live_track",
             ),
         )
         with tempfile.TemporaryDirectory(prefix="vervfy-history-test-") as directory:
@@ -723,6 +724,15 @@ class ProductionAuthorizationTests(unittest.TestCase):
             )
             with patch.object(production_runner, "ROOT", root):
                 validate_migration_chain(UPLOAD_WORKER_ACCESS_TARGET_REVISION)
+
+    def test_0054_track_lookup_is_scoped_to_0053_and_current_history(self):
+        from scripts.production_migration import TRACK_LOOKUP_TARGET_REVISION
+
+        self.assertEqual(
+            TRACK_LOOKUP_TARGET_REVISION,
+            "0054_b2_track_lookup_requires_live_track",
+        )
+        validate_migration_chain(TRACK_LOOKUP_TARGET_REVISION)
 
     def test_authorization_accepts_only_the_exact_approved_target_revisions(self):
         check_args = production_runner._parser().parse_args(

@@ -41,6 +41,15 @@ def validate_b2_migration_chain() -> None:
     # Later additive revisions may follow the B2 rollout target while this
     # runner still validates the exact 0039 -> 0040 rollout segment.
     later_revisions = (
+        "0053_upload_job_worker",
+        "0054_b2_track_lookup_requires_live_track",
+        "0052_upload_job_access",
+        "0051_supabase_upload_recon",
+        "0050_upload_retry_backoff",
+        "0049_upload_queue_reconciliation",
+        "0048_track_cover_cache_reader",
+        "0047_recording_claim_guards",
+        "0046_account_rls_remediation",
         "0045_recording_upload_recovery",
         "0044_b2_multi_account_inventory",
         "0043_read_track_artwork_holds",

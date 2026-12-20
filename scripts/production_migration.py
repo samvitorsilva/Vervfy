@@ -46,6 +46,7 @@ UPLOAD_ACCESS_START_REVISION = "0051_supabase_upload_recon"
 UPLOAD_ACCESS_TARGET_REVISION = "0052_upload_job_access"
 UPLOAD_WORKER_ACCESS_START_REVISION = "0052_upload_job_access"
 UPLOAD_WORKER_ACCESS_TARGET_REVISION = "0053_upload_job_worker"
+TRACK_LOOKUP_TARGET_REVISION = "0054_b2_track_lookup_requires_live_track"
 WRITER_DRAIN_TARGETS = (
     UPLOAD_QUEUE_TARGET_REVISION,
     UPLOAD_RECOVERY_TARGET_REVISION,
@@ -59,6 +60,7 @@ AUTHORIZATIONS = (
     UPLOAD_RECOVERY_TARGET_REVISION,
     UPLOAD_ACCESS_TARGET_REVISION,
     UPLOAD_WORKER_ACCESS_TARGET_REVISION,
+    TRACK_LOOKUP_TARGET_REVISION,
 )
 AUTHORIZATION = TARGET_REVISION
 AUTHORIZATION_TTL = timedelta(minutes=15)
@@ -70,6 +72,7 @@ EXPECTED_MIGRATION_COUNTS = {
     "0051_supabase_upload_recon": 51,
     UPLOAD_ACCESS_TARGET_REVISION: 52,
     UPLOAD_WORKER_ACCESS_TARGET_REVISION: 53,
+    TRACK_LOOKUP_TARGET_REVISION: 54,
 }
 STAGING_PROJECT_REF = "xgqvwqogdtktgfuubzwk"
 PRODUCTION_PROJECT_REF = "llxmskxxchpmeavorusj"
@@ -257,6 +260,7 @@ def validate_migration_chain(target_revision: str = TARGET_REVISION) -> None:
             "0051_supabase_upload_recon",
             UPLOAD_ACCESS_TARGET_REVISION,
             UPLOAD_WORKER_ACCESS_TARGET_REVISION,
+            TRACK_LOOKUP_TARGET_REVISION,
         ),
         FOLLOWUP_TARGET_REVISION: (
             FOLLOWUP_TARGET_REVISION,
@@ -265,6 +269,7 @@ def validate_migration_chain(target_revision: str = TARGET_REVISION) -> None:
             "0051_supabase_upload_recon",
             UPLOAD_ACCESS_TARGET_REVISION,
             UPLOAD_WORKER_ACCESS_TARGET_REVISION,
+            TRACK_LOOKUP_TARGET_REVISION,
         ),
         UPLOAD_QUEUE_TARGET_REVISION: (
             UPLOAD_QUEUE_TARGET_REVISION,
@@ -272,18 +277,25 @@ def validate_migration_chain(target_revision: str = TARGET_REVISION) -> None:
             "0051_supabase_upload_recon",
             UPLOAD_ACCESS_TARGET_REVISION,
             UPLOAD_WORKER_ACCESS_TARGET_REVISION,
+            TRACK_LOOKUP_TARGET_REVISION,
         ),
         UPLOAD_RECOVERY_TARGET_REVISION: (
             UPLOAD_RECOVERY_TARGET_REVISION,
             UPLOAD_ACCESS_TARGET_REVISION,
             UPLOAD_WORKER_ACCESS_TARGET_REVISION,
+            TRACK_LOOKUP_TARGET_REVISION,
         ),
         UPLOAD_ACCESS_TARGET_REVISION: (
             UPLOAD_ACCESS_TARGET_REVISION,
             UPLOAD_WORKER_ACCESS_TARGET_REVISION,
+            TRACK_LOOKUP_TARGET_REVISION,
         ),
         UPLOAD_WORKER_ACCESS_TARGET_REVISION: (
             UPLOAD_WORKER_ACCESS_TARGET_REVISION,
+            TRACK_LOOKUP_TARGET_REVISION,
+        ),
+        TRACK_LOOKUP_TARGET_REVISION: (
+            TRACK_LOOKUP_TARGET_REVISION,
         ),
     }[target_revision]
     expected_count = EXPECTED_MIGRATION_COUNTS.get(repository_head)
@@ -312,6 +324,7 @@ def validate_migration_chain(target_revision: str = TARGET_REVISION) -> None:
         UPLOAD_RECOVERY_TARGET_REVISION: "0050_upload_retry_backoff",
         UPLOAD_ACCESS_TARGET_REVISION: UPLOAD_ACCESS_START_REVISION,
         UPLOAD_WORKER_ACCESS_TARGET_REVISION: UPLOAD_WORKER_ACCESS_START_REVISION,
+        TRACK_LOOKUP_TARGET_REVISION: UPLOAD_WORKER_ACCESS_TARGET_REVISION,
     }[target_revision]
     if target.down_revision != expected_parent:
         raise MigrationBlocked("Production migration target has an unexpected parent")
@@ -1603,6 +1616,65 @@ def _verify_upload_recovery_postflight(
     )
 
 
+def _verify_b2_track_lookup_postflight(connection: Connection) -> None:
+    row = connection.execute(text("""
+        SELECT pg_catalog.pg_get_userbyid(p.proowner) AS owner,
+               p.prosecdef AS security_definer,
+               p.provolatile AS volatility,
+               p.proconfig AS configuration,
+               pg_catalog.pg_get_functiondef(p.oid) AS definition,
+               pg_catalog.has_function_privilege(
+                   'app_runtime',p.oid,'EXECUTE'
+               ) AS runtime_execute,
+               COALESCE(bool_or(
+                   acl.grantee=0 AND acl.privilege_type='EXECUTE'
+               ),false) AS public_execute
+        FROM pg_catalog.pg_proc AS p
+        LEFT JOIN LATERAL pg_catalog.aclexplode(
+            COALESCE(p.proacl,pg_catalog.acldefault('f'::"char",p.proowner))
+        ) AS acl ON true
+        WHERE p.oid='vervfy_b2.get_track_object(text)'::regprocedure
+        GROUP BY p.oid
+    """)).one_or_none()
+    if (
+        row is None
+        or row.owner != "vervfy_storage_lifecycle_owner"
+        or not row.security_definer
+        or row.volatility != "s"
+        or tuple(row.configuration or ()) != ("search_path=pg_catalog, pg_temp",)
+        or not row.runtime_execute
+        or row.public_execute
+        or "public.tracks" not in row.definition
+        or "tr.user_id = actor" not in row.definition
+    ):
+        raise MigrationBlocked("0054 B2 track lookup security postflight failed")
+
+    track_links = connection.execute(text("""
+        SELECT c.relrowsecurity,c.relforcerowsecurity,
+               pg_catalog.count(t.tgname) FILTER (
+                   WHERE t.tgname IN (
+                       'b2_track_link_immutable','b2_track_link_no_truncate'
+                   ) AND t.tgenabled='O'
+               ) AS append_only_guards,
+               pg_catalog.has_schema_privilege(
+                   'vervfy_storage_lifecycle_owner','vervfy_b2','CREATE'
+               ) AS owner_create
+        FROM pg_catalog.pg_class c
+        LEFT JOIN pg_catalog.pg_trigger t
+          ON t.tgrelid=c.oid AND NOT t.tgisinternal
+        WHERE c.oid='vervfy_b2.track_objects'::regclass
+        GROUP BY c.oid
+    """)).one_or_none()
+    if (
+        track_links is None
+        or not track_links.relrowsecurity
+        or not track_links.relforcerowsecurity
+        or track_links.append_only_guards != 2
+        or track_links.owner_create
+    ):
+        raise MigrationBlocked("0054 changed retained B2 track mapping protections")
+
+
 def preflight(
     connection: Connection,
     target: ProductionTarget,
@@ -1700,6 +1772,7 @@ def preflight(
             UPLOAD_RECOVERY_TARGET_REVISION: UPLOAD_RECOVERY_START_REVISION,
             UPLOAD_ACCESS_TARGET_REVISION: UPLOAD_ACCESS_START_REVISION,
             UPLOAD_WORKER_ACCESS_TARGET_REVISION: UPLOAD_WORKER_ACCESS_START_REVISION,
+            TRACK_LOOKUP_TARGET_REVISION: UPLOAD_WORKER_ACCESS_TARGET_REVISION,
         }[target_revision]
         if revision != [start_revision]:
             raise MigrationBlocked(
@@ -1720,6 +1793,7 @@ def preflight(
             UPLOAD_RECOVERY_TARGET_REVISION,
             UPLOAD_ACCESS_TARGET_REVISION,
             UPLOAD_WORKER_ACCESS_TARGET_REVISION,
+            TRACK_LOOKUP_TARGET_REVISION,
         ):
             private_schema_owner = connection.execute(
                 text("""
@@ -1739,6 +1813,7 @@ def preflight(
                 UPLOAD_RECOVERY_TARGET_REVISION,
                 UPLOAD_ACCESS_TARGET_REVISION,
                 UPLOAD_WORKER_ACCESS_TARGET_REVISION,
+                TRACK_LOOKUP_TARGET_REVISION,
             ):
                 _check_upload_queue_roles(connection)
                 _check_cover_cache_reader_acl(connection, current_user)
@@ -1973,6 +2048,8 @@ def run_upgrade(
                         executor="vervfy_storage_cleanup",
                         worker="storage_cleanup_worker",
                     )
+                elif target_revision == TRACK_LOOKUP_TARGET_REVISION:
+                    _verify_b2_track_lookup_postflight(connection)
             if writer_gate_active:
                 connection.commit()
                 unlocked = connection.execute(
@@ -2062,6 +2139,7 @@ def main(argv: list[str] | None = None) -> int:
                 UPLOAD_RECOVERY_TARGET_REVISION: UPLOAD_RECOVERY_START_REVISION,
                 UPLOAD_ACCESS_TARGET_REVISION: UPLOAD_ACCESS_START_REVISION,
                 UPLOAD_WORKER_ACCESS_TARGET_REVISION: UPLOAD_WORKER_ACCESS_START_REVISION,
+                TRACK_LOOKUP_TARGET_REVISION: UPLOAD_WORKER_ACCESS_TARGET_REVISION,
             }[target_revision]
             print(
                 f"Read-only production preflight passed at "
