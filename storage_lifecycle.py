@@ -322,18 +322,20 @@ def begin_recording_upload(
                     * 1024,
                 },
             ).one()
-            session.execute(
-                text(
-                    "SELECT vervfy_storage.bind_upload_digest(:object,:token,:digest)"
-                ),
-                {
-                    "object": row.object_id,
-                    "token": row.reservation_token,
-                    "digest": digest,
-                },
-            )
             if provider_id == "supabase":
+                session.execute(
+                    text(
+                        "SELECT vervfy_storage.bind_upload_digest(:object,:token,:digest)"
+                    ),
+                    {
+                        "object": row.object_id,
+                        "token": row.reservation_token,
+                        "digest": digest,
+                    },
+                )
                 _validate(session, row.object_path)
+            elif provider_id != "b2":
+                raise audio_store.StorageError("Unsupported recording provider")
             session.commit()
         return RecordingReservation(
             row.object_id,
