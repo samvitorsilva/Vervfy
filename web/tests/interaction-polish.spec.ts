@@ -24,7 +24,7 @@ async function library(page: Page, listeningOverrides: Record<string, unknown> =
       return route.fulfill({ json: { ok: true } });
     }
     if (path === "/api/library/state") return route.fulfill({ headers: { ETag: '"v1"' }, json: { favorites: [], playlists: [] } });
-    if (path === "/api/library/listening") return route.fulfill({ json: { lastPlayedAt: {}, month: { playCount: 0, topTracks: [], topArtists: [] }, year: { playCount: 0, topTracks: [], topArtists: [] }, monthStart: 0, asOf: 0, yearLabel: "2026", ...listeningOverrides } });
+    if (path === "/api/library/listening") return route.fulfill({ json: { lastPlayedAt: {}, month: { playCount: 0, listenedSeconds: 0, topTracks: [], topArtists: [] }, year: { playCount: 0, listenedSeconds: 0, topTracks: [], topArtists: [] }, monthStart: 0, asOf: 0, yearLabel: "2026", ...listeningOverrides } });
     if (path === "/api/tracks/covers") return route.fulfill({ json: { covers: {}, pending: false } });
     if (path === "/api/artists/images") return route.fulfill({ json: { artists: {} } });
     if (path === "/api/config") return route.fulfill({ json: {} });
