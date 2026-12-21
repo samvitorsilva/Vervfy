@@ -380,13 +380,11 @@ export default function ArtistExplorer({
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
     let controller: AbortController | null = null;
     const loadImages = async () => {
-      if (!navigator.onLine) {
-        try {
-          const cached = await readOfflineValue<Record<string, ArtistImageInfo>>(accountId, "artist-images");
-          if (!cancelled && cached) setArtistImageByKey(cached);
-        } catch (error) { console.warn("Could not read cached artist images.", error); }
-        return;
-      }
+      try {
+        const cached = await readOfflineValue<Record<string, ArtistImageInfo>>(accountId, "artist-images");
+        if (!cancelled && cached) setArtistImageByKey((current) => ({ ...cached, ...current }));
+      } catch (error) { console.warn("Could not read cached artist images.", error); }
+      if (cancelled || !navigator.onLine) return;
       controller = new AbortController();
       const timeout = setTimeout(() => controller?.abort(), 10_000);
       try {
@@ -432,15 +430,24 @@ export default function ArtistExplorer({
     let activeController: AbortController | null = null;
     const query = new URLSearchParams({ name: currentArtist.name, language });
     const loadProfile = async (attempt: number) => {
-      if (attempt === 0 && !navigator.onLine) {
+      if (attempt === 0) {
         try {
           const cached = await readOfflineValue<Record<string, unknown> | null>(accountId, `artist-profile:${key}`);
           if (cancelled) return;
           if (cached !== null) setProfileByArtist((current) => ({ ...current, [key]: cached }));
-          setLoadedProfiles((current) => ({ ...current, [key]: true }));
-        } catch (error) { if (!cancelled) console.warn("Could not read cached artist details.", error); }
-        return;
+          if (!navigator.onLine) {
+            setLoadedProfiles((current) => ({ ...current, [key]: true }));
+            return;
+          }
+        } catch (error) {
+          if (!cancelled) console.warn("Could not read cached artist details.", error);
+          if (!navigator.onLine) {
+            setLoadedProfiles((current) => ({ ...current, [key]: true }));
+            return;
+          }
+        }
       }
+      if (!navigator.onLine) return;
       activeController = new AbortController();
       const timeout = setTimeout(() => activeController?.abort(), 8_000);
       try {
@@ -467,7 +474,10 @@ export default function ArtistExplorer({
         if (attempt < 2) {
           retryTimer = setTimeout(() => void loadProfile(attempt + 1), 1_000 * (attempt + 1));
         } else {
-          setProfileByArtist((current) => ({ ...current, [key]: null }));
+          const cached = await readOfflineValue<Record<string, unknown> | null>(accountId, `artist-profile:${key}`).catch(() => null);
+          if (cancelled) return;
+          if (cached !== null) setProfileByArtist((current) => ({ ...current, [key]: cached }));
+          else setProfileByArtist((current) => ({ ...current, [key]: null }));
           setLoadedProfiles((current) => ({ ...current, [key]: true }));
         }
       } finally {
@@ -480,7 +490,7 @@ export default function ArtistExplorer({
       activeController?.abort();
       if (retryTimer) clearTimeout(retryTimer);
     };
-  }, [accountId, currentArtist, language, loadedProfiles, t]);
+  }, [accountId, currentArtist?.name, language, t]);
 
   if (view === "artists") {
     if (tracks.length === 0) {
