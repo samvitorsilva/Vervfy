@@ -192,7 +192,7 @@ async function openLibrary(page: Page, crossfadeEnabled: boolean, stallIncoming 
     (window as Window & { __standbyPlayPreloads?: string[] }).__standbyPlayPreloads ?? [],
   );
   expect(standbyPreloads).toContain("metadata");
-  await expect.poll(() => leases.get(trackIds[1]) ?? 0).toBe(1);
+  await expect.poll(() => leases.get(trackIds[1]) ?? 0).toBe(stallIncoming ? 2 : 1);
   expect(byteRequests.get(trackIds[1])?.count).toBeGreaterThan(0);
   expect(outcome.paused).toBe(false);
 }
