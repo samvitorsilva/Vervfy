@@ -625,6 +625,7 @@ class StagingPostgresTests(unittest.TestCase):
                 command.upgrade(config, "0052_upload_job_access")
                 command.upgrade(config, "0053_upload_job_worker")
                 command.upgrade(config, "0054_b2_track_lookup_requires_live_track")
+                command.upgrade(config, "0055_listening_duration")
             else:
                 if target == "0050_upload_retry_backoff":
                     command.upgrade(config, "0049_upload_queue_reconciliation")
