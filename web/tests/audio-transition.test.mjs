@@ -163,6 +163,14 @@ test("invalidating an audio lease aborts stale renewal and prevents late cache w
   assert.match(invalidate, /this\.pending = null/);
 });
 
+test("the first failed media attempt refreshes its signed lease before retrying", () => {
+  const controller = readFileSync(new URL("../src/lib/playback-controller.ts", import.meta.url), "utf8");
+  const failure = controller.slice(controller.indexOf("private handlePlaybackFailure"), controller.indexOf("private pauseAtQueueEnd"));
+  assert.match(failure, /const refreshSignedUrl = Boolean\(attempt\.lease\) && !attempt\.signedUrlRefreshed/);
+  assert.match(failure, /if \(refreshSignedUrl\) \{\s*attempt\.signedUrlRefreshed = true;\s*attempt\.lease\?\.invalidate\(\)/);
+  assert.match(failure, /attempt\.retrySource = refreshSignedUrl \? null : reusableSignedSource/);
+});
+
 test("crossfade requires buffered runway beyond the fade before starting or promoting", () => {
   assert.equal(hasBufferedAudioLead(10, [{ start: 0, end: 13.9 }], 4), false);
   assert.equal(hasBufferedAudioLead(10, [{ start: 0, end: 14 }], 4), true);
