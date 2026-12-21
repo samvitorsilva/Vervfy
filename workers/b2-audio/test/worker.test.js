@@ -125,6 +125,42 @@ test("authorizes through Render and streams the exact versioned private B2 objec
   assert.equal(calls.length, 2);
 });
 
+test("serves offline leases only as complete verified files", async () => {
+  const offlinePath = `/api/b2/objects/${OBJECT_ID}/content?expires=1893456000&purpose=offline&signature=test-signature&session=test-session`;
+  let b2Calls = 0;
+  await withFetch(async (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : input);
+    if (url.hostname === "vervfy.onrender.com") {
+      assert.equal(url.searchParams.get("purpose"), "offline");
+      assert.equal(new Headers(init?.headers).get("Range"), null);
+      return response(JSON.stringify(admission()), 200, { "Content-Type": "application/json" });
+    }
+    b2Calls += 1;
+    return response(AUDIO, 200, {
+      "Content-Length": "4",
+      "x-amz-version-id": VERSION,
+    });
+  }, async () => {
+    const result = await worker.fetch(request(offlinePath), {
+      B2_KEY_ID: "test-key-id",
+      B2_APPLICATION_KEY: "test-application-key",
+    });
+    assert.equal(result.status, 200);
+    assert.equal(result.headers.get("X-Content-SHA256"), DIGEST);
+    assert.deepEqual(new Uint8Array(await result.arrayBuffer()), AUDIO);
+  });
+  assert.equal(b2Calls, 1);
+
+  let calls = 0;
+  await withFetch(async () => { calls += 1; }, async () => {
+    const ranged = await worker.fetch(request(offlinePath, {
+      headers: { Range: "bytes=0-1" },
+    }), {});
+    assert.equal(ranged.status, 416);
+    assert.equal(calls, 0);
+  });
+});
+
 test("rejects malformed admission data without requesting B2", async () => {
   let b2Calls = 0;
   await withFetch(async (input) => {
