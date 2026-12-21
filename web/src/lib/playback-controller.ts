@@ -149,15 +149,17 @@ export class PlaybackController {
       }
       if (state.crossfadeEnabled !== this.crossfadeEnabled) {
         this.crossfadeEnabled = state.crossfadeEnabled;
-        if (!state.crossfadeEnabled && (this.transitionTimer !== null || this.transitionStarting)) {
-          this.transitionGeneration += 1;
-          this.cancelTransition();
-          this.audio.volume = this.transitionVolume ?? this.audio.volume;
-          this.transitionVolume = null;
-          this.standbyAudio.pause();
-          this.standbyAudio.currentTime = 0;
-          this.standbyAudio.volume = 0;
+        if (!state.crossfadeEnabled) {
           this.standbyTransitionBlocked = false;
+          if (this.transitionTimer !== null || this.transitionStarting) {
+            this.transitionGeneration += 1;
+            this.cancelTransition();
+            this.audio.volume = this.transitionVolume ?? this.audio.volume;
+            this.transitionVolume = null;
+            this.standbyAudio.pause();
+            this.standbyAudio.currentTime = 0;
+            this.standbyAudio.volume = 0;
+          }
         }
       }
       if (this.standbyTrackId !== null) {
