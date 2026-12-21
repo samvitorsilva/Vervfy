@@ -76,10 +76,13 @@ def _get_adapter(request, injected):
 def issue_track_lease(adapter, track_id, request, user, purpose="playback"):
     """Return the player-compatible B2 lease after the app's session check."""
     try:
-        issued = int(time.time())
         if purpose not in ("playback", "offline"):
             raise HTTPException(404, "Invalid lease purpose")
         url = adapter.playback_url_for_track(user["id"], track_id, purpose=purpose)
+        # Anchor serverTime to the signed lease after DB lookup/signing, so
+        # slow object resolution cannot make a fresh 60s offline lease look
+        # older than the client's maximum accepted lifetime.
+        issued = int(time.time())
     except B2TrackUnmapped:
         return None
     except (B2Error, SQLAlchemyError):
@@ -245,8 +248,8 @@ def build_router(
             raise HTTPException(404, "B2 offline access is disabled")
         current_adapter = _get_adapter(request, adapter)
         try:
-            issued = int(time.time())
             url = current_adapter.playback_url(user["id"], object_id, purpose)
+            issued = int(time.time())
         except B2QuotaError:
             raise HTTPException(429, "Playback bandwidth limit reached") from None
         except B2Error:

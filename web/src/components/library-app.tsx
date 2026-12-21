@@ -4065,6 +4065,20 @@ export default function LibraryApp() {
                 )
               : null}
           </div>
+          {sleepTimerEndsAt || sleepTimerEndTrackId ? (
+            <button
+              className="sleep-timer-dock"
+              type="button"
+              title={t("Sleep timer")}
+              aria-label={sleepTimerEndTrackId
+                ? t("Sleep timer: at end of track")
+                : `${t("Sleep timer")}: ${formatTime(sleepTimerRemaining)}`}
+              onClick={() => setSleepTimerOpen(true)}
+            >
+              <Icon name="timer" />
+              <span>{sleepTimerEndTrackId ? t("End of track") : formatTime(sleepTimerRemaining)}</span>
+            </button>
+          ) : null}
           <button
             className={`icon-btn player-control-offline${currentTrack?.offlineUrl ? " on" : ""}`}
             type="button"

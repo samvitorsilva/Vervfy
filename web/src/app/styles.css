@@ -1482,6 +1482,19 @@ span.artist-photo{
 .connect-seek-control{ display:flex; flex-direction:column; gap:8px; padding:11px 5px 2px; border-top:1px solid var(--border); color:var(--text-dim); font-size:11px; }
 .connect-seek-control input{ width:100%; accent-color:var(--accent); }
 .sleep-timer-control{ position:relative; flex:0 0 auto; }
+.sleep-timer-dock{
+  display:inline-flex; align-items:center; justify-content:center; gap:6px;
+  min-width:62px; height:32px; padding:0 10px;
+  border:1px solid rgba(var(--accent-rgb),.34); border-radius:999px;
+  color:var(--accent); background:rgba(var(--accent-rgb),.11);
+  box-shadow:inset 0 1px 0 rgba(var(--light-rgb),.12), 0 4px 14px rgba(0,0,0,.12);
+  font:650 11px/1 var(--font-body); font-variant-numeric:tabular-nums;
+  white-space:nowrap; cursor:pointer; flex:0 0 auto;
+}
+.sleep-timer-dock svg{ width:14px; height:14px; }
+.sleep-timer-dock:hover{ background:rgba(var(--accent-rgb),.18); border-color:rgba(var(--accent-rgb),.55); }
+.sleep-timer-dock:focus-visible{ outline:2px solid var(--accent); outline-offset:3px; }
+
 .sleep-timer-popover{
   position:fixed; z-index:120; right:24px; bottom:calc(var(--player-height) + 34px);
   width:min(260px, calc(100vw - 24px)); padding:16px;
