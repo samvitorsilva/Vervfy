@@ -1116,6 +1116,10 @@ export class PlaybackController {
     outgoing.volume = normalVolume;
     this.transitionVolume = null;
     this.detachAudioListeners(outgoing);
+    // The standby-specific readiness listener must follow the element role
+    // when the two audio elements are swapped.
+    incoming.removeEventListener("canplay", this.onStandbyCanPlay);
+    outgoing.addEventListener("canplay", this.onStandbyCanPlay);
     this.audio = incoming;
     this.standbyAudio = outgoing;
     this.attachAudioListeners(incoming);
