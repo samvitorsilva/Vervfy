@@ -160,6 +160,11 @@ async function openLibrary(page: Page, crossfadeEnabled: boolean, stallIncoming 
       await expect.poll(() => page.evaluate(() =>
         (window as Window & { __audioPlayCalls?: HTMLAudioElement[] }).__audioPlayCalls?.length ?? 0,
       )).toBeGreaterThanOrEqual(2);
+      await expect.poll(() => page.evaluate(() => {
+        const calls = (window as Window & { __audioPlayCalls?: HTMLAudioElement[] }).__audioPlayCalls ?? [];
+        const incoming = calls.at(-1);
+        return incoming && !incoming.paused ? incoming.currentTime : 0;
+      })).toBeGreaterThan(0);
       await page.evaluate(() => {
         const calls = (window as Window & { __audioPlayCalls?: HTMLAudioElement[] }).__audioPlayCalls ?? [];
         const outgoing = calls[0];
