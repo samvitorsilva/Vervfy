@@ -1029,7 +1029,12 @@ export class PlaybackController {
     incoming.volume = 0;
     this.transitionStarting = true;
     let incomingHasPlayed = false;
-    const markIncomingPlaying = () => { incomingHasPlayed = true; };
+    const markIncomingPlaying = () => {
+      incomingHasPlayed = true;
+      // A resumed playing event is also a recovery signal on engines that
+      // don't reliably emit canplay after a transient stall.
+      if (this.standbyTrackId === trackId) this.standbyTransitionBlocked = false;
+    };
     this.transitionPlayingHandler = markIncomingPlaying;
     incoming.addEventListener("playing", markIncomingPlaying);
     const handleStandbyFailure = (event: Event) => {
