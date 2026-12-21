@@ -599,6 +599,24 @@ class B2MockTests(unittest.TestCase):
         with self.assertRaises(B2Error):
             self.adapter.content("a", object_id, **values)
 
+    def test_playback_lease_lifetime_is_longer_but_offline_capability_stays_short(self):
+        object_id = self.uploaded()
+        playback = self.lease(object_id)
+        offline = self.lease(object_id, purpose="offline")
+        self.assertEqual(playback["expires"] - int(time.time()), 900)
+        self.assertEqual(offline["expires"] - int(time.time()), 60)
+
+        obj = self.ledger.owned("a", object_id)
+        with patch("b2_storage.time.time", return_value=playback["expires"] - 1):
+            self.adapter.signer.verify(
+                "a", obj, playback["expires"], "playback", playback["signature"]
+            )
+        with patch("b2_storage.time.time", return_value=playback["expires"]):
+            with self.assertRaises(B2Error):
+                self.adapter.signer.verify(
+                    "a", obj, playback["expires"], "playback", playback["signature"]
+                )
+
     def test_track_linked_lease_uses_existing_player_route_and_tenant_owner(self):
         object_id = self.adapter.upload_for_track("a", "track-a", DATA)
         app = FastAPI()
