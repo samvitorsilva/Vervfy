@@ -822,6 +822,10 @@ export class PlaybackController {
       state.sleepTimerEndTrackId &&
       state.sleepTimerEndTrackId === state.queue[state.queueIndex]
     ) {
+      // The standby element may already be audible during a crossfade. Stop
+      // both elements before clearing the end-of-track sleep timer.
+      this.cancelStandby();
+      this.audio.pause();
       state.setSleepTimer(null, null);
       state.setPlaying(false);
       state.setPlaybackStatus("paused");
@@ -1544,6 +1548,10 @@ export class PlaybackController {
     const state = usePlayerStore.getState();
     if (state.sleepTimerEndsAt !== endsAt) return false;
     this.sleepTimerEndsAt = null;
+    // A crossfade can have two active media elements. Cancelling standby first
+    // restores the outgoing volume and prevents the incoming track escaping
+    // the sleep timer.
+    this.cancelStandby();
     this.audio.pause();
     state.setSleepTimer(null, null);
     state.setPlaying(false);
