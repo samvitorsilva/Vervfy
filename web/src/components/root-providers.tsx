@@ -20,11 +20,13 @@ export default function RootProviders({
   initialLanguage: Language;
 }) {
   const audioRef = useRef<HTMLAudioElement>(null);
+  const standbyAudioRef = useRef<HTMLAudioElement>(null);
   const setAudioElement = usePlayerStore((store) => store.setAudioElement);
 
   useEffect(() => {
     const audioElement = audioRef.current;
-    if (!audioElement) return;
+    const standbyAudioElement = standbyAudioRef.current;
+    if (!audioElement || !standbyAudioElement) return;
     try {
       const saved = window.localStorage.getItem("vervfy:crossfade");
       const value: unknown = saved ? JSON.parse(saved) : null;
@@ -33,10 +35,6 @@ export default function RootProviders({
       }
     } catch { /* Keep the default playback preference. */ }
     setAudioElement(audioElement);
-    const standbyAudioElement = new Audio();
-    standbyAudioElement.crossOrigin = "anonymous";
-    standbyAudioElement.preload = "none";
-    standbyAudioElement.setAttribute("playsinline", "");
     const disposePlaybackController = installPlaybackController(audioElement, standbyAudioElement);
     return () => {
       disposePlaybackController();
@@ -77,6 +75,7 @@ export default function RootProviders({
       <LiquidGlass />
       <PageTransition name="page">{children}</PageTransition>
       <audio ref={audioRef} crossOrigin="anonymous" preload="metadata" playsInline hidden />
+      <audio ref={standbyAudioRef} crossOrigin="anonymous" preload="none" playsInline hidden />
     </LanguageProvider>
   );
 }
