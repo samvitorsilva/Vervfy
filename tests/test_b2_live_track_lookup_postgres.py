@@ -10,7 +10,7 @@ import test_staging_migrations as fixtures
 class LiveB2TrackLookupPostgresTests(unittest.TestCase):
     """Exercise the installed SECURITY DEFINER function with runtime grants."""
 
-    migration_target = "head"
+    migration_target = "0054_b2_track_lookup_requires_live_track"
     account_snapshot = staticmethod(fixtures.StagingPostgresTests.account_snapshot)
 
     @classmethod
