@@ -128,6 +128,17 @@ test("local player and lyrics seeks use the playback controller", () => {
   assert.match(lyrics, /controller\.seekTo\(nextTime\)/);
 });
 
+test("seeks issued before media metadata are applied when duration becomes available", () => {
+  const controller = readFileSync(new URL("../src/lib/playback-controller.ts", import.meta.url), "utf8");
+  const seek = controller.slice(controller.indexOf("seekTo(position: number)"), controller.indexOf("applyRemotePlayback"));
+  const metadata = controller.slice(controller.indexOf("private readonly onMetadata"), controller.indexOf("private readonly onSeeked"));
+  assert.match(seek, /this\.pendingSeekPosition = target/);
+  assert.match(seek, /this\.pendingSeekTrackId = this\.currentTrackId\(\)/);
+  assert.match(metadata, /this\.pendingSeekTrackId === this\.currentTrackId\(\)/);
+  assert.match(metadata, /Number\.isFinite\(this\.audio\.duration\)/);
+  assert.match(metadata, /this\.audio\.currentTime = Math\.min\(this\.audio\.duration, pendingSeek\)/);
+});
+
 test("crossfade requires buffered runway beyond the fade before starting or promoting", () => {
   assert.equal(hasBufferedAudioLead(10, [{ start: 0, end: 13.9 }], 4), false);
   assert.equal(hasBufferedAudioLead(10, [{ start: 0, end: 14 }], 4), true);
