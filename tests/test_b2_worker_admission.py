@@ -68,13 +68,19 @@ class ExternalPlaybackAdmissionTests(TestCase):
             )
         self.assertEqual(self.ledger.charges, [])
 
-    def test_offline_purpose_is_not_admitted_for_worker_delivery(self):
+    def test_offline_admission_requires_and_allows_complete_object_only(self):
+        signature = self.adapter.signer._mac(
+            self.obj.owner, self.obj, self.expires, "offline"
+        )
+        result = self.adapter.authorize_external_content(
+            self.obj.owner, str(self.obj.id), self.expires, "offline", signature, None
+        )
+        self.assertEqual(result["range"], None)
+        self.assertEqual(result["status"], 200)
+        self.assertEqual(result["content_length"], self.obj.size)
         with self.assertRaises(B2Error):
             self.adapter.authorize_external_content(
-                self.obj.owner, str(self.obj.id), self.expires, "offline",
-                self.adapter.signer._mac(
-                    self.obj.owner, self.obj, self.expires, "offline"
-                ),
-                None,
+                self.obj.owner, str(self.obj.id), self.expires, "offline", signature,
+                "bytes=0-99",
             )
         self.assertEqual(self.ledger.charges, [])
