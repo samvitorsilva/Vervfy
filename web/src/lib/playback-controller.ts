@@ -78,6 +78,7 @@ export class PlaybackController {
   private transitionStarting = false;
   private transitionGeneration = 0;
   private transitionVolume: number | null = null;
+  private transitionProgress = 0;
   private standbyTransitionBlocked = false;
   private transitionFailureHandler: ((event: Event) => void) | null = null;
   private transitionFailureAudio: HTMLAudioElement | null = null;
@@ -220,13 +221,9 @@ export class PlaybackController {
     this.audio.muted = muted;
     this.standbyAudio.muted = muted;
     if (this.transitionTimer !== null || this.transitionStarting) {
-      const previousBase = this.transitionVolume ?? this.audio.volume;
-      const incomingRatio = previousBase > 0
-        ? Math.max(0, Math.min(1, this.standbyAudio.volume / previousBase))
-        : 0;
       this.transitionVolume = nextVolume;
-      this.audio.volume = nextVolume * (1 - incomingRatio);
-      this.standbyAudio.volume = nextVolume * incomingRatio;
+      this.audio.volume = nextVolume * (1 - this.transitionProgress);
+      this.standbyAudio.volume = nextVolume * this.transitionProgress;
       return;
     }
     this.audio.volume = nextVolume;
@@ -1049,6 +1046,7 @@ export class PlaybackController {
     // buffered so the volume ramp cannot outrun playback readiness.
     incoming.preload = "auto";
     this.transitionVolume = outgoing.volume;
+    this.transitionProgress = 0;
     incoming.muted = outgoing.muted;
     // The standby element may be resuming after a temporary buffer stall.
     // Preserve its media position so recovery never restarts the next track.
@@ -1110,6 +1108,7 @@ export class PlaybackController {
         }
         const elapsed = Math.max(0, incoming.currentTime - fadeStartTime);
         const progress = Math.min(1, elapsed / seconds);
+        this.transitionProgress = progress;
         const baseVolume = this.transitionVolume ?? 1;
         outgoing.volume = baseVolume * (1 - progress);
         incoming.volume = baseVolume * progress;
@@ -1154,13 +1153,17 @@ export class PlaybackController {
     const outgoing = this.audio;
     const incoming = this.standbyAudio;
     this.cancelAttempt();
+    // Detach the active-track pause handler before intentionally stopping the
+    // outgoing element. Otherwise its pause event can be mistaken for an
+    // unexpected interruption and launch a redundant recovery attempt.
+    this.detachAudioListeners(outgoing);
     outgoing.pause();
     const normalVolume = this.transitionVolume ?? outgoing.volume;
     incoming.muted = outgoing.muted;
     incoming.volume = normalVolume;
     outgoing.volume = normalVolume;
     this.transitionVolume = null;
-    this.detachAudioListeners(outgoing);
+    this.transitionProgress = 0;
     // The standby-specific readiness listener must follow the element role
     // when the two audio elements are swapped.
     incoming.removeEventListener("canplay", this.onStandbyCanPlay);
@@ -1184,6 +1187,7 @@ export class PlaybackController {
     if (this.transitionTimer !== null) window.clearInterval(this.transitionTimer);
     this.transitionTimer = null;
     this.transitionStarting = false;
+    this.transitionProgress = 0;
     const failureAudio = this.transitionFailureAudio;
     if (this.transitionPlayingHandler && failureAudio) {
       failureAudio.removeEventListener("playing", this.transitionPlayingHandler);
