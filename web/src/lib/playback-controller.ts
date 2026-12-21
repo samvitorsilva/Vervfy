@@ -112,6 +112,13 @@ export class PlaybackController {
       state.setSleepTimer(null, null);
       if (this.mediaSession) { this.mediaSession.metadata = null; this.mediaSession.playbackState = "none"; }
     });
+    // Tell browsers that support the Audio Session API this page is a music
+    // player. This helps the OS keep playback in its media session when the
+    // app is backgrounded; browsers without the API continue using HTML audio.
+    const audioSession = (navigator as Navigator & {
+      audioSession?: { type: string };
+    }).audioSession;
+    if (audioSession) audioSession.type = "playback";
     this.mediaSession = navigator.mediaSession ?? null;
 
     this.attachAudioListeners(audio);
@@ -1346,6 +1353,17 @@ export class PlaybackController {
       error && typeof error === "object" && "name" in error && typeof error.name === "string"
         ? error.name
         : "";
+    // Mobile browsers may reject a background play() call while the app is
+    // suspended. Keep the automatic track start pending so visibilitychange
+    // can retry it when the app returns, instead of marking playback failed.
+    if (errorName === "NotAllowedError" && document.visibilityState === "hidden") {
+      attempt.recovering = false;
+      attempt.recoveryPosition = Number.isFinite(this.audio.currentTime)
+        ? this.audio.currentTime
+        : null;
+      usePlayerStore.getState().setPlaybackStatus("buffering");
+      return;
+    }
     const mediaErrorCode = this.audio.error?.code;
     const bandwidthLimited = errorName === "B2BandwidthLimitError";
     const retryableNetworkError =
