@@ -692,6 +692,44 @@ class B2ApplicationIntegrationTests(unittest.TestCase):
         self.assertEqual(self.adapter.admissions, [("a", 4, "playback")])
         self.assertEqual(response.headers["cache-control"], "private, no-store")
 
+        with patch.dict("os.environ", {"VERVFY_B2_OFFLINE_ENABLED": "1"}):
+            offline_response = lease_route.endpoint(
+                request, str(object_id), "offline", {"id": "a"}
+            )
+            offline_lease = json.loads(offline_response.body)
+            offline_params = {
+                key: values[0]
+                for key, values in parse_qs(urlsplit(offline_lease["url"]).query).items()
+            }
+            request.scope["headers"] = []
+            offline_admission = admission_route.endpoint(
+                object_id=str(object_id),
+                expires=int(offline_params["expires"]),
+                purpose=offline_params["purpose"],
+                signature=offline_params["signature"],
+                session=offline_params["session"],
+                request=request,
+                user={"id": "a"},
+            )
+            offline_payload = json.loads(offline_admission.body)
+            self.assertEqual(offline_payload["status"], 200)
+            self.assertIsNone(offline_payload["range"])
+            self.assertEqual(offline_payload["content_length"], len(DATA))
+            self.assertEqual(self.adapter.admissions[-1], ("a", len(DATA), "offline"))
+
+            request.scope["headers"] = [(b"range", b"bytes=0-3")]
+            with self.assertRaises(HTTPException) as partial_offline:
+                admission_route.endpoint(
+                    object_id=str(object_id),
+                    expires=int(offline_params["expires"]),
+                    purpose=offline_params["purpose"],
+                    signature=offline_params["signature"],
+                    session=offline_params["session"],
+                    request=request,
+                    user={"id": "a"},
+                )
+            self.assertEqual(partial_offline.exception.status_code, 416)
+
         session["sid"] = "revoked-session"
         with self.assertRaises(HTTPException) as revoked:
             admission_route.endpoint(
