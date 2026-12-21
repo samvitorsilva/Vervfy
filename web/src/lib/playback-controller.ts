@@ -88,6 +88,8 @@ export class PlaybackController {
   private shufflePlayed = new Set<number>();
   private playlistId: string | null = null;
   private lastPlaybackTime: number;
+  private lastMediaPositionUpdateAt = 0;
+  private lastStandbyTransitionCheckAt = 0;
   private activeTrack: TrackRecord | null = null;
   private uiCallbacks: PlaybackUiCallbacks | null = null;
   private unsubscribeStore: (() => void) | null = null;
@@ -492,7 +494,9 @@ export class PlaybackController {
     }
   }
 
-  private updateMediaPosition(): void {
+  private updateMediaPosition(force = false): void {
+    const now = performance.now();
+    if (!force && now - this.lastMediaPositionUpdateAt < 1_000) return;
     if (
       !this.mediaSession?.setPositionState ||
       !Number.isFinite(this.audio.duration) ||
@@ -507,6 +511,7 @@ export class PlaybackController {
         position: Math.max(0, Math.min(this.audio.currentTime, this.audio.duration)),
         playbackRate: this.audio.playbackRate || 1,
       });
+      this.lastMediaPositionUpdateAt = now;
     } catch {
       // Browsers may reject position updates before media metadata is ready.
     }
@@ -602,7 +607,11 @@ export class PlaybackController {
     const madeProgress = currentTime > this.lastPlaybackTime + 0.05;
     this.lastPlaybackTime = currentTime;
     this.updateMediaPosition();
-    this.updateStandbyTransition();
+    const now = performance.now();
+    if (now - this.lastStandbyTransitionCheckAt >= 1_000) {
+      this.lastStandbyTransitionCheckAt = now;
+      this.updateStandbyTransition();
+    }
     if (!madeProgress) return;
 
     this.endTransitionPending = false;
@@ -635,20 +644,21 @@ export class PlaybackController {
       !this.audio.paused &&
       this.audio.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA
     ) {
-      usePlayerStore.getState().setPlaybackStatus("playing");
+      const state = usePlayerStore.getState();
+      if (state.playbackStatus !== "playing") state.setPlaybackStatus("playing");
     }
   };
 
   private readonly onMetadata = (): void => {
     this.lastPlaybackTime = this.audio.currentTime;
-    this.updateMediaPosition();
+    this.updateMediaPosition(true);
   };
 
   private readonly onSeeked = (): void => {
     this.attempt?.lease?.warm();
     this.lastPlaybackTime = this.audio.currentTime;
     if (this.attempt) this.attempt.lastListenPosition = this.audio.currentTime;
-    this.updateMediaPosition();
+    this.updateMediaPosition(true);
   };
 
   private readonly onPlaying = (): void => {
