@@ -1146,7 +1146,7 @@ export class PlaybackController {
       this.standbyTrackId !== state.queue[index] ||
       (!this.standbySource && !this.standbyLease) ||
       this.standbyTransitionBlocked ||
-      !this.standbyHasProgressed ||
+      (!this.standbyHasProgressed && this.standbyAudio.currentTime <= 0.05) ||
       this.standbyAudio.paused ||
       this.standbyAudio.ended ||
       this.standbyAudio.readyState < HTMLMediaElement.HAVE_FUTURE_DATA
