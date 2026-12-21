@@ -347,7 +347,7 @@ export class PlaybackController {
     if (!state.queue.length) return;
 
     if (automatic && state.repeat === "one" && !skipFailedTrack) {
-      this.audio.currentTime = 0;
+      this.seekTo(0);
       if (this.attempt) {
         this.attempt.wantsPlayback = true;
         this.attempt.failed = false;
@@ -402,7 +402,7 @@ export class PlaybackController {
     const state = usePlayerStore.getState();
     if (!state.queue.length) return;
     if (this.audio.currentTime > 3) {
-      this.audio.currentTime = 0;
+      this.seekTo(0);
       return;
     }
     this.playQueueIndex(Math.max(0, state.queueIndex - 1), true);
@@ -500,12 +500,7 @@ export class PlaybackController {
       ["seekforward", (details) =>
         this.seek(Number(details.seekOffset) || 10)],
       ["seekto", (details) => {
-        if (Number.isFinite(details.seekTime)) {
-          this.audio.currentTime = Math.max(
-            0,
-            Math.min(this.audio.duration || Infinity, details.seekTime ?? 0),
-          );
-        }
+        if (Number.isFinite(details.seekTime)) this.seekTo(details.seekTime ?? 0);
       }],
     ];
     for (const [action, handler] of actions) {
@@ -567,11 +562,9 @@ export class PlaybackController {
   }
 
   private seek(offset: number): void {
-    if (!Number.isFinite(this.audio.duration)) return;
-    this.audio.currentTime = Math.max(
-      0,
-      Math.min(this.audio.duration, this.audio.currentTime + offset),
-    );
+    if (!Number.isFinite(offset)) return;
+    const currentTime = Number.isFinite(this.audio.currentTime) ? this.audio.currentTime : 0;
+    this.seekTo(currentTime + offset);
   }
 
   private notify(message: string): void {
