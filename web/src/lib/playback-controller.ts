@@ -1019,11 +1019,16 @@ export class PlaybackController {
   private handoffStandby(): boolean {
     const state = usePlayerStore.getState();
     const index = this.nextDeterministicIndex();
+    // A second media element can be throttled or lose its audio focus while
+    // the page is backgrounded. Do not promote a merely metadata/current-data
+    // preload in that state; let the primary element perform the normal
+    // automatic transition instead.
     if (
+      document.visibilityState !== "visible" ||
       index === null ||
       this.standbyTrackId !== state.queue[index] ||
       (!this.standbySource && !this.standbyLease) ||
-      this.standbyAudio.readyState < HTMLMediaElement.HAVE_CURRENT_DATA
+      this.standbyAudio.readyState < HTMLMediaElement.HAVE_FUTURE_DATA
     ) return false;
     this.promoteStandby(index, this.standbyTrackId);
     return true;
