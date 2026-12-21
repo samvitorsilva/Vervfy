@@ -26,7 +26,7 @@ function sessionCookie(request) {
   return match ? `auralis_session=${match[1]}` : null;
 }
 
-function validAdmission(value, objectId) {
+function validAdmission(value, objectId, purpose) {
   return value && value.object_id === objectId &&
     typeof value.version === "string" && value.version.length > 0 &&
     typeof value.digest === "string" && /^[0-9a-f]{64}$/.test(value.digest) &&
@@ -35,8 +35,10 @@ function validAdmission(value, objectId) {
     Number.isSafeInteger(value.content_length) && value.content_length > 0 &&
     value.content_length <= value.size &&
     AUDIO_TYPES.has(value.content_type) &&
-    (value.status === 200 && value.range === null ||
-      value.status === 206 && Array.isArray(value.range) &&
+    (purpose === "offline"
+      ? value.status === 200 && value.range === null && value.content_length === value.size
+      : value.status === 200 && value.range === null ||
+        value.status === 206 && Array.isArray(value.range) &&
       value.range.length === 2 &&
       Number.isSafeInteger(value.range[0]) &&
       Number.isSafeInteger(value.range[1]) &&
@@ -58,9 +60,12 @@ export default {
     const session = url.searchParams.get("session");
     const cookie = sessionCookie(request);
 
-    if (!cookie || !expires || !signature || !session || purpose !== "playback" ||
-        url.searchParams.size !== 4) {
+    if (!cookie || !expires || !signature || !session ||
+        !["playback", "offline"].includes(purpose) || url.searchParams.size !== 4) {
       return error(403, "Playback authorization required");
+    }
+    if (purpose === "offline" && request.headers.has("Range")) {
+      return error(416, "Offline download requires the complete object");
     }
 
     // The Render API verifies the account, current session, signed lease and object ownership.
@@ -120,7 +125,7 @@ export default {
       });
       return error(502, "Invalid playback authorization");
     }
-    if (!validAdmission(admission, objectId)) {
+    if (!validAdmission(admission, objectId, purpose)) {
       console.error("[vervfy-audio] Render admission payload failed validation");
       return error(502, "Invalid playback authorization");
     }
@@ -181,6 +186,7 @@ export default {
         "Content-Type": admission.content_type,
         "X-Content-Type-Options": "nosniff",
       });
+      if (purpose === "offline") headers.set("X-Content-SHA256", admission.digest);
       if (expectedRange) headers.set("Content-Range", expectedRange);
       return new Response(upstream.body, {
         status: expectedStatus,
