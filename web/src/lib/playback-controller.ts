@@ -608,7 +608,7 @@ export class PlaybackController {
     this.lastPlaybackTime = currentTime;
     this.updateMediaPosition();
     const now = performance.now();
-    if (now - this.lastStandbyTransitionCheckAt >= 1_000) {
+    if (now - this.lastStandbyTransitionCheckAt >= 100) {
       this.lastStandbyTransitionCheckAt = now;
       this.updateStandbyTransition();
     }
