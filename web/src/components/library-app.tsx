@@ -2630,8 +2630,12 @@ export default function LibraryApp() {
   useEffect(() => {
     const audio = usePlayerStore.getState().audioElement;
     if (!audio) return;
-    audio.volume = volume;
-    audio.muted = muted;
+    const controller = getPlaybackController();
+    if (controller) controller.setVolume(volume, muted);
+    else {
+      audio.volume = volume;
+      audio.muted = muted;
+    }
   }, [audioElement, muted, volume]);
 
   useEffect(
@@ -2948,7 +2952,8 @@ export default function LibraryApp() {
     const audio = usePlayerStore.getState().audioElement;
     setVolume(nextVolume);
     setMuted(nextVolume === 0);
-    if (audio) {
+    getPlaybackController()?.setVolume(nextVolume, nextVolume === 0);
+    if (audio && !getPlaybackController()) {
       audio.volume = nextVolume;
       audio.muted = nextVolume === 0;
     }
