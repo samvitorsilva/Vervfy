@@ -1022,7 +1022,8 @@ export class PlaybackController {
     incoming.preload = "auto";
     this.transitionVolume = outgoing.volume;
     incoming.muted = outgoing.muted;
-    incoming.currentTime = 0;
+    // The standby element may be resuming after a temporary buffer stall.
+    // Preserve its media position so recovery never restarts the next track.
     incoming.volume = 0;
     this.transitionStarting = true;
     let incomingHasPlayed = false;
@@ -1038,10 +1039,10 @@ export class PlaybackController {
       this.cancelTransition();
       outgoing.volume = this.transitionVolume ?? outgoing.volume;
       this.transitionVolume = null;
-      incoming.pause();
       incoming.volume = 0;
-      // Discard an errored source; temporary stalls retain the prepared lease.
-      if (incoming.error) this.cancelStandby();
+      // Let the browser resume a temporarily stalled stream when it has data
+      // again. An actual media error invalidates the source and its lease.
+      if (event.type === "error" || incoming.error) this.cancelStandby();
     };
     this.transitionFailureHandler = handleStandbyFailure;
     this.transitionFailureAudio = incoming;
