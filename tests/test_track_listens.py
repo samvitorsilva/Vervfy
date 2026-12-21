@@ -53,6 +53,17 @@ class TrackListenTests(unittest.TestCase):
                 )
             )
             session.add(
+                TrackRecord(
+                    id="other-track",
+                    user_id="other-user",
+                    filename="other.mp3",
+                    title="Other Song",
+                    artist="Other Artist",
+                    album="Other Album",
+                    duration=120,
+                )
+            )
+            session.add(
                 Playlist(
                     id="playlist-one",
                     user_id="test-user",
@@ -241,7 +252,7 @@ class TrackListenTests(unittest.TestCase):
             with self.assertRaises(server.HTTPException) as error:
                 server.record_track_listen(
                     server.TrackListenRequest(
-                        trackId="track-one", listenId="b" * 32, listenedSeconds=50
+                        trackId="other-track", listenId="b" * 32, listenedSeconds=50
                     ),
                     {"id": "other-user"},
                     None,
