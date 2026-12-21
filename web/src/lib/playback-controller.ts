@@ -4,7 +4,7 @@ import { apiFetch, expectOk } from "@/lib/api/client";
 import { usePlayerStore, type TrackRecord } from "@/store/player-store";
 import { AudioLease } from "@/lib/audio-lease";
 import { listenForSessionEnd } from "@/lib/session-events";
-import { planAudioTransition, prefetchQueueIndex } from "@/lib/audio-transition";
+import { hasBufferedAudioLead, planAudioTransition, prefetchQueueIndex } from "@/lib/audio-transition";
 
 interface PlaybackAttempt {
   lease: AudioLease | null;
@@ -974,6 +974,14 @@ export class PlaybackController {
     return prefetchQueueIndex(state.queue, state.queueIndex, state.shuffle, state.repeat, state.sleepTimerEndTrackId);
   }
 
+  private hasBufferedLead(audio: HTMLAudioElement, requiredSeconds: number): boolean {
+    const ranges = Array.from({ length: audio.buffered.length }, (_, index) => ({
+      start: audio.buffered.start(index),
+      end: audio.buffered.end(index),
+    }));
+    return hasBufferedAudioLead(audio.currentTime, ranges, requiredSeconds);
+  }
+
   private updateStandbyTransition(): void {
     const state = usePlayerStore.getState();
     const index = this.nextDeterministicIndex();
@@ -1031,6 +1039,7 @@ export class PlaybackController {
       this.standbyTrackId === trackId &&
       this.standbySource &&
       this.standbyAudio.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA &&
+      this.hasBufferedLead(this.standbyAudio, fade + 1) &&
       !this.standbyTransitionBlocked &&
       fade > 0 &&
       remaining <= fade &&
@@ -1118,7 +1127,18 @@ export class PlaybackController {
         const baseVolume = this.transitionVolume ?? 1;
         outgoing.volume = baseVolume * (1 - progress);
         incoming.volume = baseVolume * progress;
-        if (progress >= 1) this.promoteStandby(index, trackId);
+        if (progress >= 1) {
+          // Do not hand over at the exact end of the buffered overlap. Keep
+          // the outgoing element alive until the incoming stream has a little
+          // verified runway beyond the fade.
+          if (!this.hasBufferedLead(incoming, 1)) {
+            this.transitionProgress = 0.92;
+            outgoing.volume = baseVolume * 0.08;
+            incoming.volume = baseVolume * 0.92;
+            return;
+          }
+          this.promoteStandby(index, trackId);
+        }
       }, 50);
     }).catch(() => {
       if (generation !== this.transitionGeneration) return;
