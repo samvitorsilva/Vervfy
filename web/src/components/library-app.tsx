@@ -826,9 +826,14 @@ function formatTime(seconds: number): string {
 }
 
 function seekAudio(audio: HTMLAudioElement | null, offset: number): void {
-  if (!audio) return;
-  const duration = Number.isFinite(audio.duration) ? audio.duration : Infinity;
-  audio.currentTime = Math.max(0, Math.min(duration, audio.currentTime + offset));
+  if (!audio || !Number.isFinite(offset)) return;
+  const target = audio.currentTime + offset;
+  const controller = getPlaybackController();
+  if (controller) controller.seekTo(target);
+  else {
+    const duration = Number.isFinite(audio.duration) ? audio.duration : Infinity;
+    audio.currentTime = Math.max(0, Math.min(duration, target));
+  }
 }
 
 function viewName(view: LibraryView, playlists: PlaylistRecord[]): string {
