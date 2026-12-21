@@ -351,7 +351,7 @@ export default function AccountSettings({
       if (offlineAccountId) {
         try {
           const cached = await readOfflineValue<Account>(offlineAccountId, "account");
-          if (!cancelled && cached && cached.id === offlineAccountId) {
+          if (!navigator.onLine && !cancelled && cached && cached.id === offlineAccountId) {
             setAccount(cached);
             setEmail(cached.email ?? "");
             onPhotoChange(cached.photo_url);
