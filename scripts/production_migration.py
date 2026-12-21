@@ -1785,6 +1785,7 @@ def preflight(
             UPLOAD_ACCESS_TARGET_REVISION: UPLOAD_ACCESS_START_REVISION,
             UPLOAD_WORKER_ACCESS_TARGET_REVISION: UPLOAD_WORKER_ACCESS_START_REVISION,
             TRACK_LOOKUP_TARGET_REVISION: UPLOAD_WORKER_ACCESS_TARGET_REVISION,
+            LISTENING_DURATION_TARGET_REVISION: TRACK_LOOKUP_TARGET_REVISION,
         }[target_revision]
         if revision != [start_revision]:
             raise MigrationBlocked(
@@ -1806,6 +1807,7 @@ def preflight(
             UPLOAD_ACCESS_TARGET_REVISION,
             UPLOAD_WORKER_ACCESS_TARGET_REVISION,
             TRACK_LOOKUP_TARGET_REVISION,
+            LISTENING_DURATION_TARGET_REVISION,
         ):
             private_schema_owner = connection.execute(
                 text("""
@@ -1826,6 +1828,7 @@ def preflight(
                 UPLOAD_ACCESS_TARGET_REVISION,
                 UPLOAD_WORKER_ACCESS_TARGET_REVISION,
                 TRACK_LOOKUP_TARGET_REVISION,
+                LISTENING_DURATION_TARGET_REVISION,
             ):
                 _check_upload_queue_roles(connection)
                 _check_cover_cache_reader_acl(connection, current_user)
@@ -2152,6 +2155,7 @@ def main(argv: list[str] | None = None) -> int:
                 UPLOAD_ACCESS_TARGET_REVISION: UPLOAD_ACCESS_START_REVISION,
                 UPLOAD_WORKER_ACCESS_TARGET_REVISION: UPLOAD_WORKER_ACCESS_START_REVISION,
                 TRACK_LOOKUP_TARGET_REVISION: UPLOAD_WORKER_ACCESS_TARGET_REVISION,
+                LISTENING_DURATION_TARGET_REVISION: TRACK_LOOKUP_TARGET_REVISION,
             }[target_revision]
             print(
                 f"Read-only production preflight passed at "
