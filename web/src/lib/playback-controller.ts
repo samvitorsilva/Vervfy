@@ -130,6 +130,7 @@ export class PlaybackController {
     this.standbyAudio.volume = 0;
     this.standbyAudio.preload = "none";
     this.standbyAudio.addEventListener("canplay", this.onStandbyCanPlay);
+    this.standbyAudio.addEventListener("playing", this.onStandbyPlaying);
     this.crossfadeEnabled = usePlayerStore.getState().crossfadeEnabled;
     document.addEventListener("visibilitychange", this.onVisibilityChange);
     window.addEventListener("pageshow", this.onVisibilityChange);
@@ -432,6 +433,7 @@ export class PlaybackController {
     this.detachAudioListeners(this.audio);
     navigator.serviceWorker?.removeEventListener("message", this.onServiceWorkerMessage);
     this.standbyAudio.removeEventListener("canplay", this.onStandbyCanPlay);
+    this.standbyAudio.removeEventListener("playing", this.onStandbyPlaying);
     document.removeEventListener("visibilitychange", this.onVisibilityChange);
     window.removeEventListener("pageshow", this.onVisibilityChange);
     window.removeEventListener("online", this.onOnline);
@@ -1031,12 +1033,7 @@ export class PlaybackController {
     incoming.volume = 0;
     this.transitionStarting = true;
     let incomingHasPlayed = false;
-    const markIncomingPlaying = () => {
-      incomingHasPlayed = true;
-      // A resumed playing event is also a recovery signal on engines that
-      // don't reliably emit canplay after a transient stall.
-      if (this.standbyTrackId === trackId) this.standbyTransitionBlocked = false;
-    };
+    const markIncomingPlaying = () => { incomingHasPlayed = true; };
     this.transitionPlayingHandler = markIncomingPlaying;
     incoming.addEventListener("playing", markIncomingPlaying);
     const handleStandbyFailure = (event: Event) => {
@@ -1140,7 +1137,9 @@ export class PlaybackController {
     // The standby-specific readiness listener must follow the element role
     // when the two audio elements are swapped.
     incoming.removeEventListener("canplay", this.onStandbyCanPlay);
+    incoming.removeEventListener("playing", this.onStandbyPlaying);
     outgoing.addEventListener("canplay", this.onStandbyCanPlay);
+    outgoing.addEventListener("playing", this.onStandbyPlaying);
     this.audio = incoming;
     this.standbyAudio = outgoing;
     this.attachAudioListeners(incoming);
@@ -1173,6 +1172,10 @@ export class PlaybackController {
   }
 
   private readonly onStandbyCanPlay = (): void => {
+    this.standbyTransitionBlocked = false;
+  };
+
+  private readonly onStandbyPlaying = (): void => {
     this.standbyTransitionBlocked = false;
   };
 
