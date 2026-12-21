@@ -1132,16 +1132,17 @@ export class PlaybackController {
     if (this.transitionTimer !== null) window.clearInterval(this.transitionTimer);
     this.transitionTimer = null;
     this.transitionStarting = false;
-    if (this.transitionFailureHandler && this.transitionFailureAudio) {
-      this.transitionFailureAudio.removeEventListener("waiting", this.transitionFailureHandler);
-      this.transitionFailureAudio.removeEventListener("stalled", this.transitionFailureHandler);
-      this.transitionFailureAudio.removeEventListener("error", this.transitionFailureHandler);
+    const failureAudio = this.transitionFailureAudio;
+    if (this.transitionPlayingHandler && failureAudio) {
+      failureAudio.removeEventListener("playing", this.transitionPlayingHandler);
+      this.transitionPlayingHandler = null;
+    }
+    if (this.transitionFailureHandler && failureAudio) {
+      failureAudio.removeEventListener("waiting", this.transitionFailureHandler);
+      failureAudio.removeEventListener("stalled", this.transitionFailureHandler);
+      failureAudio.removeEventListener("error", this.transitionFailureHandler);
       this.transitionFailureHandler = null;
       this.transitionFailureAudio = null;
-    }
-    if (this.transitionPlayingHandler) {
-      this.transitionFailureAudio?.removeEventListener("playing", this.transitionPlayingHandler);
-      this.transitionPlayingHandler = null;
     }
   }
 
