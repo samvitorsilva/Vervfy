@@ -73,6 +73,7 @@ EXPECTED_MIGRATION_COUNTS = {
     UPLOAD_ACCESS_TARGET_REVISION: 52,
     UPLOAD_WORKER_ACCESS_TARGET_REVISION: 53,
     TRACK_LOOKUP_TARGET_REVISION: 54,
+    "0055_listening_duration": 55,
 }
 STAGING_PROJECT_REF = "xgqvwqogdtktgfuubzwk"
 PRODUCTION_PROJECT_REF = "llxmskxxchpmeavorusj"
@@ -261,6 +262,7 @@ def validate_migration_chain(target_revision: str = TARGET_REVISION) -> None:
             UPLOAD_ACCESS_TARGET_REVISION,
             UPLOAD_WORKER_ACCESS_TARGET_REVISION,
             TRACK_LOOKUP_TARGET_REVISION,
+            "0055_listening_duration",
         ),
         FOLLOWUP_TARGET_REVISION: (
             FOLLOWUP_TARGET_REVISION,
@@ -270,6 +272,7 @@ def validate_migration_chain(target_revision: str = TARGET_REVISION) -> None:
             UPLOAD_ACCESS_TARGET_REVISION,
             UPLOAD_WORKER_ACCESS_TARGET_REVISION,
             TRACK_LOOKUP_TARGET_REVISION,
+            "0055_listening_duration",
         ),
         UPLOAD_QUEUE_TARGET_REVISION: (
             UPLOAD_QUEUE_TARGET_REVISION,
@@ -278,24 +281,29 @@ def validate_migration_chain(target_revision: str = TARGET_REVISION) -> None:
             UPLOAD_ACCESS_TARGET_REVISION,
             UPLOAD_WORKER_ACCESS_TARGET_REVISION,
             TRACK_LOOKUP_TARGET_REVISION,
+            "0055_listening_duration",
         ),
         UPLOAD_RECOVERY_TARGET_REVISION: (
             UPLOAD_RECOVERY_TARGET_REVISION,
             UPLOAD_ACCESS_TARGET_REVISION,
             UPLOAD_WORKER_ACCESS_TARGET_REVISION,
             TRACK_LOOKUP_TARGET_REVISION,
+            "0055_listening_duration",
         ),
         UPLOAD_ACCESS_TARGET_REVISION: (
             UPLOAD_ACCESS_TARGET_REVISION,
             UPLOAD_WORKER_ACCESS_TARGET_REVISION,
             TRACK_LOOKUP_TARGET_REVISION,
+            "0055_listening_duration",
         ),
         UPLOAD_WORKER_ACCESS_TARGET_REVISION: (
             UPLOAD_WORKER_ACCESS_TARGET_REVISION,
             TRACK_LOOKUP_TARGET_REVISION,
+            "0055_listening_duration",
         ),
         TRACK_LOOKUP_TARGET_REVISION: (
             TRACK_LOOKUP_TARGET_REVISION,
+            "0055_listening_duration",
         ),
     }[target_revision]
     expected_count = EXPECTED_MIGRATION_COUNTS.get(repository_head)
