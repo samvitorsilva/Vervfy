@@ -989,8 +989,14 @@ export default function LyricsOverlay({
               <div className="lyrics-editor-actions"><button className="btn" type="button" onClick={() => setSyncLines(null)}>{t("Back")}</button><button className="btn" type="button" onClick={() => {
                 const audio = usePlayerStore.getState().audioElement;
                 if (audio) {
-                  audio.currentTime = 0;
-                  void audio.play();
+                  const controller = getPlaybackController();
+                  if (controller) {
+                    controller.seekTo(0);
+                    controller.startTrack(activeTrack.id);
+                  } else {
+                    audio.currentTime = 0;
+                    void audio.play();
+                  }
                 }
               }}>{t("Play from start")}</button><button className="btn btn-primary" type="button" disabled={savePending || syncLines.some((line) => line.time < 0)} onClick={() => void saveSyncedLyrics()}>{t("Save synced lyrics")}</button></div>
             </div>
