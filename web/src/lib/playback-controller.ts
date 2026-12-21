@@ -1013,14 +1013,27 @@ export class PlaybackController {
     void incoming.play().then(() => {
       if (generation !== this.transitionGeneration || this.standbyTrackId !== trackId || !this.transitionStarting) { incoming.pause(); return; }
       this.transitionStarting = false;
-      const steps = Math.max(1, Math.ceil(seconds * 20));
-      let step = 0;
+      // Drive the fade from incoming media time, not wall-clock timer ticks.
+      // If the next track buffers during the overlap, its currentTime stops and
+      // the outgoing track must remain audible until the incoming track resumes.
+      const fadeStartTime = incoming.currentTime;
       this.transitionTimer = window.setInterval(() => {
-        if (generation !== this.transitionGeneration || this.standbyTrackId !== trackId || outgoing.paused) { this.cancelTransition(); incoming.pause(); return; }
-        step += 1;
-        const progress = Math.min(1, step / steps);
-        outgoing.volume = (this.transitionVolume ?? 1) * (1 - progress);
-        incoming.volume = (this.transitionVolume ?? 1) * progress;
+        if (
+          generation !== this.transitionGeneration ||
+          this.standbyTrackId !== trackId ||
+          incoming.ended
+        ) {
+          this.cancelTransition();
+          incoming.pause();
+          outgoing.volume = this.transitionVolume ?? outgoing.volume;
+          this.transitionVolume = null;
+          return;
+        }
+        const elapsed = Math.max(0, incoming.currentTime - fadeStartTime);
+        const progress = Math.min(1, elapsed / seconds);
+        const baseVolume = this.transitionVolume ?? 1;
+        outgoing.volume = baseVolume * (1 - progress);
+        incoming.volume = baseVolume * progress;
         if (progress >= 1) this.promoteStandby(index, trackId);
       }, 50);
     }).catch(() => { this.transitionStarting = false; /* Preserve the active track if the standby cannot start. */ });
