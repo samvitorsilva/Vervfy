@@ -2345,6 +2345,51 @@ test("playback recovers from a transient media request failure without changing 
   expect(streamRedirects).toBeLessThanOrEqual(2);
 });
 
+test("playback reloads a stalled media resource and resumes at its previous position", async ({
+  page,
+}) => {
+  test.setTimeout(20_000);
+  test.skip(
+    externalApp || externalBackend,
+    "This deterministic playback test uses the local mock backend.",
+  );
+  await logInToMockLibrary(page);
+  const [track] = await loadMockPlaybackQueue(page, ["stalled-resource"], 54);
+  await track.click();
+  const audio = page.locator("audio");
+  await expect
+    .poll(() => audio.evaluate((element) => (element as HTMLAudioElement).currentTime))
+    .toBeGreaterThan(1);
+
+  const positionBeforeStall = await audio.evaluate((element) => {
+    const media = element as HTMLAudioElement;
+    media.dataset.reloadCount = "0";
+    media.addEventListener("loadstart", () => {
+      media.dataset.reloadCount = String(Number(media.dataset.reloadCount) + 1);
+      if (Object.prototype.hasOwnProperty.call(media, "currentTime")) {
+        delete (media as HTMLAudioElement & { currentTime: number }).currentTime;
+      }
+    });
+    const position = media.currentTime;
+    Object.defineProperty(media, "currentTime", {
+      configurable: true,
+      get: () => position,
+      set: () => undefined,
+    });
+    media.dispatchEvent(new Event("stalled"));
+    return position;
+  });
+
+  await expect
+    .poll(() => audio.evaluate((element) => Number((element as HTMLAudioElement).dataset.reloadCount)))
+    .toBeGreaterThan(0);
+  await expect
+    .poll(() => audio.evaluate((element) => (element as HTMLAudioElement).currentTime))
+    .toBeGreaterThan(positionBeforeStall);
+  await expect(page.locator("#nowbar")).toHaveAttribute("data-playback-status", "playing");
+  await expect(page.locator(".now-title")).toHaveText("stalled-resource");
+});
+
 test("playback stops after bounded retries on a permanent media error", async ({ page }) => {
   test.skip(
     externalApp || externalBackend,
