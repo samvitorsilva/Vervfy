@@ -1633,6 +1633,9 @@ test("listening recap visualizes recorded play counts accessibly", async ({ page
   await expect(page.getByRole("heading", { name: "Top 2 tracks" })).toHaveCount(2);
   await expect(page.getByRole("heading", { name: "Top artists" })).toHaveCount(2);
   await expect(recapTracks).toHaveCount(2);
+  await expect(
+    page.locator(".wrapped-stat-grid article").first().locator("strong"),
+  ).toHaveText("61");
   await expect(page.locator(".recap-periods .recap-period:nth-child(2) .recap-track")).toHaveCount(2);
   await expect(recapTracks.first()).toHaveAccessibleName("Play Most played, 8 plays");
   await expect(recapTracks.nth(1)).toHaveAccessibleName("Play Next played, 4 plays");
