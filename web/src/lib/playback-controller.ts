@@ -215,6 +215,24 @@ export class PlaybackController {
     return state.queue[state.queueIndex] ?? null;
   }
 
+  setVolume(volume: number, muted: boolean): void {
+    const nextVolume = Math.max(0, Math.min(1, Number.isFinite(volume) ? volume : 0));
+    this.audio.muted = muted;
+    this.standbyAudio.muted = muted;
+    if (this.transitionTimer !== null || this.transitionStarting) {
+      const previousBase = this.transitionVolume ?? this.audio.volume;
+      const incomingRatio = previousBase > 0
+        ? Math.max(0, Math.min(1, this.standbyAudio.volume / previousBase))
+        : 0;
+      this.transitionVolume = nextVolume;
+      this.audio.volume = nextVolume * (1 - incomingRatio);
+      this.standbyAudio.volume = nextVolume * incomingRatio;
+      return;
+    }
+    this.audio.volume = nextVolume;
+    this.standbyAudio.volume = 0;
+  }
+
   currentPositionSeconds(): number {
     const trackId = this.currentTrackId();
     if (this.attempt?.trackId !== trackId && this.pendingStartPosition !== null) {
