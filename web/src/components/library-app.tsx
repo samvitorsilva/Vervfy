@@ -1300,6 +1300,7 @@ export default function LibraryApp() {
   const previousMonthStart = getPreviousMonthStart(listeningSummary);
   const previousMonthSummary = listeningSummary?.previousMonth ?? {
     playCount: 0,
+    listenedSeconds: 0,
     topTracks: [],
     topArtists: [],
   };
