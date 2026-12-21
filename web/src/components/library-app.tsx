@@ -290,7 +290,11 @@ function ListeningRecapCard({
     return track ? [{ item, track }] : [];
   });
   const yearlyHighlights = !showHeading ? (() => {
-    const minutes = Math.round(Math.max(0, summary.listenedSeconds) / 60);
+    const minutes = Math.round(
+      (Number.isFinite(summary.listenedSeconds)
+        ? Math.max(0, summary.listenedSeconds)
+        : 0) / 60,
+    );
     const format = new Intl.NumberFormat(language);
     return (
       <section className="wrapped-highlights" aria-label={t("Your year in music")}>
