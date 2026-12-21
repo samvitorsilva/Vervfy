@@ -52,3 +52,27 @@ test("crossfade settings have Portuguese, French, and Spanish translations", () 
     assert.ok(frenchSpanish.includes(marker), `Missing French/Spanish translation: ${key}`);
   }
 });
+
+test("queue prefetch respects repeat, shuffle, and stop-after-current-track rules", () => {
+  const queue = ["a", "b", "c"];
+  assert.equal(prefetchQueueIndex(queue, 0, false, "off", null), 1);
+  assert.equal(prefetchQueueIndex(queue, 2, false, "off", null), 0);
+  assert.equal(prefetchQueueIndex(queue, 0, true, "off", null), null);
+  assert.equal(prefetchQueueIndex(queue, 0, false, "one", null), null);
+  assert.equal(prefetchQueueIndex(queue, 1, false, "all", "b"), null);
+  assert.equal(prefetchQueueIndex(queue, 0, false, "all", "b"), 1);
+});
+
+test("sleep timer expiry cancels standby audio in both timer modes", () => {
+  const controller = readFileSync(new URL("../src/lib/playback-controller.ts", import.meta.url), "utf8");
+  const endedHandler = controller.slice(
+    controller.indexOf("private readonly onEnded"),
+    controller.indexOf("private readonly onVisibilityChange"),
+  );
+  const sleepTimerHandler = controller.slice(
+    controller.indexOf("private checkSleepTimer"),
+    controller.indexOf("private cancelAttempt"),
+  );
+  assert.match(endedHandler, /sleepTimerEndTrackId[\\s\\S]*?this\\.cancelStandby\\(\\)/);
+  assert.match(sleepTimerHandler, /this\\.cancelStandby\\(\\)[\\s\\S]*?this\\.audio\\.pause\\(\\)/);
+});
