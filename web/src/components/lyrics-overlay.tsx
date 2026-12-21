@@ -18,6 +18,7 @@ import ResilientImage from "@/components/resilient-image";
 import type { CachedLyrics, RepeatMode, TrackRecord } from "@/store/player-store";
 import { usePlayerStore } from "@/store/player-store";
 import { useLanguage } from "@/lib/i18n";
+import { getPlaybackController } from "@/lib/playback-controller";
 
 interface TimedLine {
   time: number;
@@ -813,7 +814,10 @@ export default function LyricsOverlay({
     if (remotePlayback) onSeek?.(nextTime);
     else {
       const audio = usePlayerStore.getState().audioElement;
-      if (audio) audio.currentTime = nextTime;
+      if (!audio) return;
+      const controller = getPlaybackController();
+      if (controller) controller.seekTo(nextTime);
+      else audio.currentTime = nextTime;
     }
   }
 
