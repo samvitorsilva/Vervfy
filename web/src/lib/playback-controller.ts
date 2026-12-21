@@ -1590,9 +1590,10 @@ export class PlaybackController {
       [this.audio.currentSrc, attempt.retrySource].find(
         (candidate) => candidate && candidate !== attempt.src,
       ) ?? null;
-    const refreshSignedUrl =
-      !attempt.signedUrlRefreshed &&
-      (attempt.retryCount > 0 || reusableSignedSource === null);
+    // A media error can be the first visible symptom of an expired or
+    // rejected signed URL. Do not spend the first recovery attempt replaying
+    // the same capability merely because the browser still exposes currentSrc.
+    const refreshSignedUrl = Boolean(attempt.lease) && !attempt.signedUrlRefreshed;
     if (refreshSignedUrl) {
       attempt.signedUrlRefreshed = true;
       attempt.lease?.invalidate();
