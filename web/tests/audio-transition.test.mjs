@@ -137,6 +137,9 @@ test("seeks issued before media metadata are applied when duration becomes avail
   assert.match(metadata, /this\.pendingSeekTrackId === this\.currentTrackId\(\)/);
   assert.match(metadata, /Number\.isFinite\(this\.audio\.duration\)/);
   assert.match(metadata, /this\.audio\.currentTime = Math\.min\(this\.audio\.duration, pendingSeek\)/);
+  const beginTrack = controller.slice(controller.indexOf("private beginTrack"), controller.indexOf("private runPlaybackAttempt"));
+  assert.match(beginTrack, /this\.pendingSeekTrackId !== trackId/);
+  assert.match(beginTrack, /this\.pendingSeekPosition = null/);
 });
 
 test("crossfade requires buffered runway beyond the fade before starting or promoting", () => {
