@@ -169,6 +169,9 @@ async function openLibrary(page: Page, crossfadeEnabled: boolean, stallIncoming 
         const calls = (window as Window & { __audioPlayCalls?: HTMLAudioElement[] }).__audioPlayCalls ?? [];
         const outgoing = calls[0];
         const incoming = calls.at(-1);
+        // Model a real media stall: the browser has stopped advancing the
+        // incoming element before it reports the waiting event.
+        incoming?.pause();
         incoming?.dispatchEvent(new Event("waiting"));
         if (outgoing) outgoing.dispatchEvent(new Event("ended"));
       });
