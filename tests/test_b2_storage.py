@@ -394,7 +394,7 @@ class B2MockTests(unittest.TestCase):
         self.assertEqual(self.client.get_object.call_count, 3)
 
     def test_playback_range_response_and_egress_reservation_are_capped(self):
-        self.assertEqual(MAX_PLAYBACK_RANGE_BYTES, 1024 * 1024)
+        self.assertEqual(MAX_PLAYBACK_RANGE_BYTES, 4 * 1024 * 1024)
         data = b"x" * (MAX_PLAYBACK_RANGE_BYTES * 4)
         obj = self.ledger.reserve("a", data)
         self.ledger.ready(obj, "v1")
