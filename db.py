@@ -312,6 +312,11 @@ class TrackListen(Base):
             ["tracks.user_id", "tracks.id"],
             ondelete="CASCADE",
         ),
+        CheckConstraint(
+            "listened_seconds IS NULL OR "
+            "(listened_seconds >= 0 AND listened_seconds <= 86400)",
+            name="ck_track_listens_listened_seconds",
+        ),
         Index("ix_track_listens_user_played", "user_id", "played_at"),
     )
 
