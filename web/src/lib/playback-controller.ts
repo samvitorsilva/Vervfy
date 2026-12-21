@@ -528,6 +528,7 @@ export class PlaybackController {
     if (attempt.listenInFlight) return;
     attempt.listenInFlight = true;
     const listenedSeconds = Math.round(attempt.listenedSeconds * 10) / 10;
+    let saved = false;
     try {
       await expectOk(
         await apiFetch(
@@ -546,6 +547,7 @@ export class PlaybackController {
       );
       attempt.listenRecorded = true;
       attempt.lastListenSyncSeconds = listenedSeconds;
+      saved = true;
       this.uiCallbacks?.listeningUpdated();
     } catch (error) {
       // Keep the checkpoint pending. The next timeupdate, pause or end retries
@@ -553,6 +555,9 @@ export class PlaybackController {
       console.error("Could not save listening history.", error);
     } finally {
       attempt.listenInFlight = false;
+    }
+    if (saved && attempt.listenedSeconds > listenedSeconds + 0.05) {
+      void this.recordListen(attempt);
     }
 
     const playlistId = this.playlistId;
