@@ -1042,15 +1042,16 @@ export class PlaybackController {
   private handoffStandby(): boolean {
     const state = usePlayerStore.getState();
     const index = this.nextDeterministicIndex();
-    // A second media element can be throttled or lose its audio focus while
-    // the page is backgrounded. Do not promote a merely metadata/current-data
-    // preload in that state; let the primary element perform the normal
-    // automatic transition instead.
+    // Background pages may have throttled JavaScript timers, but an already
+    // playing standby element can still carry audio through the track boundary.
+    // Promote only when it is genuinely playing and has buffered future data;
+    // otherwise let the primary element perform the normal automatic transition.
     if (
-      document.visibilityState !== "visible" ||
       index === null ||
       this.standbyTrackId !== state.queue[index] ||
       (!this.standbySource && !this.standbyLease) ||
+      this.standbyAudio.paused ||
+      this.standbyAudio.ended ||
       this.standbyAudio.readyState < HTMLMediaElement.HAVE_FUTURE_DATA
     ) return false;
     this.promoteStandby(index, this.standbyTrackId);
