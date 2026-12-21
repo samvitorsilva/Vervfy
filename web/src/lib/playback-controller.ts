@@ -789,6 +789,17 @@ export class PlaybackController {
   private readonly onOnline = (): void => {
     const attempt = this.attempt;
     attempt?.lease?.warm();
+    if (attempt) {
+      const threshold =
+        this.audio.duration > 0 ? Math.min(30, this.audio.duration / 2) : 30;
+      if (
+        attempt.listenedSeconds >= threshold &&
+        (!attempt.listenRecorded ||
+          attempt.listenedSeconds - attempt.lastListenSyncSeconds >= 15)
+      ) {
+        void this.recordListen(attempt);
+      }
+    }
     if (!attempt?.failed || !attempt.retryableNetworkFailure) return;
     this.restoreFailedNetworkAttempt(attempt);
   };
