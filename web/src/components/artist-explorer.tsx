@@ -5,10 +5,11 @@ import Modal from "@/components/modal";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import { apiFetch } from "@/lib/api/client";
-import { readOfflineValue, writeOfflineValue } from "@/lib/offline-library-cache";
+import { readOfflineBlob, readOfflineValue, writeOfflineBlob, writeOfflineValue } from "@/lib/offline-library-cache";
 import { trackThumbnailUrl } from "@/lib/artwork-url";
 import { usePlayerStore, type ListMode, type TrackRecord } from "@/store/player-store";
 import { useLanguage } from "@/lib/i18n";
+import { SESSION_ENDED } from "@/lib/session-events";
 
 interface Artist {
   name: string;
@@ -118,6 +119,7 @@ function smallArtistImageUrl(value: unknown): string | null {
 
 function ArtistAvatar({
   name,
+  accountId,
   className,
   userPhotoUrl,
   artistImageUrl,
@@ -125,6 +127,7 @@ function ArtistAvatar({
   priority = false,
 }: {
   name: string;
+  accountId: string;
   className: string;
   userPhotoUrl?: string | null;
   artistImageUrl?: string | null;
@@ -157,6 +160,48 @@ function ArtistAvatar({
     }));
   };
   const active = candidates.find((candidate) => !failed.includes(candidate.url));
+  const [cachedImage, setCachedImage] = useState<{ source: string; url: string } | null>(null);
+  const imageSource = active?.kind === "image" && cachedImage?.source === active.url ? cachedImage.url : active?.url;
+  useEffect(() => {
+    if (active?.kind !== "image" || !accountId) return;
+    let cancelled = false;
+    let objectUrl: string | null = null;
+    const load = async () => {
+      try {
+        const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(active.url));
+        const cacheName = `artist-image:${Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("")}`;
+        const cached = await readOfflineBlob(accountId, cacheName);
+        if (cached) {
+          objectUrl = URL.createObjectURL(cached);
+          if (!cancelled) setCachedImage({ source: active.url, url: objectUrl });
+          else URL.revokeObjectURL(objectUrl);
+          return;
+        }
+        if (!navigator.onLine) return;
+        const response = await fetch(active.url, { credentials: "same-origin", mode: "cors" });
+        const type = response.headers.get("content-type")?.toLowerCase() ?? "";
+        if (!response.ok || !type.startsWith("image/")) return;
+        const blob = await response.blob();
+        if (!blob.size || blob.size > 5 * 1024 * 1024) return;
+        await writeOfflineBlob(accountId, cacheName, blob);
+        objectUrl = URL.createObjectURL(blob);
+        if (!cancelled) setCachedImage({ source: active.url, url: objectUrl });
+        else URL.revokeObjectURL(objectUrl);
+      } catch (error) { console.warn("Could not cache artist artwork.", error); }
+    };
+    const onSessionEnd = () => {
+      cancelled = true;
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+      setCachedImage(null);
+    };
+    window.addEventListener(SESSION_ENDED, onSessionEnd);
+    void load();
+    return () => {
+      cancelled = true;
+      window.removeEventListener(SESSION_ENDED, onSessionEnd);
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [accountId, active?.kind, active?.url]);
   let hash = 2_166_136_261;
   for (const character of name) {
     hash = Math.imul(hash ^ character.codePointAt(0)!, 16_777_619);
@@ -170,7 +215,7 @@ function ArtistAvatar({
     return (
       <img
         className={`${className} artist-avatar-image`}
-        src={active.url}
+        src={imageSource ?? active.url}
         alt={name}
         width={128}
         height={128}
@@ -220,6 +265,7 @@ function ArtistAvatar({
 
 function ArtistCardPhoto({
   name,
+  accountId,
   t,
   userPhotoUrl,
   artistImageUrl,
@@ -227,6 +273,7 @@ function ArtistCardPhoto({
   onOpen,
 }: {
   name: string;
+  accountId: string;
   t: (text: string) => string;
   userPhotoUrl?: string | null;
   artistImageUrl?: string | null;
@@ -242,6 +289,7 @@ function ArtistCardPhoto({
     >
       <ArtistAvatar
         name={name}
+        accountId={accountId}
         className="artist-card-photo"
         userPhotoUrl={userPhotoUrl}
         artistImageUrl={artistImageUrl}
@@ -455,6 +503,7 @@ export default function ArtistExplorer({
             >
               <ArtistCardPhoto
                 name={artist.name}
+                accountId={accountId}
                 t={t}
                 userPhotoUrl={
                   imageInfo?.user_photo_url
@@ -620,6 +669,7 @@ export default function ArtistExplorer({
         <figure className="artist-photo-wrap">
           <ArtistAvatar
             name={currentArtist.name}
+            accountId={accountId}
             className="artist-photo"
             userPhotoUrl={photoPreview ?? userPhotoUrl}
             artistImageUrl={audioDbPhotoUrl}
@@ -740,6 +790,7 @@ export default function ArtistExplorer({
             </div>
             <ArtistAvatar
               name={currentArtist.name}
+              accountId={accountId}
               className="artist-photo-preview"
               userPhotoUrl={photoPreview ?? userPhotoUrl}
               artistImageUrl={audioDbPhotoUrl}

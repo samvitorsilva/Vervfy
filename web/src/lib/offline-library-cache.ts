@@ -3,7 +3,7 @@ const VERSION = 2;
 const STORE = "kv";
 const SECRET_KEY = "vervfy:b2-cache-session";
 
-interface CipherRecord { accountId: string; iv: string; data: string }
+interface CipherRecord { accountId: string; iv: string; data: string; mimeType?: string }
 
 function openDatabase(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -68,4 +68,42 @@ export async function readOfflineValue<T>(accountId: string, name: string): Prom
     additionalData: new TextEncoder().encode(`${accountId}:${name}`) }, key, decodeBase64(record.data));
   if (localStorage.getItem(SECRET_KEY) !== secret) throw new Error("Offline session ended.");
   return JSON.parse(new TextDecoder().decode(plain)) as T;
+}
+
+export async function writeOfflineBlob(accountId: string, name: string, blob: Blob): Promise<void> {
+  const secret = localStorage.getItem(SECRET_KEY);
+  if (!secret || !accountId) throw new Error("Offline session ended.");
+  const key = await keyFor(accountId, secret);
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const aad = new TextEncoder().encode(`${accountId}:${name}`);
+  const data = await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: aad }, key, await blob.arrayBuffer());
+  const record: CipherRecord = { accountId, iv: encodeBase64(iv), data: encodeBase64(new Uint8Array(data)), mimeType: blob.type };
+  const db = await openDatabase();
+  await new Promise<void>((resolve, reject) => {
+    const tx = db.transaction(STORE, "readwrite");
+    tx.objectStore(STORE).put(record, `vervfy:offline:${accountId}:${name}`);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error ?? new Error("Offline image could not be saved."));
+    tx.onabort = () => reject(tx.error ?? new Error("Offline image could not be saved."));
+  }).finally(() => db.close());
+}
+
+export async function readOfflineBlob(accountId: string, name: string): Promise<Blob | null> {
+  const secret = localStorage.getItem(SECRET_KEY);
+  if (!secret || !accountId) return null;
+  const db = await openDatabase();
+  const record = await new Promise<CipherRecord | undefined>((resolve, reject) => {
+    const tx = db.transaction(STORE, "readonly");
+    const request = tx.objectStore(STORE).get(`vervfy:offline:${accountId}:${name}`);
+    request.onsuccess = () => resolve(request.result as CipherRecord | undefined);
+    request.onerror = () => reject(request.error ?? new Error("Offline image could not be read."));
+    tx.oncomplete = () => db.close();
+    tx.onabort = () => { db.close(); reject(tx.error ?? new Error("Offline image could not be read.")); };
+  });
+  if (!record || record.accountId !== accountId) return null;
+  const key = await keyFor(accountId, secret);
+  const data = await crypto.subtle.decrypt({ name: "AES-GCM", iv: decodeBase64(record.iv),
+    additionalData: new TextEncoder().encode(`${accountId}:${name}`) }, key, decodeBase64(record.data));
+  if (localStorage.getItem(SECRET_KEY) !== secret) throw new Error("Offline session ended.");
+  return new Blob([data], { type: record.mimeType ?? "application/octet-stream" });
 }
