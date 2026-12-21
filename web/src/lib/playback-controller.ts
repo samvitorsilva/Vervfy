@@ -103,6 +103,8 @@ export class PlaybackController {
   private unsubscribeSession: (() => void) | null = null;
   private sessionEnded = false;
   private pendingStartPosition: number | null = null;
+  private pendingSeekPosition: number | null = null;
+  private pendingSeekTrackId: string | null = null;
   private readonly mediaSession: MediaSession | null;
 
   constructor(audio: HTMLAudioElement, standbyAudio: HTMLAudioElement) {
@@ -247,9 +249,18 @@ export class PlaybackController {
 
   seekTo(position: number): void {
     if (!Number.isFinite(position)) return;
+    const target = Math.max(0, position);
     if (Number.isFinite(this.audio.duration)) {
-      this.audio.currentTime = Math.max(0, Math.min(this.audio.duration, position));
+      this.pendingSeekPosition = null;
+      this.pendingSeekTrackId = null;
+      this.audio.currentTime = Math.min(this.audio.duration, target);
+      return;
     }
+    // Preserve seeks issued before metadata arrives (remote sync, startup,
+    // and fast user interaction). Apply them once the active source has a
+    // usable duration instead of silently dropping the requested position.
+    this.pendingSeekPosition = target;
+    this.pendingSeekTrackId = this.currentTrackId();
   }
 
   applyRemotePlayback(trackId: string, position: number, playing: boolean): void {
@@ -688,6 +699,16 @@ export class PlaybackController {
   };
 
   private readonly onMetadata = (): void => {
+    const pendingSeek = this.pendingSeekPosition;
+    if (
+      pendingSeek !== null &&
+      this.pendingSeekTrackId === this.currentTrackId() &&
+      Number.isFinite(this.audio.duration)
+    ) {
+      this.pendingSeekPosition = null;
+      this.pendingSeekTrackId = null;
+      this.audio.currentTime = Math.min(this.audio.duration, pendingSeek);
+    }
     this.lastPlaybackTime = this.audio.currentTime;
     this.updateMediaPosition(true);
   };
