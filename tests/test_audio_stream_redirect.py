@@ -119,7 +119,7 @@ class TrackAudioRedirectTests(unittest.TestCase):
     ) -> None:
         self.library.info.storage_path = None
         self.library.info.size_bytes = 10
-        self.library.read_range = lambda _track_id, start, end: b"0123456789"[start : end + 1]
+        self.library.read_range = MagicMock(return_value=b"2345")
         with (
             patch.dict(os.environ, {"VERVFY_STORAGE_WRITES_PAUSED": "1"}),
             patch.object(self.library, "ensure_audio_storage") as ensure_audio_storage,
@@ -136,6 +136,7 @@ class TrackAudioRedirectTests(unittest.TestCase):
         self.assertEqual(response.status_code, 206)
         self.assertEqual(response.content, b"2345")
         self.assertEqual(response.headers["content-range"], "bytes 2-5/10")
+        self.library.read_range.assert_called_once_with("track-id", 2, 5)
         ensure_audio_storage.assert_not_called()
         create_signed_url.assert_not_called()
 
@@ -181,6 +182,7 @@ class TrackAudioRedirectTests(unittest.TestCase):
             response = self.client.get("/api/tracks/track-id/stream", headers={"Range": "bytes=2-5"})
         self.assertEqual(response.status_code, 206)
         self.assertEqual(response.content, b"2345")
+        self.library.read_range.assert_called_once_with("track-id", 2, 5)
         self.assertEqual(self.library.ensure_calls, 0)
         signer.assert_not_called()
 
