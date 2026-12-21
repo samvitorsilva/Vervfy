@@ -734,6 +734,30 @@ class ProductionAuthorizationTests(unittest.TestCase):
         )
         validate_migration_chain(TRACK_LOOKUP_TARGET_REVISION)
 
+    def test_0055_listening_duration_is_authorized_after_0054(self):
+        from scripts.production_migration import LISTENING_DURATION_TARGET_REVISION
+
+        self.assertEqual(
+            LISTENING_DURATION_TARGET_REVISION,
+            "0055_listening_duration",
+        )
+        validate_migration_chain(LISTENING_DURATION_TARGET_REVISION)
+        args = production_runner._parser().parse_args(
+            [
+                "upgrade",
+                "--confirm-project-ref",
+                PRODUCTION_PROJECT_REF,
+                "--authorize-production-migration",
+                LISTENING_DURATION_TARGET_REVISION,
+                "--authorization-expires-at",
+                "2099-01-01T00:00:00Z",
+            ]
+        )
+        self.assertEqual(
+            args.authorize_production_migration,
+            LISTENING_DURATION_TARGET_REVISION,
+        )
+
     def test_authorization_accepts_only_the_exact_approved_target_revisions(self):
         check_args = production_runner._parser().parse_args(
             [
