@@ -203,6 +203,51 @@ class TrackListenTests(unittest.TestCase):
         self.assertEqual(summary["monthStart"], month_start)
         self.assertEqual(summary["previousMonthStart"], previous_month_start)
 
+    def test_listen_checkpoints_are_idempotent_and_update_actual_duration(self) -> None:
+        payload = server.TrackListenRequest(
+            trackId="track-one",
+            listenId="a" * 32,
+            listenedSeconds=31.5,
+        )
+        with patch.object(server, "tenant_session", self.tenant_session):
+            first = server.record_track_listen(payload, {"id": "test-user"}, None)
+            retry = server.record_track_listen(payload, {"id": "test-user"}, None)
+            longer = server.record_track_listen(
+                server.TrackListenRequest(
+                    trackId="track-one",
+                    listenId="a" * 32,
+                    listenedSeconds=92.25,
+                ),
+                {"id": "test-user"},
+                None,
+            )
+            summary = server._listening_summary("test-user")
+
+        self.assertEqual(first["listenId"], "a" * 32)
+        self.assertEqual(retry["playedAt"], first["playedAt"])
+        self.assertEqual(longer["listenedSeconds"], 92.25)
+        self.assertEqual(summary["month"]["playCount"], 2)
+        self.assertEqual(summary["month"]["listenedSeconds"], 92.25)
+
+    def test_listen_id_cannot_be_reused_for_another_track_or_account(self) -> None:
+        with patch.object(server, "tenant_session", self.tenant_session):
+            server.record_track_listen(
+                server.TrackListenRequest(
+                    trackId="track-one", listenId="b" * 32, listenedSeconds=40
+                ),
+                {"id": "test-user"},
+                None,
+            )
+            with self.assertRaises(server.HTTPException) as error:
+                server.record_track_listen(
+                    server.TrackListenRequest(
+                        trackId="track-one", listenId="b" * 32, listenedSeconds=50
+                    ),
+                    {"id": "other-user"},
+                    None,
+                )
+        self.assertEqual(error.exception.status_code, 409)
+
     def test_record_listen_rejects_track_from_another_account_or_missing(self) -> None:
         payload = server.TrackListenRequest(trackId="missing-track")
         with (
