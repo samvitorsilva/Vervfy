@@ -1064,7 +1064,13 @@ export class PlaybackController {
         incoming.volume = baseVolume * progress;
         if (progress >= 1) this.promoteStandby(index, trackId);
       }, 50);
-    }).catch(() => { this.transitionStarting = false; /* Preserve the active track if the standby cannot start. */ });
+    }).catch(() => {
+      if (generation !== this.transitionGeneration) return;
+      this.cancelTransition();
+      incoming.pause();
+      incoming.volume = 0;
+      // Preserve the active track if the standby cannot start.
+    });
   }
 
   private handoffStandby(): boolean {
