@@ -28,7 +28,7 @@ function makeWav(seconds = 180): Buffer {
   return wav;
 }
 
-async function openLibrary(page: Page, crossfadeEnabled: boolean): Promise<void> {
+async function openLibrary(page: Page, crossfadeEnabled: boolean, stallIncoming = false): Promise<void> {
   const audio = makeWav();
   const objectIds = [
     "11111111-1111-4111-8111-111111111111",
@@ -156,6 +156,18 @@ async function openLibrary(page: Page, crossfadeEnabled: boolean): Promise<void>
         audio.dispatchEvent(new Event("timeupdate"));
       }
     });
+    if (stallIncoming) {
+      await expect.poll(() => page.evaluate(() =>
+        (window as Window & { __audioPlayCalls?: HTMLAudioElement[] }).__audioPlayCalls?.length ?? 0,
+      )).toBeGreaterThanOrEqual(2);
+      await page.evaluate(() => {
+        const calls = (window as Window & { __audioPlayCalls?: HTMLAudioElement[] }).__audioPlayCalls ?? [];
+        const outgoing = calls[0];
+        const incoming = calls.at(-1);
+        incoming?.dispatchEvent(new Event("waiting"));
+        if (outgoing) outgoing.dispatchEvent(new Event("ended"));
+      });
+    }
     await expect(page.locator(".now-title")).toHaveText("Transition second", { timeout: 8_000 });
   } else {
     await page.evaluate(() => {
@@ -191,4 +203,9 @@ test("gapless promotion reuses one private B2 lease and one bounded prefetch", a
 
 test("3-second crossfade promotes the prefetched audio element", async ({ page }) => {
   await openLibrary(page, true);
+});
+
+
+test("crossfade restores the outgoing track when the incoming stream stalls", async ({ page }) => {
+  await openLibrary(page, true, true);
 });
