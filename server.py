@@ -3434,6 +3434,14 @@ class LibraryStateRequest(BaseModel):
 
 class TrackListenRequest(BaseModel):
     track_id: SafeId = Field(alias="trackId")
+    listen_id: str = Field(
+        default_factory=lambda: uuid.uuid4().hex,
+        alias="listenId",
+        pattern=r"^[a-f0-9]{32}$",
+    )
+    listened_seconds: float = Field(
+        default=0, alias="listenedSeconds", ge=0, le=86400
+    )
 
 
 def _queue_staged_upload(
@@ -3527,6 +3535,7 @@ def _listening_period_summary(
             TrackListen.track_id,
             TrackRecord.artist,
             func.count(TrackListen.id),
+            func.coalesce(func.sum(TrackListen.listened_seconds), 0),
         )
         .join(
             TrackRecord,
@@ -3538,15 +3547,16 @@ def _listening_period_summary(
         .order_by(func.count(TrackListen.id).desc())
     ).all()
     artist_counts: dict[str, dict[str, object]] = {}
-    for _, artist, count in rows:
+    for _, artist, count, _ in rows:
         key = artist.strip().casefold()
         entry = artist_counts.setdefault(key, {"artist": artist.strip(), "playCount": 0})
         entry["playCount"] = int(entry["playCount"]) + count
     return {
-        "playCount": sum(count for _, _, count in rows),
+        "playCount": sum(count for _, _, count, _ in rows),
+        "listenedSeconds": sum(float(seconds) for _, _, _, seconds in rows),
         "topTracks": [
             {"trackId": track_id, "playCount": count}
-            for track_id, _, count in rows[:5]
+            for track_id, _, count, _ in rows[:5]
         ],
         "topArtists": sorted(
             artist_counts.values(),
@@ -4081,16 +4091,32 @@ def record_track_listen(
         if track_exists is None:
             raise HTTPException(status_code=404, detail="Track not found")
         played_at = time.time()
-        session.add(
-            TrackListen(
-                id=uuid.uuid4().hex,
+        listen = session.get(TrackListen, payload.listen_id)
+        if listen is None:
+            listen = TrackListen(
+                id=payload.listen_id,
                 user_id=user["id"],
                 track_id=payload.track_id,
                 played_at=played_at,
+                listened_seconds=payload.listened_seconds,
             )
-        )
+            session.add(listen)
+        else:
+            if listen.user_id != user["id"] or listen.track_id != payload.track_id:
+                raise HTTPException(status_code=409, detail="Listening event conflict")
+            # Retries and periodic checkpoints are idempotent and monotonic.
+            listen.listened_seconds = max(
+                listen.listened_seconds or 0, payload.listened_seconds
+            )
         session.commit()
-    return {"trackId": payload.track_id, "playedAt": played_at}
+        played_at = listen.played_at
+        listened_seconds = listen.listened_seconds or 0
+    return {
+        "trackId": payload.track_id,
+        "listenId": payload.listen_id,
+        "playedAt": played_at,
+        "listenedSeconds": listened_seconds,
+    }
 
 
 @app.post("/api/library/playlists/{playlist_id}/listening")
