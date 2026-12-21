@@ -85,3 +85,19 @@ test("manual volume changes update the active crossfade volume baseline", () => 
   assert.match(app, /controller\\.setVolume\\(volume, muted\\)/);
   assert.match(app, /getPlaybackController\\(\\)\\?\\.setVolume\\(nextVolume, nextVolume === 0\\)/);
 });
+
+test("crossfade promotion detaches the outgoing pause handler before stopping it", () => {
+  const controller = readFileSync(new URL("../src/lib/playback-controller.ts", import.meta.url), "utf8");
+  const promotion = controller.slice(
+    controller.indexOf("private promoteStandby"),
+    controller.indexOf("private cancelTransition"),
+  );
+  assert.ok(promotion.indexOf("this.detachAudioListeners(outgoing)") < promotion.indexOf("outgoing.pause()"));
+});
+
+test("volume changes preserve crossfade progress even when volume reaches zero", () => {
+  const controller = readFileSync(new URL("../src/lib/playback-controller.ts", import.meta.url), "utf8");
+  assert.match(controller, /private transitionProgress = 0/);
+  assert.match(controller, /this\.audio\.volume = nextVolume \* \(1 - this\.transitionProgress\)/);
+  assert.match(controller, /this\.standbyAudio\.volume = nextVolume \* this\.transitionProgress/);
+});
