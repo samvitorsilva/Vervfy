@@ -998,6 +998,8 @@ export class PlaybackController {
       this.standbyTrackId = trackId;
       this.standbySourceKey = sourceKey;
       this.standbyTransitionBlocked = false;
+      this.standbyHasProgressed = false;
+      this.standbyLastCurrentTime = 0;
       const setStandbySource = (url: string) => {
         if (generation !== this.transitionGeneration || this.standbyTrackId !== trackId) return;
         this.standbySource = url;
@@ -1143,6 +1145,8 @@ export class PlaybackController {
       index === null ||
       this.standbyTrackId !== state.queue[index] ||
       (!this.standbySource && !this.standbyLease) ||
+      this.standbyTransitionBlocked ||
+      !this.standbyHasProgressed ||
       this.standbyAudio.paused ||
       this.standbyAudio.ended ||
       this.standbyAudio.readyState < HTMLMediaElement.HAVE_FUTURE_DATA
