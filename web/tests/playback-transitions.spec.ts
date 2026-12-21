@@ -195,6 +195,12 @@ async function openLibrary(page: Page, crossfadeEnabled: boolean, stallIncoming 
   await expect.poll(() => leases.get(trackIds[1]) ?? 0).toBe(stallIncoming ? 2 : 1);
   expect(byteRequests.get(trackIds[1])?.count).toBeGreaterThan(0);
   expect(outcome.paused).toBe(false);
+  if (stallIncoming) {
+    await expect.poll(() => page.evaluate(() => {
+      const calls = (window as Window & { __audioPlayCalls?: HTMLAudioElement[] }).__audioPlayCalls ?? [];
+      return calls.at(-1)?.currentTime ?? 0;
+    })).toBeGreaterThan(outcome.currentTime + 0.05);
+  }
 }
 
 test("gapless promotion reuses one private B2 lease and one bounded prefetch", async ({ page }) => {
