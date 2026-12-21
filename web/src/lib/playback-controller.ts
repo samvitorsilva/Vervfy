@@ -78,6 +78,8 @@ export class PlaybackController {
   private transitionStarting = false;
   private transitionGeneration = 0;
   private transitionVolume: number | null = null;
+  private standbyTransitionBlocked = false;
+  private transitionFailureHandler: (() => void) | null = null;
   private crossfadeEnabled = false;
   private attempt: PlaybackAttempt | null = null;
   private startTimer: number | null = null;
@@ -125,6 +127,7 @@ export class PlaybackController {
     navigator.serviceWorker?.addEventListener("message", this.onServiceWorkerMessage);
     this.standbyAudio.volume = 0;
     this.standbyAudio.preload = "none";
+    this.standbyAudio.addEventListener("canplay", this.onStandbyCanPlay);
     this.crossfadeEnabled = usePlayerStore.getState().crossfadeEnabled;
     document.addEventListener("visibilitychange", this.onVisibilityChange);
     window.addEventListener("pageshow", this.onVisibilityChange);
@@ -422,6 +425,7 @@ export class PlaybackController {
     this.cancelAttempt();
     this.detachAudioListeners(this.audio);
     navigator.serviceWorker?.removeEventListener("message", this.onServiceWorkerMessage);
+    this.standbyAudio.removeEventListener("canplay", this.onStandbyCanPlay);
     document.removeEventListener("visibilitychange", this.onVisibilityChange);
     window.removeEventListener("pageshow", this.onVisibilityChange);
     window.removeEventListener("online", this.onOnline);
@@ -962,6 +966,7 @@ export class PlaybackController {
       this.standbyLease = lease;
       this.standbyTrackId = trackId;
       this.standbySourceKey = sourceKey;
+      this.standbyTransitionBlocked = false;
       const setStandbySource = (url: string) => {
         if (generation !== this.transitionGeneration || this.standbyTrackId !== trackId) return;
         this.standbySource = url;
@@ -993,6 +998,7 @@ export class PlaybackController {
       this.standbyTrackId === trackId &&
       this.standbySource &&
       this.standbyAudio.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA &&
+      !this.standbyTransitionBlocked &&
       fade > 0 &&
       remaining <= fade &&
       !this.audio.paused &&
@@ -1017,6 +1023,21 @@ export class PlaybackController {
     incoming.currentTime = 0;
     incoming.volume = 0;
     this.transitionStarting = true;
+    const handleStandbyFailure = () => {
+      if (generation !== this.transitionGeneration || this.standbyTrackId !== trackId) return;
+      this.standbyTransitionBlocked = true;
+      this.cancelTransition();
+      outgoing.volume = this.transitionVolume ?? outgoing.volume;
+      this.transitionVolume = null;
+      incoming.pause();
+      incoming.volume = 0;
+      // Discard an errored source; temporary stalls retain the prepared lease.
+      if (incoming.error) this.cancelStandby();
+    };
+    this.transitionFailureHandler = handleStandbyFailure;
+    incoming.addEventListener("waiting", handleStandbyFailure);
+    incoming.addEventListener("stalled", handleStandbyFailure);
+    incoming.addEventListener("error", handleStandbyFailure);
     void incoming.play().then(() => {
       if (generation !== this.transitionGeneration || this.standbyTrackId !== trackId || !this.transitionStarting) { incoming.pause(); return; }
       this.transitionStarting = false;
@@ -1095,7 +1116,17 @@ export class PlaybackController {
     if (this.transitionTimer !== null) window.clearInterval(this.transitionTimer);
     this.transitionTimer = null;
     this.transitionStarting = false;
+    if (this.transitionFailureHandler) {
+      this.standbyAudio.removeEventListener("waiting", this.transitionFailureHandler);
+      this.standbyAudio.removeEventListener("stalled", this.transitionFailureHandler);
+      this.standbyAudio.removeEventListener("error", this.transitionFailureHandler);
+      this.transitionFailureHandler = null;
+    }
   }
+
+  private readonly onStandbyCanPlay = (): void => {
+    this.standbyTransitionBlocked = false;
+  };
 
   private cancelStandby(): void {
     const wasTransitioning = this.transitionTimer !== null || this.transitionStarting;
@@ -1111,6 +1142,7 @@ export class PlaybackController {
     this.standbyTrackId = null;
     this.standbySourceKey = null;
     this.standbySource = null;
+    this.standbyTransitionBlocked = false;
     this.standbyAudio.pause();
     this.standbyAudio.removeAttribute("src");
     this.standbyAudio.load();
