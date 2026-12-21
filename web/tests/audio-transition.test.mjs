@@ -150,6 +150,19 @@ test("media-session and automatic restart seeks use the shared seek path", () =>
   assert.match(controller, /if \(this\.audio\.currentTime > 3\) \{\s*this\.seekTo\(0\)/);
 });
 
+test("invalidating an audio lease aborts stale renewal and prevents late cache writes", () => {
+  const lease = readFileSync(new URL("../src/lib/audio-lease.ts", import.meta.url), "utf8");
+  assert.match(lease, /private pendingAbort: AbortController \| null = null/);
+  assert.match(lease, /private generation = 0/);
+  assert.match(lease, /const generation = this\.generation/);
+  assert.match(lease, /generation !== this\.generation \|\| this\.disposed/);
+  assert.match(lease, /if \(this\.pending === pending\)/);
+  const invalidate = lease.slice(lease.indexOf("  invalidate(): void"), lease.indexOf("  dispose(): void"));
+  assert.match(invalidate, /this\.generation \+= 1/);
+  assert.match(invalidate, /this\.pendingAbort\?\.abort\(\)/);
+  assert.match(invalidate, /this\.pending = null/);
+});
+
 test("crossfade requires buffered runway beyond the fade before starting or promoting", () => {
   assert.equal(hasBufferedAudioLead(10, [{ start: 0, end: 13.9 }], 4), false);
   assert.equal(hasBufferedAudioLead(10, [{ start: 0, end: 14 }], 4), true);
