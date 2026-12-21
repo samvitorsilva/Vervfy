@@ -80,6 +80,7 @@ export class PlaybackController {
   private transitionVolume: number | null = null;
   private standbyTransitionBlocked = false;
   private transitionFailureHandler: (() => void) | null = null;
+  private transitionFailureAudio: HTMLAudioElement | null = null;
   private crossfadeEnabled = false;
   private attempt: PlaybackAttempt | null = null;
   private startTimer: number | null = null;
@@ -1035,6 +1036,7 @@ export class PlaybackController {
       if (incoming.error) this.cancelStandby();
     };
     this.transitionFailureHandler = handleStandbyFailure;
+    this.transitionFailureAudio = incoming;
     incoming.addEventListener("waiting", handleStandbyFailure);
     incoming.addEventListener("stalled", handleStandbyFailure);
     incoming.addEventListener("error", handleStandbyFailure);
@@ -1122,11 +1124,12 @@ export class PlaybackController {
     if (this.transitionTimer !== null) window.clearInterval(this.transitionTimer);
     this.transitionTimer = null;
     this.transitionStarting = false;
-    if (this.transitionFailureHandler) {
-      this.standbyAudio.removeEventListener("waiting", this.transitionFailureHandler);
-      this.standbyAudio.removeEventListener("stalled", this.transitionFailureHandler);
-      this.standbyAudio.removeEventListener("error", this.transitionFailureHandler);
+    if (this.transitionFailureHandler && this.transitionFailureAudio) {
+      this.transitionFailureAudio.removeEventListener("waiting", this.transitionFailureHandler);
+      this.transitionFailureAudio.removeEventListener("stalled", this.transitionFailureHandler);
+      this.transitionFailureAudio.removeEventListener("error", this.transitionFailureHandler);
       this.transitionFailureHandler = null;
+      this.transitionFailureAudio = null;
     }
   }
 
