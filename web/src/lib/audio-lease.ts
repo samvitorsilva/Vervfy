@@ -61,7 +61,7 @@ export class AudioLease {
       if (!this.b2Path && response.status === 409) {
         // Legacy audio stays on the authenticated application Range endpoint.
         // Never downgrade authentication errors to a redirect or public source.
-        this.inlineSource = new URL(this.endpoint, window.location.href).href.replace(/\\/playback-lease$/, "/stream");
+        this.inlineSource = new URL(this.endpoint, window.location.href).href.replace(/\/playback-lease$/, "/stream");
         return this.inlineSource;
       }
       await expectOk(response);
@@ -79,7 +79,7 @@ export class AudioLease {
       const validity = (data.expiresAt - data.serverTime) * 1000;
       const margin = (isB2 || Boolean(this.b2Path)) && this.purpose === "offline" ? 15_000 : 120_000;
       const validPath = isB2
-        ? /^\\/api\\/b2\\/objects\\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\/content$/.test(url.pathname)
+        ? /^\/api\/b2\/objects\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/content$/.test(url.pathname)
         : this.b2Path ? url.origin === window.location.origin && url.pathname === this.b2Path
           : url.pathname.startsWith("/storage/v1/object/sign/");
       if (!Number.isFinite(validity) || validity <= margin || validity > (isB2 || this.b2Path ? this.purpose === "offline" ? 61_000 : 901_000 : 901_000) ||
