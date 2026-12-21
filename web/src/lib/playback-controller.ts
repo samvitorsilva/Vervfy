@@ -81,6 +81,7 @@ export class PlaybackController {
   private standbyTransitionBlocked = false;
   private transitionFailureHandler: (() => void) | null = null;
   private transitionFailureAudio: HTMLAudioElement | null = null;
+  private transitionPlayingHandler: (() => void) | null = null;
   private crossfadeEnabled = false;
   private attempt: PlaybackAttempt | null = null;
   private startTimer: number | null = null;
@@ -1024,8 +1025,15 @@ export class PlaybackController {
     incoming.currentTime = 0;
     incoming.volume = 0;
     this.transitionStarting = true;
-    const handleStandbyFailure = () => {
+    let incomingHasPlayed = false;
+    const markIncomingPlaying = () => { incomingHasPlayed = true; };
+    this.transitionPlayingHandler = markIncomingPlaying;
+    incoming.addEventListener("playing", markIncomingPlaying);
+    const handleStandbyFailure = (event: Event) => {
       if (generation !== this.transitionGeneration || this.standbyTrackId !== trackId) return;
+      // Browsers can emit waiting while the incoming element is still starting.
+      // Only treat a post-start buffer interruption as a failed overlap.
+      if (event.type !== "error" && !incomingHasPlayed && !incoming.error) return;
       this.standbyTransitionBlocked = true;
       this.cancelTransition();
       outgoing.volume = this.transitionVolume ?? outgoing.volume;
@@ -1130,6 +1138,10 @@ export class PlaybackController {
       this.transitionFailureAudio.removeEventListener("error", this.transitionFailureHandler);
       this.transitionFailureHandler = null;
       this.transitionFailureAudio = null;
+    }
+    if (this.transitionPlayingHandler) {
+      this.transitionFailureAudio?.removeEventListener("playing", this.transitionPlayingHandler);
+      this.transitionPlayingHandler = null;
     }
   }
 
