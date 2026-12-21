@@ -5249,19 +5249,19 @@ def track_stream(
 def _legacy_audio_response(
     library, track_id: str, range_header: str | None
 ) -> Response:
-    try:
-        audio, filename = library.audio_bytes(track_id)
-    except AudioUnavailableError:
-        raise HTTPException(status_code=404, detail="Track audio not found") from None
-    if audio is None or filename is None:
+    info = library.audio_info(track_id)
+    if info is None:
+        raise HTTPException(status_code=404, detail="Track audio not found")
+    filename, total = info.filename, info.size_bytes
+    if not filename or not isinstance(total, int) or total < 0:
         raise HTTPException(status_code=404, detail="Track audio not found")
 
-    total = len(audio)
     headers = {
         "Accept-Ranges": "bytes",
         "Cache-Control": "private, no-store",
     }
     status_code = 200
+    start, end = 0, total - 1
     if range_header:
         match = re.fullmatch(r"bytes=(\d*)-(\d*)", range_header.strip())
         if match is None or (not match.group(1) and not match.group(2)):
@@ -5289,9 +5289,16 @@ def _legacy_audio_response(
                 detail="Requested audio range is not satisfiable",
                 headers={"Content-Range": f"bytes */{total}"},
             ) from None
-        audio = audio[start : end + 1]
         headers["Content-Range"] = f"bytes {start}-{end}/{total}"
         status_code = 206
+
+    try:
+        audio = library.read_range(track_id, start, end) if total else b""
+    except AudioUnavailableError:
+        raise HTTPException(status_code=404, detail="Track audio not found") from None
+    expected = max(0, end - start + 1)
+    if len(audio) != expected:
+        raise HTTPException(status_code=502, detail="Audio storage returned an incomplete range")
     headers["Content-Length"] = str(len(audio))
     return Response(
         content=audio,
@@ -5299,7 +5306,6 @@ def _legacy_audio_response(
         media_type=audio_store.guess_content_type(filename),
         headers=headers,
     )
-
 
 # B2 routes fail closed unless startup creates the explicitly configured
 # capability. Invalid settings leave the existing Supabase path available.
