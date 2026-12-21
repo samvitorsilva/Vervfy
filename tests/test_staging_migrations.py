@@ -3832,3 +3832,41 @@ class UploadWorkerPrivilegeProductionPreflightTests(unittest.TestCase):
             production_migration._check_upload_job_worker_access_preflight(
                 connection
             )
+
+
+class ListeningDurationMigrationPostgresTests(unittest.TestCase):
+    migration_target = "head"
+    account_snapshot = staticmethod(StagingPostgresTests.account_snapshot)
+
+    @classmethod
+    def setUpClass(cls):
+        StagingPostgresTests.setUpClass.__func__(cls)
+
+    def test_0055_adds_nullable_measured_duration_with_bounds(self):
+        with self.engine.connect() as connection:
+            column = connection.execute(
+                sa.text(
+                    """
+                    SELECT is_nullable, data_type
+                    FROM information_schema.columns
+                    WHERE table_schema='public'
+                      AND table_name='track_listens'
+                      AND column_name='listened_seconds'
+                    """
+                )
+            ).one()
+            constraint = connection.execute(
+                sa.text(
+                    """
+                    SELECT pg_get_constraintdef(oid)
+                    FROM pg_constraint
+                    WHERE conrelid='public.track_listens'::regclass
+                      AND conname='ck_track_listens_listened_seconds'
+                    """
+                )
+            ).scalar_one()
+
+        self.assertEqual(tuple(column), ("YES", "double precision"))
+        self.assertIn("listened_seconds >= 0", constraint)
+        self.assertIn("listened_seconds <= 86400", constraint)
+
