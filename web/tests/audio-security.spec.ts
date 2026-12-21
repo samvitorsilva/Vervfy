@@ -108,7 +108,7 @@ test("B2 offline playback unlocks saved bytes until local logout", async ({ page
           provider: "b2",
           url: object + "/content?signature=mock&purpose=" + (new URL(route.request().url()).searchParams.get("purpose") ?? "playback"),
           serverTime: now,
-          expiresAt: now + 60,
+          expiresAt: now + (new URL(route.request().url()).searchParams.get("purpose") === "offline" ? 60 : 900),
         },
       });
     },

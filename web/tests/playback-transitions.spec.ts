@@ -76,7 +76,7 @@ async function openLibrary(page: Page, crossfadeEnabled: boolean): Promise<void>
       provider: "b2",
       url: `/api/b2/objects/${objectIds[index]}/content?signature=test&purpose=playback`,
       serverTime: now,
-      expiresAt: now + 60,
+      expiresAt: now + 900,
     } });
   });
   await page.context().route("**/api/b2/objects/*/content?*", async (route) => {

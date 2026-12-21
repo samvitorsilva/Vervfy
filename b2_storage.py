@@ -45,6 +45,8 @@ AUDIO_TYPES = {
 ARTWORK_TYPE = "image/webp"
 MAX_ARTWORK_OBJECT = 8 * 1024 * 1024
 CACHE_CONTROL = "private, no-store, max-age=0, must-revalidate"
+B2_PLAYBACK_LEASE_TTL = 900
+B2_OFFLINE_LEASE_TTL = 60
 
 
 def encode_artwork(data):
@@ -500,11 +502,17 @@ class PlaybackSigner:
         message = f"b2-v1\n{owner}\n{obj.id}\n{obj.version}\n{expires}\n{purpose}"
         return hmac.new(self.secret, message.encode(), hashlib.sha256).hexdigest()
 
-    def issue(self, owner, obj, purpose="playback", ttl=60):
+    def issue(self, owner, obj, purpose="playback", ttl=None):
+        maximum_ttl = {
+            "playback": B2_PLAYBACK_LEASE_TTL,
+            "offline": B2_OFFLINE_LEASE_TTL,
+        }.get(purpose)
+        if ttl is None and maximum_ttl is not None:
+            ttl = maximum_ttl
         if (
-            purpose not in ("playback", "offline")
+            maximum_ttl is None
             or type(ttl) is not int
-            or not 1 <= ttl <= 60
+            or not 1 <= ttl <= maximum_ttl
         ):
             raise B2Error("Invalid playback lease")
         expires = int(time.time()) + ttl
@@ -521,8 +529,11 @@ class PlaybackSigner:
         now = int(time.time())
         if (
             type(expires) is not int
-            or not now < expires <= now + 60
             or purpose not in ("playback", "offline")
+            or not now < expires <= now + {
+                "playback": B2_PLAYBACK_LEASE_TTL,
+                "offline": B2_OFFLINE_LEASE_TTL,
+            }[purpose]
         ):
             raise B2Error("Playback lease expired or invalid")
         if (
@@ -975,11 +986,11 @@ class B2StorageAdapter:
             )
             raise B2Error("B2 upload unconfirmed; allocation retained") from None
 
-    def playback_url(self, owner, object_id, purpose="playback", ttl=60):
+    def playback_url(self, owner, object_id, purpose="playback", ttl=None):
         obj = self.ledger.owned(owner, object_id)
         return self.signer.issue(owner, obj, purpose, ttl)
 
-    def playback_url_for_track(self, owner, track_id, purpose="playback", ttl=60):
+    def playback_url_for_track(self, owner, track_id, purpose="playback", ttl=None):
         obj = self.ledger.track_object(owner, track_id)
         return self.signer.issue(owner, obj, purpose, ttl)
 

@@ -14,7 +14,11 @@ export class AudioLease {
 
   private readonly b2Path: string | null;
 
-  private get renewalMargin(): number { return this.b2Path || this.b2Lease ? 15_000 : 120_000; }
+  private get renewalMargin(): number {
+    return this.b2Path || this.b2Lease
+      ? this.purpose === "offline" ? 15_000 : 120_000
+      : 120_000;
+  }
 
   get provider(): "b2" | "supabase" { return this.b2Lease ? "b2" : "supabase"; }
 
@@ -64,12 +68,12 @@ export class AudioLease {
       const isB2 = "provider" in data && data.provider === "b2";
       const url = new URL(data.url, window.location.href);
       const validity = (data.expiresAt - data.serverTime) * 1000;
-      const margin = isB2 ? 15_000 : this.renewalMargin;
+      const margin = this.renewalMargin;
       const validPath = isB2
         ? /^\/api\/b2\/objects\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/content$/.test(url.pathname)
         : this.b2Path ? url.origin === window.location.origin && url.pathname === this.b2Path
           : url.pathname.startsWith("/storage/v1/object/sign/");
-      if (!Number.isFinite(validity) || validity <= margin || validity > (isB2 || this.b2Path ? 61_000 : 901_000) ||
+      if (!Number.isFinite(validity) || validity <= margin || validity > (isB2 || this.b2Path ? this.purpose === "offline" ? 61_000 : 901_000 : 901_000) ||
           url.username || url.password || url.hash ||
           (url.protocol !== "https:" && !(window.location.hostname === "127.0.0.1" && url.hostname === "127.0.0.1")) ||
           ((isB2 || this.b2Path) && url.origin !== window.location.origin) || !validPath) {
@@ -79,8 +83,11 @@ export class AudioLease {
       if (this.b2Lease && url.searchParams.get("purpose") !== this.purpose) {
         throw new Error("Invalid B2 lease purpose");
       }
-      const deadline = started + Math.min(validity, this.b2Lease ? 60_000 : 900_000);
-      if (this.disposed || deadline - performance.now() <= (this.b2Lease ? 15_000 : 120_000)) throw new Error("Playback lease unavailable");
+      const maxLifetime = this.b2Lease
+        ? this.purpose === "offline" ? 60_000 : 900_000
+        : 900_000;
+      const deadline = started + Math.min(validity, maxLifetime);
+      if (this.disposed || deadline - performance.now() <= this.renewalMargin) throw new Error("Playback lease unavailable");
       this.lease = { url: url.href, deadline };
       this.schedule();
       return url.href;

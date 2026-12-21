@@ -5,6 +5,7 @@ import dataclasses
 import hashlib
 import io
 import threading
+import time
 import unittest
 import uuid
 from unittest.mock import Mock, patch
@@ -617,6 +618,24 @@ class B2MockTests(unittest.TestCase):
                     "a", obj, playback["expires"], "playback", playback["signature"]
                 )
 
+    def test_playback_lease_lifetime_is_longer_but_offline_capability_stays_short(self):
+        object_id = self.uploaded()
+        playback = self.lease(object_id)
+        offline = self.lease(object_id, purpose="offline")
+        self.assertEqual(playback["expires"] - int(time.time()), 900)
+        self.assertEqual(offline["expires"] - int(time.time()), 60)
+
+        obj = self.ledger.owned("a", object_id)
+        with patch("b2_storage.time.time", return_value=playback["expires"] - 1):
+            self.adapter.signer.verify(
+                "a", obj, playback["expires"], "playback", playback["signature"]
+            )
+        with patch("b2_storage.time.time", return_value=playback["expires"]):
+            with self.assertRaises(B2Error):
+                self.adapter.signer.verify(
+                    "a", obj, playback["expires"], "playback", playback["signature"]
+                )
+
     def test_track_linked_lease_uses_existing_player_route_and_tenant_owner(self):
         object_id = self.adapter.upload_for_track("a", "track-a", DATA)
         app = FastAPI()
@@ -635,7 +654,7 @@ class B2MockTests(unittest.TestCase):
             self.assertEqual(response.status_code, 200)
             payload = response.json()
             self.assertEqual(payload["provider"], "b2")
-            self.assertEqual(payload["expiresAt"] - payload["serverTime"], 60)
+            self.assertEqual(payload["expiresAt"] - payload["serverTime"], 900)
             self.assertIn(f"/api/b2/objects/{object_id}/content?", payload["url"])
             self.assertEqual(
                 client.get("/api/tracks/track-b/playback-lease").status_code, 404
@@ -733,7 +752,7 @@ class B2MockTests(unittest.TestCase):
             TestClient(app) as client,
         ):
             lease = client.get(f"/api/b2/objects/{object_id}/lease").json()
-            self.assertIn(lease["expiresAt"] - lease["serverTime"], (60, 61))
+            self.assertIn(lease["expiresAt"] - lease["serverTime"], (900, 901))
             url = lease["url"]
             response = client.get(url, headers={"Range": "bytes=2-5"})
             self.assertEqual(response.status_code, 206)
