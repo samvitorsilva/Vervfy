@@ -26,7 +26,7 @@ from alembic import command
 
 ROOT = Path(__file__).resolve().parents[1]
 HEAD = "0053_upload_job_worker"
-CHAIN_HEAD = "0054_b2_track_lookup_requires_live_track"
+CHAIN_HEAD = "0055_listening_duration"
 POSTGRES_TEST_PORT = 55432
 PRE_ACCOUNT_MIGRATION_HEAD = "0020_playlist_last_played"
 ACCOUNT_TABLES = {
@@ -56,7 +56,7 @@ class MigrationChainTests(unittest.TestCase):
         script = ScriptDirectory.from_config(Config(str(ROOT / "alembic.ini")))
         self.assertEqual(script.get_heads(), [CHAIN_HEAD])
         chain = list(script.walk_revisions())
-        self.assertEqual(len(chain), 54)
+        self.assertEqual(len(chain), 55)
         for newer, older in itertools.pairwise(chain):
             self.assertEqual(newer.down_revision, older.revision)
         self.assertIsNone(chain[-1].down_revision)
@@ -629,7 +629,7 @@ class StagingPostgresTests(unittest.TestCase):
                 if target == "0050_upload_retry_backoff":
                     command.upgrade(config, "0049_upload_queue_reconciliation")
                 command.upgrade(config, target)
-        if target in ("head", "0053_upload_job_worker", "0054_b2_track_lookup_requires_live_track"):
+        if target in ("head", "0053_upload_job_worker", "0054_b2_track_lookup_requires_live_track", "0055_listening_duration"):
             with cls.engine.begin() as connection:
                 connection.exec_driver_sql(
                     "SET LOCAL ROLE vervfy_storage_lifecycle_owner"
