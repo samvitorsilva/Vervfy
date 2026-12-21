@@ -113,6 +113,13 @@ test("background standby handoff requires real standby playback progress", () =>
   assert.match(controller, /private readonly onStandbyTimeUpdate/);
 });
 
+test("local player and lyrics seeks use the playback controller", () => {
+  const app = readFileSync(new URL("../src/components/library-app.tsx", import.meta.url), "utf8");
+  const lyrics = readFileSync(new URL("../src/components/lyrics-overlay.tsx", import.meta.url), "utf8");
+  assert.match(app, /controller\.seekTo\(position\)/);
+  assert.match(lyrics, /controller\.seekTo\(nextTime\)/);
+});
+
 test("crossfade requires buffered runway beyond the fade before starting or promoting", () => {
   assert.equal(hasBufferedAudioLead(10, [{ start: 0, end: 13.9 }], 4), false);
   assert.equal(hasBufferedAudioLead(10, [{ start: 0, end: 14 }], 4), true);
