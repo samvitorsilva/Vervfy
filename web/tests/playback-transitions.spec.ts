@@ -200,7 +200,9 @@ async function openLibrary(page: Page, crossfadeEnabled: boolean, stallIncoming 
     (window as Window & { __standbyPlayPreloads?: string[] }).__standbyPlayPreloads ?? [],
   );
   expect(standbyPreloads).toContain("metadata");
-  await expect.poll(() => leases.get(trackIds[1]) ?? 0).toBe(stallIncoming ? 2 : 1);
+  // A temporary stall keeps the already-authorized standby lease; the
+  // normal primary-element fallback reuses it instead of requesting a duplicate.
+  await expect.poll(() => leases.get(trackIds[1]) ?? 0).toBe(1);
   expect(byteRequests.get(trackIds[1])?.count).toBeGreaterThan(0);
   expect(outcome.paused).toBe(false);
   if (stallIncoming) {
