@@ -79,7 +79,7 @@ export class PlaybackController {
   private transitionGeneration = 0;
   private transitionVolume: number | null = null;
   private standbyTransitionBlocked = false;
-  private transitionFailureHandler: (() => void) | null = null;
+  private transitionFailureHandler: ((event: Event) => void) | null = null;
   private transitionFailureAudio: HTMLAudioElement | null = null;
   private transitionPlayingHandler: (() => void) | null = null;
   private crossfadeEnabled = false;
