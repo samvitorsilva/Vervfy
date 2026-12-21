@@ -334,8 +334,12 @@ def build_router(
         and byte-range checks remain mandatory.
         """
         authorized(user)
-        if purpose != "playback":
-            raise HTTPException(404, "Worker playback is disabled")
+        if purpose not in ("playback", "offline"):
+            raise HTTPException(404, "Worker delivery is disabled")
+        if purpose == "offline" and not offline_enabled():
+            raise HTTPException(404, "B2 offline access is disabled")
+        if purpose == "offline" and request.headers.get("range"):
+            raise HTTPException(416, "Offline download requires the complete object")
         current_adapter = _get_adapter(request, adapter)
         sid = request.session.get("sid")
         if (
