@@ -826,9 +826,14 @@ function formatTime(seconds: number): string {
 }
 
 function seekAudio(audio: HTMLAudioElement | null, offset: number): void {
-  if (!audio) return;
-  const duration = Number.isFinite(audio.duration) ? audio.duration : Infinity;
-  audio.currentTime = Math.max(0, Math.min(duration, audio.currentTime + offset));
+  if (!audio || !Number.isFinite(offset)) return;
+  const target = audio.currentTime + offset;
+  const controller = getPlaybackController();
+  if (controller) controller.seekTo(target);
+  else {
+    const duration = Number.isFinite(audio.duration) ? audio.duration : Infinity;
+    audio.currentTime = Math.max(0, Math.min(duration, target));
+  }
 }
 
 function viewName(view: LibraryView, playlists: PlaylistRecord[]): string {
@@ -2630,8 +2635,12 @@ export default function LibraryApp() {
   useEffect(() => {
     const audio = usePlayerStore.getState().audioElement;
     if (!audio) return;
-    audio.volume = volume;
-    audio.muted = muted;
+    const controller = getPlaybackController();
+    if (controller) controller.setVolume(volume, muted);
+    else {
+      audio.volume = volume;
+      audio.muted = muted;
+    }
   }, [audioElement, muted, volume]);
 
   useEffect(
@@ -2934,7 +2943,10 @@ export default function LibraryApp() {
   function seekTo(time: number) {
     const audio = usePlayerStore.getState().audioElement;
     if (!audio || !duration) return;
-    audio.currentTime = Math.max(0, Math.min(duration, time));
+    const position = Math.max(0, Math.min(duration, time));
+    const controller = getPlaybackController();
+    if (controller) controller.seekTo(position);
+    else audio.currentTime = position;
     setCurrentTime(audio.currentTime);
   }
 
@@ -2948,7 +2960,8 @@ export default function LibraryApp() {
     const audio = usePlayerStore.getState().audioElement;
     setVolume(nextVolume);
     setMuted(nextVolume === 0);
-    if (audio) {
+    getPlaybackController()?.setVolume(nextVolume, nextVolume === 0);
+    if (audio && !getPlaybackController()) {
       audio.volume = nextVolume;
       audio.muted = nextVolume === 0;
     }

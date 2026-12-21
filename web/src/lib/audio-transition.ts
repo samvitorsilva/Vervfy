@@ -33,3 +33,18 @@ export function planAudioTransition(
     prefetchLeadSeconds: Math.min(17, Math.max(5, crossfadeSeconds + 5)),
   };
 }
+
+/** True when the buffered range containing the playhead has enough audio ahead. */
+export function hasBufferedAudioLead(
+  currentTime: number,
+  ranges: readonly { start: number; end: number }[],
+  requiredSeconds: number,
+): boolean {
+  if (!Number.isFinite(currentTime) || !Number.isFinite(requiredSeconds) || requiredSeconds < 0) return false;
+  return ranges.some((range) =>
+    Number.isFinite(range.start) &&
+    Number.isFinite(range.end) &&
+    currentTime >= range.start - 0.05 &&
+    range.end - currentTime >= requiredSeconds,
+  );
+}

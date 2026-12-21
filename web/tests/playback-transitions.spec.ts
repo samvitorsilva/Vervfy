@@ -28,7 +28,7 @@ function makeWav(seconds = 180): Buffer {
   return wav;
 }
 
-async function openLibrary(page: Page, crossfadeEnabled: boolean): Promise<void> {
+async function openLibrary(page: Page, crossfadeEnabled: boolean, stallIncoming = false): Promise<void> {
   const audio = makeWav();
   const objectIds = [
     "11111111-1111-4111-8111-111111111111",
@@ -156,6 +156,26 @@ async function openLibrary(page: Page, crossfadeEnabled: boolean): Promise<void>
         audio.dispatchEvent(new Event("timeupdate"));
       }
     });
+    if (stallIncoming) {
+      await expect.poll(() => page.evaluate(() =>
+        (window as Window & { __audioPlayCalls?: HTMLAudioElement[] }).__audioPlayCalls?.length ?? 0,
+      )).toBeGreaterThanOrEqual(2);
+      await expect.poll(() => page.evaluate(() => {
+        const calls = (window as Window & { __audioPlayCalls?: HTMLAudioElement[] }).__audioPlayCalls ?? [];
+        const incoming = calls.at(-1);
+        return incoming && !incoming.paused ? incoming.currentTime : 0;
+      })).toBeGreaterThan(0);
+      await page.evaluate(() => {
+        const calls = (window as Window & { __audioPlayCalls?: HTMLAudioElement[] }).__audioPlayCalls ?? [];
+        const outgoing = calls[0];
+        const incoming = calls.at(-1);
+        // Model a real media stall: the browser has stopped advancing the
+        // incoming element before it reports the waiting event.
+        incoming?.pause();
+        incoming?.dispatchEvent(new Event("waiting"));
+        if (outgoing) outgoing.dispatchEvent(new Event("ended"));
+      });
+    }
     await expect(page.locator(".now-title")).toHaveText("Transition second", { timeout: 8_000 });
   } else {
     await page.evaluate(() => {
@@ -180,9 +200,17 @@ async function openLibrary(page: Page, crossfadeEnabled: boolean): Promise<void>
     (window as Window & { __standbyPlayPreloads?: string[] }).__standbyPlayPreloads ?? [],
   );
   expect(standbyPreloads).toContain("metadata");
+  // A temporary stall keeps the already-authorized standby lease; the
+  // normal primary-element fallback reuses it instead of requesting a duplicate.
   await expect.poll(() => leases.get(trackIds[1]) ?? 0).toBe(1);
   expect(byteRequests.get(trackIds[1])?.count).toBeGreaterThan(0);
   expect(outcome.paused).toBe(false);
+  if (stallIncoming) {
+    await expect.poll(() => page.evaluate(() => {
+      const calls = (window as Window & { __audioPlayCalls?: HTMLAudioElement[] }).__audioPlayCalls ?? [];
+      return calls.at(-1)?.currentTime ?? 0;
+    })).toBeGreaterThan(outcome.currentTime + 0.05);
+  }
 }
 
 test("gapless promotion reuses one private B2 lease and one bounded prefetch", async ({ page }) => {
@@ -191,4 +219,9 @@ test("gapless promotion reuses one private B2 lease and one bounded prefetch", a
 
 test("3-second crossfade promotes the prefetched audio element", async ({ page }) => {
   await openLibrary(page, true);
+});
+
+
+test("crossfade restores the outgoing track when the incoming stream stalls", async ({ page }) => {
+  await openLibrary(page, true, true);
 });
