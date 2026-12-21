@@ -17,6 +17,7 @@ import type { Account } from "@/lib/api/types";
 import LogoutButton from "@/components/auth/logout-button";
 import { endLocalSession } from "@/lib/session-events";
 import { clearPrivateArtworkCache } from "@/lib/private-artwork-cache";
+import { readOfflineValue, writeOfflineValue } from "@/lib/offline-library-cache";
 import { PasswordInput } from "@/components/auth/password-input";
 import AppLoadingSkeleton from "@/components/app-loading-skeleton";
 import HoldButton from "@/components/kokonutui/hold-button";
@@ -344,25 +345,51 @@ export default function AccountSettings({
   useEffect(() => {
     if (!active || account) return;
     let cancelled = false;
-    apiFetch("/api/me")
-      .then(async (response) => {
-        await expectOk(response);
-        return response.json() as Promise<Account>;
-      })
-      .then((data) => {
-        if (!cancelled) {
-          setAccount(data);
-          setEmail(data.email ?? "");
-          onPhotoChange(data.photo_url);
+    const restoreAndRefresh = async () => {
+      const offlineAccountId = window.localStorage.getItem("vervfy:offline-account");
+      let restored = false;
+      if (offlineAccountId) {
+        try {
+          const cached = await readOfflineValue<Account>(offlineAccountId, "account");
+          if (!cancelled && cached && cached.id === offlineAccountId) {
+            setAccount(cached);
+            setEmail(cached.email ?? "");
+            onPhotoChange(cached.photo_url);
+            setError("");
+            restored = true;
+          }
+        } catch (reason) {
+          console.warn("Could not restore cached account settings.", reason);
         }
-      })
-      .catch((reason: unknown) => {
-        if (!cancelled) setError(translateError(reason instanceof Error ? reason.message : "", "Could not load account."));
-      });
-    return () => {
-      cancelled = true;
+      }
+      if (!navigator.onLine) {
+        if (!cancelled && !restored) {
+          setError(t("Account settings are unavailable offline until this account has been opened online."));
+        }
+        return;
+      }
+      try {
+        const response = await apiFetch("/api/me");
+        await expectOk(response);
+        const data = await response.json() as Account;
+        if (cancelled) return;
+        setAccount(data);
+        setEmail(data.email ?? "");
+        onPhotoChange(data.photo_url);
+        setError("");
+        if (data.id) {
+          void writeOfflineValue(data.id, "account", data).catch((reason: unknown) =>
+            console.warn("Could not cache account settings for offline use.", reason));
+        }
+      } catch (reason) {
+        if (!cancelled && !restored) {
+          setError(translateError(reason instanceof Error ? reason.message : "", "Could not load account."));
+        }
+      }
     };
-  }, [account, active, onPhotoChange, translateError]);
+    void restoreAndRefresh();
+    return () => { cancelled = true; };
+  }, [account, active, onPhotoChange, t, translateError]);
 
   async function saveEmail(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
