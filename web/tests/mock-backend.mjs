@@ -96,6 +96,9 @@ function listeningPeriod(start, end) {
 
   return {
     playCount: listens.filter((listen) => listen.playedAt >= start && listen.playedAt <= end).length,
+    listenedSeconds: listens
+      .filter((listen) => listen.playedAt >= start && listen.playedAt <= end)
+      .reduce((total, listen) => total + (listen.listenedSeconds ?? 0), 0),
     topTracks,
     topArtists: [...countsByArtist]
       .map(([artist, playCount]) => ({ artist, playCount }))
@@ -439,12 +442,24 @@ const server = createServer(async (request, response) => {
     for await (const chunk of request) chunks.push(chunk);
     const payload = JSON.parse(Buffer.concat(chunks).toString() || "{}");
     const trackId = typeof payload.trackId === "string" ? payload.trackId : "";
-    if (!trackId) {
-      json(response, 400, { detail: "Track ID is required" });
+    const listenId = typeof payload.listenId === "string" ? payload.listenId : crypto.randomUUID().replaceAll("-", "");
+    const listenedSeconds = Number(payload.listenedSeconds ?? 0);
+    if (!trackId || !/^[a-f0-9]{32}$/.test(listenId) || !Number.isFinite(listenedSeconds) || listenedSeconds < 0 || listenedSeconds > 86400) {
+      json(response, 400, { detail: "Invalid listening event" });
       return;
     }
-    listens.push({ trackId, playedAt: Date.now() / 1000 });
-    json(response, 200, { trackId });
+    let listen = listens.find((item) => item.id === listenId);
+    if (listen && listen.trackId !== trackId) {
+      json(response, 409, { detail: "Listening event conflict" });
+      return;
+    }
+    if (!listen) {
+      listen = { id: listenId, trackId, playedAt: Date.now() / 1000, listenedSeconds };
+      listens.push(listen);
+    } else {
+      listen.listenedSeconds = Math.max(listen.listenedSeconds ?? 0, listenedSeconds);
+    }
+    json(response, 200, { trackId, listenId, playedAt: listen.playedAt, listenedSeconds: listen.listenedSeconds });
     return;
   }
 
