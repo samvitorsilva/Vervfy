@@ -1156,6 +1156,7 @@ export default function LibraryApp() {
   const contentRef = useRef<HTMLDivElement>(null);
 
   const [loading, setLoading] = useState(true);
+  const [offline, setOffline] = useState(() => typeof navigator !== "undefined" && !navigator.onLine);
   const loadedAccountRef = useRef<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const pullStartRef = useRef<{ x: number; y: number } | null>(null);
@@ -2567,7 +2568,13 @@ export default function LibraryApp() {
       }
     }
     const handleRefresh = () => {
+      setOffline(false);
       void loadLibrary();
+    };
+    const handleOffline = () => {
+      setOffline(true);
+      setLoading(false);
+      setLoadError(t("You are offline. Check your internet connection and try again."));
     };
     const backgroundRefresh = () => {
       if (document.visibilityState === "visible" && Date.now() - lastRefresh > 30_000) void loadLibrary();
@@ -2575,6 +2582,7 @@ export default function LibraryApp() {
     window.addEventListener("vervfy:refresh", handleRefresh);
     window.addEventListener("focus", backgroundRefresh);
     window.addEventListener("online", handleRefresh);
+    window.addEventListener("offline", handleOffline);
     document.addEventListener("visibilitychange", backgroundRefresh);
     void loadLibrary();
     return () => {
@@ -2583,6 +2591,7 @@ export default function LibraryApp() {
       window.removeEventListener("vervfy:refresh", handleRefresh);
       window.removeEventListener("focus", backgroundRefresh);
       window.removeEventListener("online", handleRefresh);
+      window.removeEventListener("offline", handleOffline);
       document.removeEventListener("visibilitychange", backgroundRefresh);
     };
   }, [applyMeta, notify, saveMeta, setLibraryMeta, setQueue, setTracks, setView, t, translateError]);
@@ -3588,7 +3597,7 @@ export default function LibraryApp() {
                 )}
               />
             ) : loadError ? (
-              <div className="empty"><div className="empty-orb" /><h3>{t("Music server unavailable")}</h3><p>{loadError}</p><button className="btn btn-primary" type="button" onClick={() => window.location.reload()}>{t("Retry connection")}</button></div>
+              <div className="empty"><div className="empty-orb" /><h3>{offline ? t("You’re offline") : t("Music server unavailable")}</h3><p>{offline ? t("Vervfy is open, but there’s no internet connection. Your downloaded music remains available.") : loadError}</p><button className="btn btn-primary" type="button" onClick={() => window.dispatchEvent(new Event("vervfy:refresh"))}>{t("Try again")}</button></div>
             ) : (
               <>
                 {view === "library" &&
