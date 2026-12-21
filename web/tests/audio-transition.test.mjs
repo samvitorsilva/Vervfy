@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { planAudioTransition, prefetchQueueIndex } from "../src/lib/audio-transition.ts";
+import { hasBufferedAudioLead, planAudioTransition, prefetchQueueIndex } from "../src/lib/audio-transition.ts";
 import { readFileSync } from "node:fs";
 
 const i18n = readFileSync(new URL("../src/lib/i18n.tsx", import.meta.url), "utf8");
@@ -111,4 +111,17 @@ test("background standby handoff requires real standby playback progress", () =>
   assert.match(handoff, /this\.standbyTransitionBlocked/);
   assert.match(handoff, /!this\.standbyHasProgressed/);
   assert.match(controller, /private readonly onStandbyTimeUpdate/);
+});
+
+test("crossfade requires buffered runway beyond the fade before starting or promoting", () => {
+  assert.equal(hasBufferedAudioLead(10, [{ start: 0, end: 13.9 }], 4), false);
+  assert.equal(hasBufferedAudioLead(10, [{ start: 0, end: 14 }], 4), true);
+  assert.equal(hasBufferedAudioLead(10, [{ start: 0, end: 9.9 }, { start: 10.1, end: 20 }], 1), false);
+  assert.equal(hasBufferedAudioLead(10, [{ start: 10, end: 11 }], 1), true);
+});
+
+test("crossfade controller gates fade start and promotion on buffered lead", () => {
+  const controller = readFileSync(new URL("../src/lib/playback-controller.ts", import.meta.url), "utf8");
+  assert.match(controller, /this\.hasBufferedLead\(this\.standbyAudio, fade \+ 1\)/);
+  assert.match(controller, /this\.hasBufferedLead\(incoming, 1\)/);
 });
