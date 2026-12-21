@@ -1056,6 +1056,8 @@ export class PlaybackController {
       // If the next track buffers during the overlap, its currentTime stops and
       // the outgoing track must remain audible until the incoming track resumes.
       const fadeStartTime = incoming.currentTime;
+      let lastIncomingTime = incoming.currentTime;
+      let lastIncomingProgressAt = performance.now();
       this.transitionTimer = window.setInterval(() => {
         if (
           generation !== this.transitionGeneration ||
@@ -1066,6 +1068,16 @@ export class PlaybackController {
           incoming.pause();
           outgoing.volume = this.transitionVolume ?? outgoing.volume;
           this.transitionVolume = null;
+          return;
+        }
+        const now = performance.now();
+        if (incoming.currentTime > lastIncomingTime + 0.02) {
+          lastIncomingTime = incoming.currentTime;
+          lastIncomingProgressAt = now;
+        } else if (incomingHasPlayed && !incoming.paused && now - lastIncomingProgressAt > 1_500) {
+          // Some engines fail to dispatch waiting/stalled reliably. Never let
+          // the outgoing track remain attenuated while incoming time is frozen.
+          handleStandbyFailure(new Event("stalled"));
           return;
         }
         const elapsed = Math.max(0, incoming.currentTime - fadeStartTime);
