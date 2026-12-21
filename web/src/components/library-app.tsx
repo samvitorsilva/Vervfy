@@ -102,6 +102,7 @@ interface OfflineTrackRecord {
 }
 
 const B2_CACHE_SESSION = "vervfy:b2-cache-session";
+const OFFLINE_ACCOUNT = "vervfy:offline-account";
 
 const OFFLINE_DATABASE = "auralis-db";
 const OFFLINE_DATABASE_VERSION = 2;
@@ -2457,6 +2458,7 @@ export default function LibraryApp() {
           });
         }
         const latestMeta = dirtyRef.current || baselineRef.current !== baselineAtStart ? getMetaFromStore() : null;
+        try { localStorage.setItem(OFFLINE_ACCOUNT, account.id); } catch { /* Offline mode stays unavailable if browser storage is blocked. */ }
         if (accountAtStart === account.id) {
           const liveById = new Map(usePlayerStore.getState().tracks.map((track) => [track.id, track]));
           // A refresh started before an edit must not undo that edit or resurrect a removed track.
@@ -2502,7 +2504,35 @@ export default function LibraryApp() {
         }
       } catch (error) {
         if (!cancelled) {
-          if (loadedAccountRef.current) notify(t("Could not refresh. Showing your saved library."));
+          if (!navigator.onLine && !loadedAccountRef.current) {
+            try {
+              const accountId = localStorage.getItem(OFFLINE_ACCOUNT);
+              const key = localStorage.getItem(B2_CACHE_SESSION);
+              if (!accountId || !key) throw new Error("No verified offline account is available.");
+              const saved = await readOfflineTracks(accountId);
+              if (!saved.length) throw new Error("No downloaded songs are available for this account.");
+              const offlineTracks = saved.map((record): TrackRecord => {
+                const audioUrl = URL.createObjectURL(record.audio);
+                offlineObjectUrlsRef.current.add(audioUrl);
+                const fallback = generateAura(`${record.artist}|${record.album}|${record.title}`);
+                const coverUrl = record.cover ? URL.createObjectURL(record.cover) : fallback;
+                if (record.cover) offlineObjectUrlsRef.current.add(coverUrl);
+                return { id: record.trackId, title: record.title, artist: record.artist, album: record.album,
+                  duration: record.duration, coverUrl, remoteCoverUrl: fallback, streamUrl: "", offlineUrl: audioUrl,
+                  offline: true, favorite: false, customLyrics: record.customLyrics };
+              });
+              if (cancelled) return;
+              setTracks(offlineTracks);
+              setProfile({ id: accountId, username: "Offline account", email: null, has_password: false,
+                google_linked: false, google_oauth_enabled: false, created_at: 0, photo_url: null, track_count: offlineTracks.length });
+              loadedAccountRef.current = accountId;
+              baselineRef.current = { favorites: [], playlists: [] };
+              applyMeta(baselineRef.current);
+              setView("offline");
+            } catch (offlineError) {
+              setLoadError(translateError(offlineError instanceof Error ? offlineError.message : "", "Could not load your library."));
+            }
+          } else if (loadedAccountRef.current) notify(t("Could not refresh. Showing your saved library."));
           else setLoadError(translateError(error instanceof Error ? error.message : "", "Could not load your library."));
         }
       } finally {
@@ -2533,7 +2563,7 @@ export default function LibraryApp() {
       window.removeEventListener("online", handleRefresh);
       document.removeEventListener("visibilitychange", backgroundRefresh);
     };
-  }, [applyMeta, notify, saveMeta, setLibraryMeta, setQueue, setTracks, t, translateError]);
+  }, [applyMeta, notify, saveMeta, setLibraryMeta, setQueue, setTracks, setView, t, translateError]);
 
   useEffect(() => {
     if (!audioElement) return;
@@ -2660,13 +2690,10 @@ export default function LibraryApp() {
         sourceProvider = downloadLease?.provider ?? "supabase";
       }
       finally { downloadLease?.dispose(); }
-      let b2Session: string | undefined;
-      if (sourceProvider === "b2") {
-        const cacheKey = localStorage.getItem(B2_CACHE_SESSION) ||
-          crypto.randomUUID() + "." + btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))));
-        localStorage.setItem(B2_CACHE_SESSION, cacheKey);
-        b2Session = cacheKey.split(".")[0];
-      }
+      const cacheKey = localStorage.getItem(B2_CACHE_SESSION) ||
+        crypto.randomUUID() + "." + btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))));
+      localStorage.setItem(B2_CACHE_SESSION, cacheKey);
+      const b2Session = cacheKey.split(".")[0];
       if (sessionEndedRef.current) return;
       downloadAbortRef.current ??= new AbortController();
       const audioResponse = await expectOk(await apiFetch(source, {

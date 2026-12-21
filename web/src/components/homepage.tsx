@@ -25,16 +25,32 @@ export default function Homepage({ hasSessionCookie = false }: { hasSessionCooki
     void fetch("/api/me", { credentials: "same-origin", cache: "no-store" })
       .then((response) => {
         if (!active) return;
-        setSessionStatus(
-          response.ok
-            ? "authenticated"
-            : response.status === 401
-              ? "anonymous"
-              : "error",
-        );
+        if (response.ok) {
+          setSessionStatus("authenticated");
+        } else if (response.status === 401) {
+          setSessionStatus("anonymous");
+        } else {
+          let hasOfflineCredential = false;
+          try {
+            hasOfflineCredential = Boolean(
+              localStorage.getItem("vervfy:b2-cache-session") &&
+              localStorage.getItem("vervfy:offline-account"),
+            );
+          } catch { /* Storage may be disabled. */ }
+          setSessionStatus(hasOfflineCredential ? "authenticated" : "error");
+        }
       })
       .catch(() => {
-        if (active) setSessionStatus("error");
+        if (active) {
+          let hasOfflineCredential = false;
+          try {
+            hasOfflineCredential = Boolean(
+              localStorage.getItem("vervfy:b2-cache-session") &&
+              localStorage.getItem("vervfy:offline-account"),
+            );
+          } catch { /* Storage may be disabled. */ }
+          setSessionStatus(hasOfflineCredential ? "authenticated" : "error");
+        }
       });
 
     return () => {
