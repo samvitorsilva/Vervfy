@@ -455,7 +455,7 @@ function PlaybackSeek({
   const [remoteTime, setRemoteTime] = useState(controlledTime ?? 0);
   const remoteClockRef = useRef({ trackId: trackId ?? "", position: 0, updatedAt: 0, isPlaying: false });
   const [scrubbingTime, setScrubbingTime] = useState<number | null>(null);
-  const dragRef = useRef<{ pointerId: number; wasPlaying: boolean } | null>(null);
+  const dragRef = useRef<{ pointerId: number } | null>(null);
 
   useEffect(() => {
     if (!audioElement) return;
@@ -514,10 +514,9 @@ function PlaybackSeek({
     const localAudio = controlledTime === undefined ? audioElement : null;
     if ((!localAudio && controlledTime === undefined) || !duration || !event.isPrimary || event.button !== 0) return;
     event.preventDefault();
-    dragRef.current = { pointerId: event.pointerId, wasPlaying: Boolean(localAudio && !localAudio.paused) };
+    dragRef.current = { pointerId: event.pointerId };
     event.currentTarget.setPointerCapture(event.pointerId);
     setScrubbingTime(timeAtPosition(event.clientX, event.currentTarget));
-    if (localAudio && !localAudio.paused) localAudio.pause();
   }
   function continueSeek(event: ReactPointerEvent<HTMLDivElement>) {
     if (dragRef.current?.pointerId !== event.pointerId) return;
@@ -537,7 +536,6 @@ function PlaybackSeek({
     commitSeek(timeAtPosition(event.clientX, event.currentTarget));
     dragRef.current = null;
     setScrubbingTime(null);
-    if (drag.wasPlaying) onResume();
   }
   function cancelSeek(event: ReactPointerEvent<HTMLDivElement>) {
     const drag = dragRef.current;
@@ -545,7 +543,6 @@ function PlaybackSeek({
     dragRef.current = null;
     setScrubbingTime(null);
     if (controlledTime !== undefined) setRemoteTime(remoteClockRef.current.position);
-    if (drag.wasPlaying) onResume();
   }
   const seekBar = (
     <div
