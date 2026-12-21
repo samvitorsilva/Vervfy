@@ -2938,7 +2938,10 @@ export default function LibraryApp() {
   function seekTo(time: number) {
     const audio = usePlayerStore.getState().audioElement;
     if (!audio || !duration) return;
-    audio.currentTime = Math.max(0, Math.min(duration, time));
+    const position = Math.max(0, Math.min(duration, time));
+    const controller = getPlaybackController();
+    if (controller) controller.seekTo(position);
+    else audio.currentTime = position;
     setCurrentTime(audio.currentTime);
   }
 
