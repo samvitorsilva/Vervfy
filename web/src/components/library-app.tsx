@@ -2366,6 +2366,7 @@ export default function LibraryApp() {
       setLoading(loadedAccountRef.current === null);
       setLoadError(null);
       try {
+        if (!navigator.onLine) throw new Error("Device is offline; restore the saved library locally.");
         const accountRequest = fetchWithRetry("/api/me", { cache: "no-store" }, 3)
           .then(expectOk).then((response) => response.json() as Promise<Account>)
           .then((account) => {
@@ -2552,6 +2553,7 @@ export default function LibraryApp() {
               baselineRef.current = savedMeta ?? { favorites: [], playlists: [] };
               applyMeta(baselineRef.current);
               setView("offline");
+              setLoadError(null);
             } catch (offlineError) {
               setLoadError(translateError(offlineError instanceof Error ? offlineError.message : "", "Could not load your library."));
             }
@@ -2573,8 +2575,13 @@ export default function LibraryApp() {
     };
     const handleOffline = () => {
       setOffline(true);
-      setLoading(false);
-      setLoadError(t("You are offline. Check your internet connection and try again."));
+      if (loadedAccountRef.current) {
+        // Keep the already-loaded library usable; only remote refreshes are unavailable.
+        setLoadError(null);
+      } else {
+        setLoading(false);
+        setLoadError(t("You are offline. Check your internet connection and try again."));
+      }
     };
     const backgroundRefresh = () => {
       if (document.visibilityState === "visible" && Date.now() - lastRefresh > 30_000) void loadLibrary();
