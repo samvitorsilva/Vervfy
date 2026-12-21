@@ -84,8 +84,8 @@ async function setupLargeLibrary(page: Page, trackCount = 80, withCovers = false
       return route.fulfill({
         json: {
           lastPlayedAt: {},
-          month: { playCount: 0, topTracks: [], topArtists: [] },
-          year: { playCount: 0, topTracks: [], topArtists: [] },
+          month: { playCount: 0, listenedSeconds: 0, topTracks: [], topArtists: [] },
+          year: { playCount: 0, listenedSeconds: 0, topTracks: [], topArtists: [] },
           monthStart: 0,
           asOf: 0,
           yearLabel: "2026",
