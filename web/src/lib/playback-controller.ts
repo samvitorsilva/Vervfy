@@ -157,6 +157,7 @@ export class PlaybackController {
           this.standbyAudio.pause();
           this.standbyAudio.currentTime = 0;
           this.standbyAudio.volume = 0;
+          this.standbyTransitionBlocked = false;
         }
       }
       if (this.standbyTrackId !== null) {
@@ -391,6 +392,7 @@ export class PlaybackController {
     this.transitionVolume = null;
     this.standbyAudio.volume = 0;
     if (this.standbyTrackId) this.standbyAudio.currentTime = 0;
+    this.standbyTransitionBlocked = false;
     if (this.attempt) {
       this.attempt.wantsPlayback = false;
       this.attempt.recovering = false;
