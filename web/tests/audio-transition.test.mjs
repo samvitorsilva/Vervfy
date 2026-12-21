@@ -113,6 +113,14 @@ test("background standby handoff requires real standby playback progress", () =>
   assert.match(controller, /private readonly onStandbyTimeUpdate/);
 });
 
+test("keyboard seeks and lyrics restart route through playback controller", () => {
+  const app = readFileSync(new URL("../src/components/library-app.tsx", import.meta.url), "utf8");
+  const lyrics = readFileSync(new URL("../src/components/lyrics-overlay.tsx", import.meta.url), "utf8");
+  assert.match(app, /controller\.seekTo\(target\)/);
+  assert.match(lyrics, /controller\.seekTo\(0\)/);
+  assert.match(lyrics, /controller\.startTrack\(activeTrack\.id\)/);
+});
+
 test("local player and lyrics seeks use the playback controller", () => {
   const app = readFileSync(new URL("../src/components/library-app.tsx", import.meta.url), "utf8");
   const lyrics = readFileSync(new URL("../src/components/lyrics-overlay.tsx", import.meta.url), "utf8");
