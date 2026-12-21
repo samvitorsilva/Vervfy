@@ -964,6 +964,19 @@ export class PlaybackController {
       this.standbyTrackId === trackId &&
       this.standbySource &&
       fade > 0 &&
+      remaining <= fade + 5 &&
+      this.standbyAudio.preload !== "auto"
+    ) {
+      // Upgrade from metadata preloading early enough for the browser to buffer
+      // audio before the fade window begins.
+      this.standbyAudio.preload = "auto";
+      this.standbyAudio.load();
+    }
+    if (
+      this.standbyTrackId === trackId &&
+      this.standbySource &&
+      this.standbyAudio.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA &&
+      fade > 0 &&
       remaining <= fade &&
       !this.audio.paused &&
       this.transitionTimer === null &&
@@ -978,6 +991,10 @@ export class PlaybackController {
     const generation = ++this.transitionGeneration;
     const outgoing = this.audio;
     const incoming = this.standbyAudio;
+    // Metadata preload is enough to identify the standby track, but not enough
+    // to crossfade it. Keep the outgoing audio steady until incoming data is
+    // buffered so the volume ramp cannot outrun playback readiness.
+    incoming.preload = "auto";
     this.transitionVolume = outgoing.volume;
     incoming.muted = outgoing.muted;
     incoming.currentTime = 0;
@@ -1002,7 +1019,12 @@ export class PlaybackController {
   private handoffStandby(): boolean {
     const state = usePlayerStore.getState();
     const index = this.nextDeterministicIndex();
-    if (index === null || this.standbyTrackId !== state.queue[index] || (!this.standbySource && !this.standbyLease)) return false;
+    if (
+      index === null ||
+      this.standbyTrackId !== state.queue[index] ||
+      (!this.standbySource && !this.standbyLease) ||
+      this.standbyAudio.readyState < HTMLMediaElement.HAVE_CURRENT_DATA
+    ) return false;
     this.promoteStandby(index, this.standbyTrackId);
     return true;
   }
