@@ -125,6 +125,7 @@ function hashCoverSeed(seed: string): number {
 
 interface ListeningPeriodSummary {
   playCount: number;
+  listenedSeconds: number;
   topTracks: Array<{ trackId: string; playCount: number }>;
   topArtists: Array<{ artist: string; playCount: number }>;
 }
@@ -289,7 +290,7 @@ function ListeningRecapCard({
     return track ? [{ item, track }] : [];
   });
   const yearlyHighlights = !showHeading ? (() => {
-    const minutes = Math.round(topTracks.reduce((total, { item, track }) => total + Math.max(0, track.duration) * item.playCount, 0) / 60);
+    const minutes = Math.round(Math.max(0, summary.listenedSeconds) / 60);
     const format = new Intl.NumberFormat(language);
     return (
       <section className="wrapped-highlights" aria-label={t("Your year in music")}>
