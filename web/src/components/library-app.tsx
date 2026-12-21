@@ -2677,6 +2677,19 @@ export default function LibraryApp() {
       }));
       const audio = await audioResponse.blob();
       if (!audio.size) throw new Error("The downloaded track was empty.");
+      if (sourceProvider === "b2") {
+        const expectedDigest = audioResponse.headers.get("X-Content-SHA256");
+        if (!expectedDigest || !/^[0-9a-f]{64}$/.test(expectedDigest)) {
+          throw new Error("The offline audio could not be verified.");
+        }
+        const digest = await crypto.subtle.digest("SHA-256", await audio.arrayBuffer());
+        const actualDigest = Array.from(new Uint8Array(digest), (byte) =>
+          byte.toString(16).padStart(2, "0"),
+        ).join("");
+        if (actualDigest !== expectedDigest || actualDigest !== track.id) {
+          throw new Error("The downloaded audio failed its integrity check.");
+        }
+      }
 
       let cover: Blob | null = null;
       if (track.remoteCoverUrl?.startsWith("/api/tracks/")) {
