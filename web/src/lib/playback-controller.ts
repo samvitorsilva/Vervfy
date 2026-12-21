@@ -1332,6 +1332,10 @@ export class PlaybackController {
     const state = usePlayerStore.getState();
     const track = state.tracks.find((item) => item.id === trackId);
     if (!track) return;
+    if (this.pendingSeekTrackId !== null && this.pendingSeekTrackId !== trackId) {
+      this.pendingSeekPosition = null;
+      this.pendingSeekTrackId = null;
+    }
     if (!automaticTransition) this.automaticFailureSkips = 0;
 
     const src = new URL(
