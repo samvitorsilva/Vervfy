@@ -200,16 +200,21 @@ async function loadArtwork(accountId: string, source: string, id: string, url: U
   });
   if (!blob) return null;
   if (generation === cacheGeneration && blob.size <= MAX_ENTRY_BYTES) {
-    void writeEntry({
-      id,
-      accountId,
-      source: `${url.pathname}${url.search}`,
-      blob,
-      size: blob.size,
-      savedAt: Date.now(),
-    }).catch((error: unknown) => {
+    try {
+      // Resolve only after IndexedDB confirms persistence. This prevents an image
+      // that just appeared on screen from being lost when the app is closed
+      // immediately before going offline.
+      await writeEntry({
+        id,
+        accountId,
+        source: `${url.pathname}${url.search}`,
+        blob,
+        size: blob.size,
+        savedAt: Date.now(),
+      });
+    } catch (error) {
       console.warn("Could not save private artwork to the browser cache.", error);
-    });
+    }
   }
   return blob;
 }
