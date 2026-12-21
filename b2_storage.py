@@ -1008,13 +1008,15 @@ class B2StorageAdapter:
         """
         obj = self.ledger.owned(owner, object_id)
         self.signer.verify(owner, obj, expires, purpose, signature)
+        if purpose not in ("playback", "offline"):
+            raise B2Error("External delivery purpose is invalid")
         byte_range = parse_range(
             range_header,
             obj.size,
             max_length=MAX_PLAYBACK_RANGE_BYTES if purpose == "playback" else None,
         )
-        if purpose != "playback":
-            raise B2Error("External delivery supports playback only")
+        if purpose == "offline" and byte_range is not None:
+            raise B2Error("Offline delivery requires the complete object")
         expected = obj.size if byte_range is None else byte_range[1] - byte_range[0] + 1
         return {
             "object_id": str(obj.id),
