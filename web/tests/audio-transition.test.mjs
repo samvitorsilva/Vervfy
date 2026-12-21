@@ -76,3 +76,12 @@ test("sleep timer expiry cancels standby audio in both timer modes", () => {
   assert.match(endedHandler, /sleepTimerEndTrackId[\\s\\S]*?this\\.cancelStandby\\(\\)/);
   assert.match(sleepTimerHandler, /this\\.cancelStandby\\(\\)[\\s\\S]*?this\\.audio\\.pause\\(\\)/);
 });
+
+test("manual volume changes update the active crossfade volume baseline", () => {
+  const controller = readFileSync(new URL("../src/lib/playback-controller.ts", import.meta.url), "utf8");
+  const app = readFileSync(new URL("../src/components/library-app.tsx", import.meta.url), "utf8");
+  assert.match(controller, /setVolume\\(volume: number, muted: boolean\\)/);
+  assert.match(controller, /this\\.transitionVolume = nextVolume/);
+  assert.match(app, /controller\\.setVolume\\(volume, muted\\)/);
+  assert.match(app, /getPlaybackController\\(\\)\\?\\.setVolume\\(nextVolume, nextVolume === 0\\)/);
+});
