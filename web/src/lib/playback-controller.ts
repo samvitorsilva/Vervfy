@@ -15,6 +15,7 @@ interface PlaybackAttempt {
   retryTimer: number | null;
   errorTimer?: number | null;
   stallTimer: number | null;
+  forceReload: boolean;
   restoreMetadataListener: (() => void) | null;
   requestId: number;
   loading: boolean;
@@ -626,6 +627,9 @@ export class PlaybackController {
       }
     }
     this.clearStallTimer(attempt);
+    if (attempt?.wantsPlayback && !this.audio.paused) {
+      this.armProgressWatchdog(attempt);
+    }
     if (
       attempt?.wantsPlayback &&
       !this.audio.paused &&
@@ -657,9 +661,13 @@ export class PlaybackController {
       attempt.retryCount = 0;
       attempt.signedUrlRefreshed = false;
       attempt.retrySource = this.audio.currentSrc || attempt.retrySource;
+      if (attempt.wantsPlayback && !this.audio.paused) this.armProgressWatchdog(attempt);
     }
     this.automaticFailureSkips = 0;
     this.clearStallTimer(attempt);
+    if (attempt?.wantsPlayback && !this.audio.paused) {
+      this.armProgressWatchdog(attempt);
+    }
     const state = usePlayerStore.getState();
     state.setPlaying(true);
     state.setPlaybackStatus("playing");
@@ -672,28 +680,43 @@ export class PlaybackController {
     usePlayerStore.getState().setPlaybackStatus("buffering");
     // Android installed PWAs may throttle timers while the screen is locked.
     // Do not turn a background buffering event into a terminal playback failure.
-    if (document.visibilityState === "hidden" || attempt.stallTimer !== null) return;
+    if (document.visibilityState === "hidden") return;
+    this.armProgressWatchdog(
+      attempt,
+      attempt.hasPlayed ? PLAYBACK_STALL_TIMEOUT_MS : PLAYBACK_START_TIMEOUT_MS,
+    );
+  };
 
-    const stalledAt = this.audio.currentTime;
+  private armProgressWatchdog(
+    attempt: PlaybackAttempt,
+    timeoutMs = PLAYBACK_STALL_TIMEOUT_MS * 2,
+  ): void {
+    this.clearStallTimer(attempt);
+    if (
+      this.attempt !== attempt ||
+      !attempt.wantsPlayback ||
+      this.audio.paused ||
+      this.audio.ended ||
+      document.visibilityState !== "visible"
+    ) return;
+
+    const position = this.audio.currentTime;
     attempt.stallTimer = window.setTimeout(() => {
       attempt.stallTimer = null;
-      if (
-        this.attempt === attempt &&
-        attempt.wantsPlayback &&
-        !this.audio.paused &&
-        !this.audio.ended &&
-        this.audio.currentTime <= stalledAt + 0.1 &&
-        document.visibilityState === "visible"
-      ) {
-        this.handlePlaybackFailure(
-          attempt,
-          new Error("Playback made no progress after a buffer event"),
-          "Playback stopped while buffering. Check your connection and try again.",
-          "stalled",
-        );
+      if (this.attempt !== attempt || !attempt.wantsPlayback || this.audio.paused || this.audio.ended) return;
+      if (document.visibilityState !== "visible") return;
+      if (this.audio.currentTime > position + 0.1) {
+        this.armProgressWatchdog(attempt);
+        return;
       }
-    }, attempt.hasPlayed ? PLAYBACK_STALL_TIMEOUT_MS : PLAYBACK_START_TIMEOUT_MS);
-  };
+      this.handlePlaybackFailure(
+        attempt,
+        new Error("Playback made no progress while the media element was playing"),
+        "Playback stopped unexpectedly. Check your connection and try again.",
+        "stalled",
+      );
+    }, timeoutMs);
+  }
 
   private readonly onPlay = (): void => {
     const state = usePlayerStore.getState();
@@ -1093,6 +1116,7 @@ export class PlaybackController {
       retryCount: 0,
       retryTimer: null,
       stallTimer: null,
+      forceReload: false,
       restoreMetadataListener: null,
       requestId: 0,
       loading: false,
@@ -1152,16 +1176,18 @@ export class PlaybackController {
     const needsLoad =
       this.audio.src !== source ||
       this.audio.error !== null ||
-      this.audio.networkState === HTMLMediaElement.NETWORK_NO_SOURCE;
+      this.audio.networkState === HTMLMediaElement.NETWORK_NO_SOURCE ||
+      attempt.forceReload;
     if (needsLoad) {
       attempt.recovering = true;
-      if (this.audio.src !== source) {
+      if (this.audio.src !== source || attempt.forceReload) {
         this.audio.pause();
         this.audio.removeAttribute("src");
         this.audio.load();
       }
       this.audio.src = source;
       this.audio.load();
+      attempt.forceReload = false;
     }
     const state = usePlayerStore.getState();
     state.setPlaying(true);
@@ -1299,6 +1325,9 @@ export class PlaybackController {
       ? this.audio.currentTime
       : null;
     attempt.recovering = true;
+    // A stalled media resource may remain stuck even when play() resolves.
+    // Force a fresh request on retry while preserving the current position.
+    attempt.forceReload = failureKind === "stalled";
     const reusableSignedSource =
       [this.audio.currentSrc, attempt.retrySource].find(
         (candidate) => candidate && candidate !== attempt.src,
