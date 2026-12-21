@@ -39,15 +39,15 @@ async function openLibrary(page: Page, crossfadeEnabled: boolean, stallIncoming 
     localStorage.setItem("vervfy:crossfade", JSON.stringify({ enabled, seconds: 3 }));
     const scope = window as Window & {
       __audioPlayCalls?: HTMLAudioElement[];
-      __standbyPlayPreloads?: string[];
+      __audioConnectedAtPlay?: boolean[];
     };
     scope.__audioPlayCalls = [];
-    scope.__standbyPlayPreloads = [];
+    scope.__audioConnectedAtPlay = [];
     const originalPlay = HTMLMediaElement.prototype.play;
     HTMLMediaElement.prototype.play = function patchedPlay() {
       if (this instanceof HTMLAudioElement) {
         scope.__audioPlayCalls?.push(this);
-        if (!this.isConnected) scope.__standbyPlayPreloads?.push(this.preload);
+        scope.__audioConnectedAtPlay?.push(this.isConnected);
       }
       return originalPlay.call(this);
     };
@@ -193,13 +193,14 @@ async function openLibrary(page: Page, crossfadeEnabled: boolean, stallIncoming 
   const outcome = await page.evaluate(() => {
     const calls = (window as Window & { __audioPlayCalls?: HTMLAudioElement[] }).__audioPlayCalls ?? [];
     const current = calls.at(-1);
-    return { distinctElements: new Set(calls).size, currentTime: current?.currentTime ?? 0, paused: current?.paused ?? true };
+    const connectedAtPlay = (window as Window & { __audioConnectedAtPlay?: boolean[] }).__audioConnectedAtPlay ?? [];
+    return { distinctElements: new Set(calls).size, currentTime: current?.currentTime ?? 0, paused: current?.paused ?? true, activeConnected: current?.isConnected ?? false, allPlayElementsConnected: connectedAtPlay.length > 0 && connectedAtPlay.every(Boolean) };
   });
   expect(outcome.distinctElements).toBeGreaterThanOrEqual(2);
-  const standbyPreloads = await page.evaluate(() =>
-    (window as Window & { __standbyPlayPreloads?: string[] }).__standbyPlayPreloads ?? [],
-  );
-  expect(standbyPreloads).toContain("metadata");
+  // Both the original and promoted audio elements must remain in the document.
+  // Detached new Audio() elements can be treated differently by mobile background playback.
+  expect(outcome.activeConnected).toBe(true);
+  expect(outcome.allPlayElementsConnected).toBe(true);
   // A temporary stall keeps the already-authorized standby lease; the
   // normal primary-element fallback reuses it instead of requesting a duplicate.
   await expect.poll(() => leases.get(trackIds[1]) ?? 0).toBe(1);
