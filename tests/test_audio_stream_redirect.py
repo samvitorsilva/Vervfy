@@ -118,7 +118,8 @@ class TrackAudioRedirectTests(unittest.TestCase):
         self,
     ) -> None:
         self.library.info.storage_path = None
-        self.library.audio_bytes = lambda _track_id: (b"0123456789", "test.mp3")
+        self.library.info.size_bytes = 10
+        self.library.read_range = lambda _track_id, start, end: b"0123456789"[start : end + 1]
         with (
             patch.dict(os.environ, {"VERVFY_STORAGE_WRITES_PAUSED": "1"}),
             patch.object(self.library, "ensure_audio_storage") as ensure_audio_storage,
