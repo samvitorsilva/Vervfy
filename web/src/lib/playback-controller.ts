@@ -80,6 +80,8 @@ export class PlaybackController {
   private transitionVolume: number | null = null;
   private transitionProgress = 0;
   private standbyTransitionBlocked = false;
+  private standbyHasProgressed = false;
+  private standbyLastCurrentTime = 0;
   private transitionFailureHandler: ((event: Event) => void) | null = null;
   private transitionFailureAudio: HTMLAudioElement | null = null;
   private transitionPlayingHandler: (() => void) | null = null;
@@ -132,6 +134,7 @@ export class PlaybackController {
     this.standbyAudio.preload = "none";
     this.standbyAudio.addEventListener("canplay", this.onStandbyCanPlay);
     this.standbyAudio.addEventListener("playing", this.onStandbyPlaying);
+    this.standbyAudio.addEventListener("timeupdate", this.onStandbyTimeUpdate);
     this.crossfadeEnabled = usePlayerStore.getState().crossfadeEnabled;
     document.addEventListener("visibilitychange", this.onVisibilityChange);
     window.addEventListener("pageshow", this.onVisibilityChange);
@@ -449,6 +452,7 @@ export class PlaybackController {
     navigator.serviceWorker?.removeEventListener("message", this.onServiceWorkerMessage);
     this.standbyAudio.removeEventListener("canplay", this.onStandbyCanPlay);
     this.standbyAudio.removeEventListener("playing", this.onStandbyPlaying);
+    this.standbyAudio.removeEventListener("timeupdate", this.onStandbyTimeUpdate);
     document.removeEventListener("visibilitychange", this.onVisibilityChange);
     window.removeEventListener("pageshow", this.onVisibilityChange);
     window.removeEventListener("online", this.onOnline);
@@ -1168,8 +1172,12 @@ export class PlaybackController {
     // when the two audio elements are swapped.
     incoming.removeEventListener("canplay", this.onStandbyCanPlay);
     incoming.removeEventListener("playing", this.onStandbyPlaying);
+    incoming.removeEventListener("timeupdate", this.onStandbyTimeUpdate);
     outgoing.addEventListener("canplay", this.onStandbyCanPlay);
     outgoing.addEventListener("playing", this.onStandbyPlaying);
+    outgoing.addEventListener("timeupdate", this.onStandbyTimeUpdate);
+    this.standbyHasProgressed = false;
+    this.standbyLastCurrentTime = outgoing.currentTime;
     this.audio = incoming;
     this.standbyAudio = outgoing;
     this.attachAudioListeners(incoming);
@@ -1210,6 +1218,14 @@ export class PlaybackController {
     this.standbyTransitionBlocked = false;
   };
 
+  private readonly onStandbyTimeUpdate = (): void => {
+    const currentTime = this.standbyAudio.currentTime;
+    if (currentTime > this.standbyLastCurrentTime + 0.02) {
+      this.standbyHasProgressed = true;
+      this.standbyLastCurrentTime = currentTime;
+    }
+  };
+
   private cancelStandby(): void {
     const wasTransitioning = this.transitionTimer !== null || this.transitionStarting;
     this.cancelTransition();
@@ -1225,6 +1241,8 @@ export class PlaybackController {
     this.standbySourceKey = null;
     this.standbySource = null;
     this.standbyTransitionBlocked = false;
+    this.standbyHasProgressed = false;
+    this.standbyLastCurrentTime = 0;
     this.standbyAudio.pause();
     this.standbyAudio.removeAttribute("src");
     this.standbyAudio.load();
