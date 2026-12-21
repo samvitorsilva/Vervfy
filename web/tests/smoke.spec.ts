@@ -1566,6 +1566,7 @@ test("listening recap visualizes recorded play counts accessibly", async ({ page
   ];
   const period = {
     playCount: 12,
+    listenedSeconds: 3660,
     topTracks: [
       { trackId: "recap-top-track", playCount: 8 },
       { trackId: "recap-next-track", playCount: 4 },
