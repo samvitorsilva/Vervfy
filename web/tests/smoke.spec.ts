@@ -2367,7 +2367,7 @@ test("playback reloads a stalled media resource and resumes at its previous posi
     media.addEventListener("loadstart", () => {
       media.dataset.reloadCount = String(Number(media.dataset.reloadCount) + 1);
       if (Object.prototype.hasOwnProperty.call(media, "currentTime")) {
-        delete (media as HTMLAudioElement & { currentTime: number }).currentTime;
+        Reflect.deleteProperty(media, "currentTime");
       }
     });
     const position = media.currentTime;
