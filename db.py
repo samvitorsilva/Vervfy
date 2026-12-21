@@ -321,6 +321,8 @@ class TrackListen(Base):
     )
     track_id: Mapped[str] = mapped_column(String(64), nullable=False)
     played_at: Mapped[float] = mapped_column(Float, nullable=False)
+    # NULL means the historical play predates duration tracking.
+    listened_seconds: Mapped[float | None] = mapped_column(Float, nullable=True)
 
 
 class UploadJob(Base):
