@@ -1100,6 +1100,11 @@ export class PlaybackController {
     }).catch(() => {
       if (generation !== this.transitionGeneration) return;
       this.cancelTransition();
+      // play() can reject before the fade interval starts. Clear the saved
+      // volume here as well, otherwise a later user volume change can be
+      // overwritten by stale transition state.
+      outgoing.volume = this.transitionVolume ?? outgoing.volume;
+      this.transitionVolume = null;
       incoming.pause();
       incoming.volume = 0;
       // Preserve the active track if the standby cannot start.
