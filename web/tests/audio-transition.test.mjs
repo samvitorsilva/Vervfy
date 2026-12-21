@@ -142,6 +142,14 @@ test("seeks issued before media metadata are applied when duration becomes avail
   assert.match(beginTrack, /this\.pendingSeekPosition = null/);
 });
 
+test("media-session and automatic restart seeks use the shared seek path", () => {
+  const controller = readFileSync(new URL("../src/lib/playback-controller.ts", import.meta.url), "utf8");
+  assert.match(controller, /\["seekto", \(details\) => \{[\s\S]*?this\.seekTo\(details\.seekTime/);
+  assert.match(controller, /private seek\(offset: number\): void \{[\s\S]*?this\.seekTo\(currentTime \+ offset\)/);
+  assert.match(controller, /if \(automatic && state\.repeat === "one" && !skipFailedTrack\) \{\s*this\.seekTo\(0\)/);
+  assert.match(controller, /if \(this\.audio\.currentTime > 3\) \{\s*this\.seekTo\(0\)/);
+});
+
 test("crossfade requires buffered runway beyond the fade before starting or promoting", () => {
   assert.equal(hasBufferedAudioLead(10, [{ start: 0, end: 13.9 }], 4), false);
   assert.equal(hasBufferedAudioLead(10, [{ start: 0, end: 14 }], 4), true);
