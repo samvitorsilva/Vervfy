@@ -101,3 +101,14 @@ test("volume changes preserve crossfade progress even when volume reaches zero",
   assert.match(controller, /this\.audio\.volume = nextVolume \* \(1 - this\.transitionProgress\)/);
   assert.match(controller, /this\.standbyAudio\.volume = nextVolume \* this\.transitionProgress/);
 });
+
+test("background standby handoff requires real standby playback progress", () => {
+  const controller = readFileSync(new URL("../src/lib/playback-controller.ts", import.meta.url), "utf8");
+  const handoff = controller.slice(
+    controller.indexOf("private handoffStandby"),
+    controller.indexOf("private promoteStandby"),
+  );
+  assert.match(handoff, /this\.standbyTransitionBlocked/);
+  assert.match(handoff, /!this\.standbyHasProgressed/);
+  assert.match(controller, /private readonly onStandbyTimeUpdate/);
+});
