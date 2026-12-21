@@ -661,7 +661,6 @@ export class PlaybackController {
       attempt.retryCount = 0;
       attempt.signedUrlRefreshed = false;
       attempt.retrySource = this.audio.currentSrc || attempt.retrySource;
-      if (attempt.wantsPlayback && !this.audio.paused) this.armProgressWatchdog(attempt);
     }
     this.automaticFailureSkips = 0;
     this.clearStallTimer(attempt);
