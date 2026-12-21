@@ -68,7 +68,7 @@ export class AudioLease {
       const isB2 = "provider" in data && data.provider === "b2";
       const url = new URL(data.url, window.location.href);
       const validity = (data.expiresAt - data.serverTime) * 1000;
-      const margin = this.renewalMargin;
+      const margin = (isB2 || Boolean(this.b2Path)) && this.purpose === "offline" ? 15_000 : 120_000;
       const validPath = isB2
         ? /^\/api\/b2\/objects\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/content$/.test(url.pathname)
         : this.b2Path ? url.origin === window.location.origin && url.pathname === this.b2Path
