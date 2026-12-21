@@ -28,6 +28,9 @@ interface PlaybackAttempt {
   signedUrlRefreshed: boolean;
   listenedSeconds: number;
   lastListenPosition: number | null;
+  listenId: string;
+  lastListenSyncSeconds: number;
+  listenInFlight: boolean;
   listenRecorded: boolean;
 }
 
@@ -521,7 +524,10 @@ export class PlaybackController {
     else console.warn(`[audio] ${message}`);
   }
 
-  private async recordListen(trackId: string): Promise<void> {
+  private async recordListen(attempt: PlaybackAttempt): Promise<void> {
+    if (attempt.listenInFlight) return;
+    attempt.listenInFlight = true;
+    const listenedSeconds = Math.round(attempt.listenedSeconds * 10) / 10;
     try {
       await expectOk(
         await apiFetch(
@@ -529,14 +535,24 @@ export class PlaybackController {
           {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ trackId }),
+            body: JSON.stringify({
+              trackId: attempt.trackId,
+              listenId: attempt.listenId,
+              listenedSeconds,
+            }),
           },
           { csrf: true, retryCsrfOnForbidden: true },
         ),
       );
+      attempt.listenRecorded = true;
+      attempt.lastListenSyncSeconds = listenedSeconds;
       this.uiCallbacks?.listeningUpdated();
     } catch (error) {
+      // Keep the checkpoint pending. The next timeupdate, pause or end retries
+      // with the same id, so a lost response cannot create a duplicate play.
       console.error("Could not save listening history.", error);
+    } finally {
+      attempt.listenInFlight = false;
     }
 
     const playlistId = this.playlistId;
@@ -596,9 +612,12 @@ export class PlaybackController {
       attempt.lastListenPosition = currentTime;
       const listenThreshold =
         this.audio.duration > 0 ? Math.min(30, this.audio.duration / 2) : 30;
-      if (!attempt.listenRecorded && attempt.listenedSeconds >= listenThreshold) {
-        attempt.listenRecorded = true;
-        void this.recordListen(attempt.trackId);
+      if (
+        attempt.listenedSeconds >= listenThreshold &&
+        (!attempt.listenRecorded ||
+          attempt.listenedSeconds - attempt.lastListenSyncSeconds >= 15)
+      ) {
+        void this.recordListen(attempt);
       }
     }
     this.clearStallTimer(attempt);
@@ -705,6 +724,9 @@ export class PlaybackController {
       this.standbyAudio.volume = 0;
     }
     if (attempt) {
+      const threshold =
+        this.audio.duration > 0 ? Math.min(30, this.audio.duration / 2) : 30;
+      if (attempt.listenedSeconds >= threshold) void this.recordListen(attempt);
       attempt.wantsPlayback = false;
       attempt.lastListenPosition = null;
     }
@@ -715,6 +737,12 @@ export class PlaybackController {
   };
 
   private readonly onEnded = (): void => {
+    const attempt = this.attempt;
+    const threshold =
+      this.audio.duration > 0 ? Math.min(30, this.audio.duration / 2) : 30;
+    if (attempt && attempt.listenedSeconds >= threshold) {
+      void this.recordListen(attempt);
+    }
     if (this.endTransitionPending) return;
     this.endTransitionPending = true;
     const state = usePlayerStore.getState();
@@ -1062,6 +1090,9 @@ export class PlaybackController {
       signedUrlRefreshed: false,
       listenedSeconds: 0,
       lastListenPosition: null,
+      listenId: crypto.randomUUID().replaceAll("-", ""),
+      lastListenSyncSeconds: 0,
+      listenInFlight: false,
       listenRecorded: false,
     };
     if (this.pendingStartPosition !== null) {
