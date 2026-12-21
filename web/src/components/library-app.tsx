@@ -35,6 +35,7 @@ import { useViewHistory } from "@/lib/ui/use-view-history";
 import VisualizerOverlay from "@/components/visualizer-overlay";
 import { useLanguage } from "@/lib/i18n";
 import { getPlaybackController } from "@/lib/playback-controller";
+import { readOfflineValue, writeOfflineValue } from "@/lib/offline-library-cache";
 import ConnectClientLifecycle from "@/components/connect-client-lifecycle";
 import { sendActiveConnectCommand, useConnectState } from "@/lib/connect-client";
 import {
@@ -2038,6 +2039,11 @@ export default function LibraryApp() {
     dirtyRef.current = true;
     const save = async () => {
       let snapshot = getMetaFromStore();
+      const accountId = loadedAccountRef.current;
+      if (accountId) {
+        try { await writeOfflineValue(accountId, "library-meta", snapshot); }
+        catch (error) { console.warn("Could not persist the offline library metadata.", error); }
+      }
       if (!etagRef.current) return;
       let conflictRetries = 0;
       while (true) {
@@ -2347,7 +2353,7 @@ export default function LibraryApp() {
     let lastRefresh = 0;
     async function loadLibrary() {
       if (inFlight || cancelled) return;
-      if (dirtyRef.current) {
+      if (dirtyRef.current && etagRef.current) {
         await saveMeta();
         if (dirtyRef.current || cancelled) return;
       }
@@ -2458,7 +2464,14 @@ export default function LibraryApp() {
           });
         }
         const latestMeta = dirtyRef.current || baselineRef.current !== baselineAtStart ? getMetaFromStore() : null;
-        try { localStorage.setItem(OFFLINE_ACCOUNT, account.id); } catch { /* Offline mode stays unavailable if browser storage is blocked. */ }
+        try {
+          let cacheKey = localStorage.getItem(B2_CACHE_SESSION);
+          if (!cacheKey) {
+            cacheKey = crypto.randomUUID() + "." + btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))));
+            localStorage.setItem(B2_CACHE_SESSION, cacheKey);
+          }
+          localStorage.setItem(OFFLINE_ACCOUNT, account.id);
+        } catch { /* Offline mode stays unavailable if browser storage is blocked. */ }
         if (accountAtStart === account.id) {
           const liveById = new Map(usePlayerStore.getState().tracks.map((track) => [track.id, track]));
           // A refresh started before an edit must not undo that edit or resurrect a removed track.
@@ -2491,6 +2504,12 @@ export default function LibraryApp() {
         }
         if (latestMeta) {
           applyMeta(latestMeta);
+          baselineRef.current = remoteMeta;
+          etagRef.current = stateResponse.headers.get("ETag");
+          dirtyRef.current = !sameMeta(remoteMeta, latestMeta);
+          void writeOfflineValue(account.id, "library-meta", latestMeta).catch((error: unknown) =>
+            console.warn("Could not persist the offline library metadata.", error));
+          if (dirtyRef.current) void saveMeta();
         } else if (
           remoteMeta.favorites.length === 0 &&
           remoteMeta.playlists.length === 0 &&
@@ -2501,6 +2520,8 @@ export default function LibraryApp() {
           void saveMeta();
         } else {
           applyMeta(remoteMeta);
+          void writeOfflineValue(account.id, "library-meta", remoteMeta).catch((error: unknown) =>
+            console.warn("Could not persist the offline library metadata.", error));
         }
       } catch (error) {
         if (!cancelled) {
@@ -2526,7 +2547,8 @@ export default function LibraryApp() {
               setProfile({ id: accountId, username: "Offline account", email: null, has_password: false,
                 google_linked: false, google_oauth_enabled: false, created_at: 0, photo_url: null, track_count: offlineTracks.length });
               loadedAccountRef.current = accountId;
-              baselineRef.current = { favorites: [], playlists: [] };
+              const savedMeta = await readOfflineValue<LibraryMeta>(accountId, "library-meta");
+              baselineRef.current = savedMeta ?? { favorites: [], playlists: [] };
               applyMeta(baselineRef.current);
               setView("offline");
             } catch (offlineError) {
@@ -3615,6 +3637,7 @@ export default function LibraryApp() {
                 <div hidden={view !== "artists" && !view.startsWith("artist:")}>
                   <ArtistExplorer
                     view={view}
+                    accountId={profile?.id ?? ""}
                     search={search}
                     listMode={listMode}
                     renderTrack={renderTrack}

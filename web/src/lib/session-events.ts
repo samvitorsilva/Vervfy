@@ -7,7 +7,10 @@ const STORAGE_KEY = "vervfy:logout";
 
 // No credentials or account data cross this channel. Storage covers older browsers.
 export function endLocalSession(broadcast = true): void {
-  try { localStorage.removeItem("vervfy:b2-cache-session"); } catch { /* Storage unavailable. */ }
+  try {
+    localStorage.removeItem("vervfy:b2-cache-session");
+    localStorage.removeItem("vervfy:offline-account");
+  } catch { /* Storage unavailable. */ }
   void clearPrivateArtworkCache();
   window.dispatchEvent(new Event(SESSION_ENDED));
   if (!broadcast) return;

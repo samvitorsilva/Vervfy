@@ -84,7 +84,19 @@ self.addEventListener("fetch", (event) => {
 
   if (request.mode === "navigate") {
     event.respondWith(
-      fetch(request).catch(async () => {
+      fetch(request).then(async (response) => {
+        // The root page contains no account data; private library data is fetched
+        // after client-side authentication. Keep only this public shell for launch.
+        if (url.pathname === "/" && response.ok && response.type === "basic") {
+          const cache = await caches.open(CACHE_NAME);
+          await cache.put(new URL("/", self.location.origin).href, response.clone());
+        }
+        return response;
+      }).catch(async () => {
+        if (url.pathname === "/") {
+          const appShell = await caches.match(new URL("/", self.location.origin).href);
+          if (appShell) return appShell;
+        }
         const offlinePage = await caches.match(
           new URL("/offline.html", self.location.origin).href,
         );

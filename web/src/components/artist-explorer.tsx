@@ -5,6 +5,7 @@ import Modal from "@/components/modal";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import { apiFetch } from "@/lib/api/client";
+import { readOfflineValue, writeOfflineValue } from "@/lib/offline-library-cache";
 import { trackThumbnailUrl } from "@/lib/artwork-url";
 import { usePlayerStore, type ListMode, type TrackRecord } from "@/store/player-store";
 import { useLanguage } from "@/lib/i18n";
@@ -252,12 +253,14 @@ function ArtistCardPhoto({
 
 export default function ArtistExplorer({
   view,
+  accountId,
   search,
   listMode,
   onPlay,
   renderTrack,
 }: {
   view: string;
+  accountId: string;
   search: string;
   listMode: ListMode;
   onPlay: (tracks: TrackRecord[], startTrackId?: string) => void;
@@ -329,6 +332,13 @@ export default function ArtistExplorer({
     let retryTimer: ReturnType<typeof setTimeout> | undefined;
     let controller: AbortController | null = null;
     const loadImages = async () => {
+      if (!navigator.onLine) {
+        try {
+          const cached = await readOfflineValue<Record<string, ArtistImageInfo>>(accountId, "artist-images");
+          if (!cancelled && cached) setArtistImageByKey(cached);
+        } catch (error) { console.warn("Could not read cached artist images.", error); }
+        return;
+      }
       controller = new AbortController();
       const timeout = setTimeout(() => controller?.abort(), 10_000);
       try {
@@ -344,6 +354,8 @@ export default function ArtistExplorer({
         if (cancelled) return;
         const nextImages = payload.artists ?? {};
         setArtistImageByKey((current) => ({ ...current, ...nextImages }));
+        void writeOfflineValue(accountId, "artist-images", nextImages).catch((error: unknown) =>
+          console.warn("Could not cache artist images.", error));
         if (Object.values(nextImages).some((item) => item.pending)) {
           retryTimer = setTimeout(() => void loadImages(), 5_000);
         }
@@ -361,7 +373,7 @@ export default function ArtistExplorer({
       controller?.abort();
       if (retryTimer) clearTimeout(retryTimer);
     };
-  }, [shouldLoadArtistImages, t]);
+  }, [accountId, shouldLoadArtistImages, t]);
 
   useEffect(() => {
     if (!currentArtist) return;
@@ -372,6 +384,15 @@ export default function ArtistExplorer({
     let activeController: AbortController | null = null;
     const query = new URLSearchParams({ name: currentArtist.name, language });
     const loadProfile = async (attempt: number) => {
+      if (attempt === 0 && !navigator.onLine) {
+        try {
+          const cached = await readOfflineValue<Record<string, unknown> | null>(accountId, `artist-profile:${key}`);
+          if (cancelled) return;
+          if (cached !== null) setProfileByArtist((current) => ({ ...current, [key]: cached }));
+          setLoadedProfiles((current) => ({ ...current, [key]: true }));
+        } catch (error) { if (!cancelled) console.warn("Could not read cached artist details.", error); }
+        return;
+      }
       activeController = new AbortController();
       const timeout = setTimeout(() => activeController?.abort(), 8_000);
       try {
@@ -390,6 +411,8 @@ export default function ArtistExplorer({
           [key]: nextProfile ?? null,
         }));
         setLoadedProfiles((current) => ({ ...current, [key]: true }));
+        void writeOfflineValue(accountId, `artist-profile:${key}`, nextProfile ?? null).catch((error: unknown) =>
+          console.warn("Could not cache artist details.", error));
       } catch (error) {
         if (cancelled) return;
         console.warn("Artist profile unavailable", error);
@@ -409,7 +432,7 @@ export default function ArtistExplorer({
       activeController?.abort();
       if (retryTimer) clearTimeout(retryTimer);
     };
-  }, [currentArtist, language, loadedProfiles, t]);
+  }, [accountId, currentArtist, language, loadedProfiles, t]);
 
   if (view === "artists") {
     if (tracks.length === 0) {
