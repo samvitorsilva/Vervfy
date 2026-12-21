@@ -735,6 +735,22 @@ export class PlaybackController {
       return;
     }
     if (
+      attempt?.wantsPlayback &&
+      !this.audio.ended &&
+      document.visibilityState === "visible"
+    ) {
+      // A native pause that wasn't requested by the user (or by a recovery
+      // reload) must not clear wantsPlayback. Treat it as a stalled stream so
+      // the normal bounded retry path can reload the source and resume.
+      this.handlePlaybackFailure(
+        attempt,
+        new Error("Audio playback was interrupted unexpectedly"),
+        "Playback stopped unexpectedly. Check your connection and try again.",
+        "stalled",
+      );
+      return;
+    }
+    if (
       document.visibilityState === "hidden" &&
       attempt?.wantsPlayback &&
       !this.audio.ended
