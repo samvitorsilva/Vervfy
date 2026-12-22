@@ -136,7 +136,7 @@ test("background standby handoff requires real standby playback progress", () =>
     controller.indexOf("private handoffStandby"),
     controller.indexOf("private promoteStandby"),
   );
-  assert.match(handoff, /this\.standbyTransitionBlocked/);
+  assert.match(handoff, /this\.standbyAudio\.paused/);
   assert.match(handoff, /!this\.standbyHasProgressed/);
   assert.match(controller, /private readonly onStandbyTimeUpdate/);
 });
