@@ -44,7 +44,7 @@ const AUDIO_EVENTS = [
   "seeked",
 ] as const;
 
-const MAX_EVENTS_PER_PAGE = 100;
+const MAX_EVENTS_PER_PAGE = 200;
 
 export class PlaybackDiagnostics {
   private readonly sessionId = crypto.randomUUID();
@@ -58,8 +58,8 @@ export class PlaybackDiagnostics {
   }> = [];
 
   constructor(
-    private readonly active: HTMLAudioElement,
-    private readonly standby: HTMLAudioElement,
+    active: HTMLAudioElement,
+    standby: HTMLAudioElement,
     private readonly getContext: () => PlaybackDiagnosticContext,
     private readonly getRole: (audio: HTMLAudioElement) => "active" | "standby",
   ) {
