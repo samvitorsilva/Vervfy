@@ -1114,7 +1114,13 @@ export class PlaybackController {
         if (incoming.currentTime > lastIncomingTime + 0.02) {
           lastIncomingTime = incoming.currentTime;
           lastIncomingProgressAt = now;
-        } else if (incomingHasPlayed && !incoming.paused && now - lastIncomingProgressAt > 1_500) {
+        } else if (incomingHasPlayed && incoming.paused) {
+          // A browser/OS pause after successful standby playback must terminate
+          // the overlap. Otherwise the fade timer remains alive with frozen
+          // media time and the outgoing track can be left attenuated until end.
+          handleStandbyFailure(new Event("pause"));
+          return;
+        } else if (incomingHasPlayed && now - lastIncomingProgressAt > 1_500) {
           // Some engines fail to dispatch waiting/stalled reliably. Never let
           // the outgoing track remain attenuated while incoming time is frozen.
           handleStandbyFailure(new Event("stalled"));
