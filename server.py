@@ -1675,6 +1675,9 @@ class PlaybackDiagnosticEvent(BaseModel):
     playback_status: str = Field(max_length=20)
     queue_index: int = Field(ge=-1, le=10000)
     paused: bool | None = None
+    muted: bool | None = None
+    volume: float | None = Field(default=None, ge=0, le=1)
+    media_session_state: str | None = Field(default=None, max_length=20)
     ended: bool | None = None
     ready_state: int | None = Field(default=None, ge=0, le=4)
     network_state: int | None = Field(default=None, ge=0, le=3)
