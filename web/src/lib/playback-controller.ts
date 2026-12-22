@@ -803,6 +803,10 @@ export class PlaybackController {
   };
 
   private readonly onPause = (): void => {
+    // Browsers dispatch pause immediately before ended for naturally completed
+    // media. Let onEnded own queue advancement and standby promotion; otherwise
+    // this handler tears down a valid background crossfade before handoff.
+    if (this.audio.ended) return;
     const attempt = this.attempt;
     if (
       attempt?.recovering ||
