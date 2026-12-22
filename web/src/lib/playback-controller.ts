@@ -112,16 +112,21 @@ export class PlaybackController {
   constructor(audio: HTMLAudioElement, standbyAudio: HTMLAudioElement) {
     this.audio = audio;
     this.standbyAudio = standbyAudio;
-    this.diagnostics = new PlaybackDiagnostics(audio, standbyAudio, () => ({
-      wantsPlayback: this.attempt?.wantsPlayback ?? false,
-      attemptActive: this.attempt !== null,
-      crossfadeEnabled: this.crossfadeEnabled,
-      transitionProgress: this.transitionProgress,
-      transitionActive: this.transitionTimer !== null || this.transitionStarting,
-      standbyTrackPresent: this.standbyTrackId !== null,
-      playbackStatus: usePlayerStore.getState().playbackStatus,
-      queueIndex: usePlayerStore.getState().queueIndex,
-    }));
+    this.diagnostics = new PlaybackDiagnostics(
+      audio,
+      standbyAudio,
+      () => ({
+        wantsPlayback: this.attempt?.wantsPlayback ?? false,
+        attemptActive: this.attempt !== null,
+        crossfadeEnabled: this.crossfadeEnabled,
+        transitionProgress: this.transitionProgress,
+        transitionActive: this.transitionTimer !== null || this.transitionStarting,
+        standbyTrackPresent: this.standbyTrackId !== null,
+        playbackStatus: usePlayerStore.getState().playbackStatus,
+        queueIndex: usePlayerStore.getState().queueIndex,
+      }),
+      (element) => element === this.audio ? "active" : "standby",
+    );
     this.lastPlaybackTime = audio.currentTime;
     this.unsubscribeSession = listenForSessionEnd(() => {
       this.sessionEnded = true;
@@ -1193,6 +1198,7 @@ export class PlaybackController {
     this.standbyLastCurrentTime = outgoing.currentTime;
     this.audio = incoming;
     this.standbyAudio = outgoing;
+    this.diagnostics.mark("handoff_promoted", incoming);
     this.attachAudioListeners(incoming);
     const state = usePlayerStore.getState();
     state.setAudioElement(incoming);
