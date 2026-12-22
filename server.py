@@ -1658,7 +1658,7 @@ class PlaybackDiagnosticEvent(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     session_id: str = Field(min_length=16, max_length=64, pattern=r"^[a-f0-9-]+$")
-    sequence: int = Field(ge=1, le=100)
+    sequence: int = Field(ge=1, le=200)
     event: str = Field(min_length=2, max_length=40, pattern=r"^[a-z][a-z0-9_-]+$")
     element: Literal["active", "standby", "page"] = "page"
     client_time_ms: int = Field(ge=0)
