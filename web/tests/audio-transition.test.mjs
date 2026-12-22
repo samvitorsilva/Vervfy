@@ -87,17 +87,17 @@ test("sleep timer expiry cancels standby audio in both timer modes", () => {
     controller.indexOf("private checkSleepTimer"),
     controller.indexOf("private cancelAttempt"),
   );
-  assert.match(endedHandler, /sleepTimerEndTrackId[\\s\\S]*?this\\.cancelStandby\\(\\)/);
-  assert.match(sleepTimerHandler, /this\\.cancelStandby\\(\\)[\\s\\S]*?this\\.audio\\.pause\\(\\)/);
+  assert.match(endedHandler, /sleepTimerEndTrackId[\s\S]*?this\.cancelStandby\(\)/);
+  assert.match(sleepTimerHandler, /this\.cancelStandby\(\)[\s\S]*?this\.audio\.pause\(\)/);
 });
 
 test("manual volume changes update the active crossfade volume baseline", () => {
   const controller = readFileSync(new URL("../src/lib/playback-controller.ts", import.meta.url), "utf8");
   const app = readFileSync(new URL("../src/components/library-app.tsx", import.meta.url), "utf8");
-  assert.match(controller, /setVolume\\(volume: number, muted: boolean\\)/);
-  assert.match(controller, /this\\.transitionVolume = nextVolume/);
-  assert.match(app, /controller\\.setVolume\\(volume, muted\\)/);
-  assert.match(app, /getPlaybackController\\(\\)\\?\\.setVolume\\(nextVolume, nextVolume === 0\\)/);
+  assert.match(controller, /setVolume\(volume: number, muted: boolean\)/);
+  assert.match(controller, /this\.transitionVolume = nextVolume/);
+  assert.match(app, /controller\.setVolume\(volume, muted\)/);
+  assert.match(app, /getPlaybackController\(\)\?\.setVolume\(nextVolume, nextVolume === 0\)/);
 });
 
 test("crossfade promotion detaches the outgoing pause handler before stopping it", () => {
@@ -238,11 +238,11 @@ test("crossfade-off starts a buffered silent standby immediately before the boun
     controller.indexOf("private updateStandbyTransition"),
     controller.indexOf("private beginCrossfade"),
   );
-  assert.match(transition, /fade === 0[\\s\\S]*?remaining <= 0\\.75/);
-  assert.match(transition, /readyState >= HTMLMediaElement\\.HAVE_FUTURE_DATA/);
-  assert.match(transition, /hasBufferedLead\\(this\\.standbyAudio, 1\\)/);
-  assert.match(transition, /this\\.standbyAudio\\.volume = 0/);
-  assert.match(transition, /this\\.standbyAudio\\.play\\(\\)/);
+  assert.match(transition, /fade === 0[\s\S]*?remaining <= 0\.75/);
+  assert.match(transition, /readyState >= HTMLMediaElement\.HAVE_FUTURE_DATA/);
+  assert.match(transition, /hasBufferedLead\(this\.standbyAudio, 1\)/);
+  assert.match(transition, /this\.standbyAudio\.volume = 0/);
+  assert.match(transition, /this\.standbyAudio\.play\(\)/);
   assert.match(transition, /standbyGaplessStarting/);
 });
 
@@ -250,6 +250,6 @@ test("gapless standby is reset on pause and standby cancellation", () => {
   const controller = readFileSync(new URL("../src/lib/playback-controller.ts", import.meta.url), "utf8");
   const pause = controller.slice(controller.indexOf("  pause(): void"), controller.indexOf("  stop(): void"));
   const cancel = controller.slice(controller.indexOf("  private cancelStandby(): void"), controller.indexOf("  private restorePlayback"));
-  assert.match(pause, /this\\.standbyGaplessStarting = false/);
+  assert.match(pause, /this\.standbyGaplessStarting = false/);
   assert.match(cancel, /this\\.standbyGaplessStarting = false/);
 });
