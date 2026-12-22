@@ -1,0 +1,95 @@
+services:
+  # Free Key Value has no disk persistence; login allowlists now live in
+  # Postgres (auth_sessions). Redis remains for rate limits / short-lived tokens.
+  - type: keyvalue
+    name: vervfy-redis
+    plan: free
+    ipAllowList: []
+    maxmemoryPolicy: allkeys-lru
+
+  - type: web
+    name: vervfy-api
+    runtime: python
+    plan: free
+    buildCommand: pip install --require-hashes -r requirements.lock -r requirements-b2.lock
+    startCommand: uvicorn server:app --host 0.0.0.0 --port $PORT --no-access-log --no-proxy-headers --ws-max-size 8192 --ws-max-queue 16 --ws-ping-interval 20 --ws-ping-timeout 20
+    healthCheckPath: /healthz
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.7
+      - key: VERVFY_ENVIRONMENT
+        value: production
+      - key: VERVFY_HTTPS_ONLY
+        value: "1"
+      # Supabase Storage is the active audio provider. B2 is retained but disabled
+      # so existing Supabase songs continue to play without B2 bandwidth limits.
+      - key: VERVFY_B2_ENABLED
+        value: "0"
+      - key: VERVFY_B2_ARTWORK_ENABLED
+        value: "0"
+      - key: VERVFY_B2_KEY_ID
+        sync: false
+      - key: VERVFY_B2_APPLICATION_KEY
+        sync: false
+      - key: VERVFY_B2_PLAYBACK_SIGNING_KEY_B64
+        sync: false
+      - key: VERVFY_COOKIE_SAME_SITE
+        value: lax
+      - key: VERVFY_TRUSTED_PROXY_HOPS
+        # Forwarding is disabled until operator verifies proxy CIDRs and topology.
+        value: "0"
+      - key: VERVFY_SECRET_KEY
+        generateValue: true
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: vervfy-redis
+          property: connectionString
+      - key: DATABASE_URL
+        sync: false
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SERVICE_KEY
+        sync: false
+      - key: SUPABASE_BUCKET
+        value: songs
+      - key: GOOGLE_OAUTH_ENABLED
+        value: "0"
+      - key: VERVFY_WEBAUTHN_ENABLED
+        value: "0"
+      - key: VERVFY_CONNECT_ENABLED
+        value: "1"
+      - key: GOOGLE_OAUTH_TEST_USER_EMAIL
+        sync: false
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: GOOGLE_CLIENT_SECRET
+        sync: false
+      - key: GOOGLE_REDIRECT_URI
+        sync: false
+      - key: GOOGLE_FRONTEND_ORIGIN
+        sync: false
+      - key: GOOGLE_IDENTITY_LOOKUP_DATABASE_URL
+        sync: false
+      # Password recovery mail (set in the Render dashboard secret store; do not
+      # commit credentials). Render Free blocks outbound SMTP :587, so use:
+      # EMAIL_TRANSPORT=mailjet_api
+      # VERVFY_MAILJET_API_KEY / VERVFY_MAILJET_SECRET_KEY / VERVFY_EMAIL_FROM
+      # VERVFY_PASSWORD_RECOVERY_ENABLED=0 until live delivery is verified.
+      # FRONTEND_URL must be the public HTTPS frontend origin.
+
+  - type: web
+    name: vervfy-next
+    runtime: node
+    plan: free
+    rootDir: web
+    buildCommand: npm ci && npm run build
+    startCommand: npm run start
+    healthCheckPath: /manifest.webmanifest
+    envVars:
+      - key: NODE_VERSION
+        value: 22
+      - key: SITE_URL
+        value: https://vervfy.com
+      - key: BACKEND_URL
+        sync: false
