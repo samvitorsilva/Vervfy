@@ -91,6 +91,8 @@ export class PlaybackController {
   private attempt: PlaybackAttempt | null = null;
   private startTimer: number | null = null;
   private endTransitionPending = false;
+  private handoffAt = Number.NEGATIVE_INFINITY;
+  private handoffRetries = 0;
   private automaticFailureSkips = 0;
   private sleepTimerEndsAt: number | null = null;
   private sleepTimer: number | null = null;
@@ -840,6 +842,7 @@ export class PlaybackController {
       !this.audio.ended
     ) {
       usePlayerStore.getState().setPlaybackStatus("buffering");
+      this.retryAfterHandoff(attempt);
       return;
     }
     this.clearStallTimer(attempt);
@@ -862,6 +865,18 @@ export class PlaybackController {
     state.setPlaybackStatus(attempt?.failed ? "failed" : "paused");
     if (this.mediaSession) this.mediaSession.playbackState = "paused";
   };
+
+  // Android can pause the promoted element just after a background handoff.
+  // Retry at most twice, only within 10 s of it, so that later pauses
+  // (phone call, another app) are left alone.
+  private retryAfterHandoff(attempt: PlaybackAttempt): void {
+    if (performance.now() - this.handoffAt > 10_000 || this.handoffRetries >= 2) return;
+    this.handoffRetries += 1;
+    window.setTimeout(() => {
+      if (this.attempt !== attempt || !attempt.wantsPlayback || !this.audio.paused || this.audio.ended) return;
+      void this.audio.play().catch(() => {});
+    }, this.handoffRetries * 500);
+  }
 
   private readonly onEnded = (): void => {
     const attempt = this.attempt;
@@ -1242,6 +1257,8 @@ export class PlaybackController {
     this.audio = incoming;
     this.standbyAudio = outgoing;
     this.diagnostics.mark("handoff_promoted", incoming);
+    this.handoffAt = performance.now();
+    this.handoffRetries = 0;
     this.attachAudioListeners(incoming);
     const state = usePlayerStore.getState();
     state.setAudioElement(incoming);
