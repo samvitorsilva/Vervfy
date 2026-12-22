@@ -16,6 +16,8 @@ type PlaybackDiagnosticContext = {
 
 type DiagnosticElement = {
   paused: boolean;
+  muted: boolean;
+  volume: number;
   ended: boolean;
   ready_state: number;
   network_state: number;
@@ -111,6 +113,8 @@ export class PlaybackDiagnostics {
     }
     return {
       paused: audio.paused,
+      muted: audio.muted,
+      volume: Math.round(audio.volume * 1000) / 1000,
       ended: audio.ended,
       ready_state: audio.readyState,
       network_state: audio.networkState,
@@ -150,6 +154,7 @@ export class PlaybackDiagnostics {
       playback_status: context.playbackStatus,
       queue_index: context.queueIndex,
       ...(audio ? this.snapshot(audio) : {}),
+      media_session_state: navigator.mediaSession?.playbackState ?? "unsupported",
     };
     void apiFetch(
       "/api/playback/diagnostics",

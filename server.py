@@ -1692,7 +1692,7 @@ def record_playback_diagnostic(
 ):
     # No track names, URLs, signed leases, cookies, or account identifiers are
     # collected. The random per-page session ID only correlates one reproduction.
-    logging.getLogger("vervfy.playback_diagnostics").info(
+    logging.getLogger("vervfy.playback_diagnostics").warning(
         "playback_diagnostic %s", event.model_dump_json(exclude_none=True)
     )
     return {"ok": True}
