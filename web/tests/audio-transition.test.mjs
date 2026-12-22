@@ -192,6 +192,16 @@ test("crossfade requires buffered runway beyond the fade before starting or prom
   assert.equal(hasBufferedAudioLead(10, [{ start: 10, end: 11 }], 1), true);
 });
 
+test("a paused standby element aborts crossfade and restores outgoing audio", () => {
+  const controller = readFileSync(new URL("../src/lib/playback-controller.ts", import.meta.url), "utf8");
+  const crossfade = controller.slice(
+    controller.indexOf("private beginCrossfade"),
+    controller.indexOf("private handoffStandby"),
+  );
+  assert.match(crossfade, /incomingHasPlayed && incoming\.paused[\s\S]*?handleStandbyFailure\(new Event\("pause"\)\)/);
+  assert.match(crossfade, /handleStandbyFailure[\s\S]*?outgoing\.volume = this\.transitionVolume/);
+});
+
 test("crossfade controller gates fade start and promotion on buffered lead", () => {
   const controller = readFileSync(new URL("../src/lib/playback-controller.ts", import.meta.url), "utf8");
   assert.match(controller, /this\.hasBufferedLead\(this\.standbyAudio, fade \+ 1\)/);
