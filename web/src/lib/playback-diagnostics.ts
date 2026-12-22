@@ -65,9 +65,15 @@ export class PlaybackDiagnostics {
   ) {
     this.attachAudio(active);
     this.attachAudio(standby);
-    this.listen(document, "visibilitychange", () =>
-      this.record(document.visibilityState === "visible" ? "visibility_visible" : "visibility_hidden"),
-    );
+    this.listen(document, "visibilitychange", () => {
+      const event = document.visibilityState === "visible" ? "visibility_visible" : "visibility_hidden";
+      // Capture both physical elements at the lifecycle boundary. A silent
+      // active element can still report paused=false while the standby element
+      // is in the middle of a crossfade or handoff.
+      this.record(event);
+      this.record(event, this.getRole(active), active);
+      this.record(event, this.getRole(standby), standby);
+    });
     this.listen(window, "pagehide", () => this.record("pagehide"));
     this.listen(window, "pageshow", () => this.record("pageshow"));
     this.listen(window, "online", () => this.record("online"));
