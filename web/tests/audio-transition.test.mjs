@@ -231,3 +231,25 @@ test("visibility diagnostics snapshot both audio elements", () => {
   assert.match(listener, /this\.record\(event, this\.getRole\(active\), active\)/);
   assert.match(listener, /this\.record\(event, this\.getRole\(standby\), standby\)/);
 });
+
+test("crossfade-off starts a buffered silent standby immediately before the boundary", () => {
+  const controller = readFileSync(new URL("../src/lib/playback-controller.ts", import.meta.url), "utf8");
+  const transition = controller.slice(
+    controller.indexOf("private updateStandbyTransition"),
+    controller.indexOf("private beginCrossfade"),
+  );
+  assert.match(transition, /fade === 0[\\s\\S]*?remaining <= 0\\.75/);
+  assert.match(transition, /readyState >= HTMLMediaElement\\.HAVE_FUTURE_DATA/);
+  assert.match(transition, /hasBufferedLead\\(this\\.standbyAudio, 1\\)/);
+  assert.match(transition, /this\\.standbyAudio\\.volume = 0/);
+  assert.match(transition, /this\\.standbyAudio\\.play\\(\\)/);
+  assert.match(transition, /standbyGaplessStarting/);
+});
+
+test("gapless standby is reset on pause and standby cancellation", () => {
+  const controller = readFileSync(new URL("../src/lib/playback-controller.ts", import.meta.url), "utf8");
+  const pause = controller.slice(controller.indexOf("  pause(): void"), controller.indexOf("  stop(): void"));
+  const cancel = controller.slice(controller.indexOf("  private cancelStandby(): void"), controller.indexOf("  private restorePlayback"));
+  assert.match(pause, /this\\.standbyGaplessStarting = false/);
+  assert.match(cancel, /this\\.standbyGaplessStarting = false/);
+});
