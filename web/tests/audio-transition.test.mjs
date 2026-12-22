@@ -221,3 +221,13 @@ test("crossfade controller gates fade start and promotion on buffered lead", () 
   assert.match(controller, /this\.hasBufferedLead\(this\.standbyAudio, fade \+ 1\)/);
   assert.match(controller, /this\.hasBufferedLead\(incoming, 1\)/);
 });
+
+test("visibility diagnostics snapshot both audio elements", () => {
+  const diagnostics = readFileSync(new URL("../src/lib/playback-diagnostics.ts", import.meta.url), "utf8");
+  const listener = diagnostics.slice(
+    diagnostics.indexOf('this.listen(document, "visibilitychange"'),
+    diagnostics.indexOf('this.listen(window, "pagehide"'),
+  );
+  assert.match(listener, /this\.record\(event, this\.getRole\(active\), active\)/);
+  assert.match(listener, /this\.record\(event, this\.getRole\(standby\), standby\)/);
+});
