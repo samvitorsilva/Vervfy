@@ -87,7 +87,7 @@ test.describe("mobile PWA branding", () => {
 
     await expect.poll(() => page.evaluate(() => navigator.serviceWorker.controller !== null)).toBe(true);
     await expect.poll(() => page.evaluate(async () => {
-      const cache = await caches.open("vervfy-next-shell-v7");
+      const cache = await caches.open("vervfy-next-shell-v8");
       return Boolean(await cache.match("/icon-192.png?v=20261206"));
     })).toBe(true);
 
@@ -114,7 +114,7 @@ test.describe("mobile PWA branding", () => {
       return { cacheNames, hasSavedAudio: Boolean(savedAudio), tracks };
     });
 
-    expect(remaining.cacheNames).toContain("vervfy-next-shell-v7");
+    expect(remaining.cacheNames).toContain("vervfy-next-shell-v8");
     expect(remaining.cacheNames).not.toContain("vervfy-next-shell-v6");
     expect(remaining.cacheNames).toContain("vervfy-user-media-fixture");
     expect(remaining.hasSavedAudio).toBe(true);

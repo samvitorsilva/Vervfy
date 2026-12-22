@@ -131,7 +131,6 @@ export class PlaybackController {
     this.mediaSession = navigator.mediaSession ?? null;
 
     this.attachAudioListeners(audio);
-    navigator.serviceWorker?.addEventListener("message", this.onServiceWorkerMessage);
     this.standbyAudio.volume = 0;
     this.standbyAudio.preload = "none";
     this.standbyAudio.addEventListener("canplay", this.onStandbyCanPlay);
@@ -460,7 +459,6 @@ export class PlaybackController {
     this.sleepTimer = null;
     this.cancelAttempt();
     this.detachAudioListeners(this.audio);
-    navigator.serviceWorker?.removeEventListener("message", this.onServiceWorkerMessage);
     this.standbyAudio.removeEventListener("canplay", this.onStandbyCanPlay);
     this.standbyAudio.removeEventListener("playing", this.onStandbyPlaying);
     this.standbyAudio.removeEventListener("timeupdate", this.onStandbyTimeUpdate);
@@ -865,6 +863,13 @@ export class PlaybackController {
       return;
     }
     if (this.handoffStandby()) return;
+    if (this.crossfadeEnabled && this.standbyTrackId !== null) {
+      console.warn("[audio] handoff failed", {
+        blocked: this.standbyTransitionBlocked,
+        readyState: this.standbyAudio.readyState,
+        paused: this.standbyAudio.paused,
+      });
+    }
     this.playNext(true);
   };
 
@@ -940,47 +945,6 @@ export class PlaybackController {
         "This track could not be played. Check the file format or your connection.",
       );
     }, 250);
-  };
-
-  private readonly onServiceWorkerMessage = (event: MessageEvent<unknown>): void => {
-    if (
-      !event.data ||
-      typeof event.data !== "object" ||
-      !("type" in event.data) ||
-      event.data.type !== "vervfy:b2-playback-bandwidth-limit" ||
-      !("path" in event.data) ||
-      typeof event.data.path !== "string"
-    ) {
-      return;
-    }
-    const attempt = this.attempt;
-    if (!attempt || attempt.failed || !attempt.wantsPlayback) return;
-    let currentPaths: string[];
-    try {
-      currentPaths = [attempt.src, attempt.retrySource]
-        .filter((source): source is string => source !== null)
-        .map((source) => new URL(source, window.location.href).pathname);
-    } catch {
-      return;
-    }
-    if (!currentPaths.includes(event.data.path)) return;
-
-    if (attempt.errorTimer !== null && attempt.errorTimer !== undefined) {
-      window.clearTimeout(attempt.errorTimer);
-      attempt.errorTimer = null;
-    }
-    if (attempt.retryTimer !== null) {
-      window.clearTimeout(attempt.retryTimer);
-      attempt.retryTimer = null;
-    }
-
-    const error = new Error("B2 playback bandwidth limit reached");
-    error.name = "B2BandwidthLimitError";
-    this.handlePlaybackFailure(
-      attempt,
-      error,
-      "Playback is temporarily unavailable because the B2 bandwidth limit has been reached.",
-    );
   };
 
   private nextDeterministicIndex(): number | null {
@@ -1102,7 +1066,6 @@ export class PlaybackController {
     this.transitionFailureHandler = handleStandbyFailure;
     this.transitionFailureAudio = incoming;
     incoming.addEventListener("waiting", handleStandbyFailure);
-    incoming.addEventListener("stalled", handleStandbyFailure);
     incoming.addEventListener("error", handleStandbyFailure);
     void incoming.play().then(() => {
       if (generation !== this.transitionGeneration || this.standbyTrackId !== trackId || !this.transitionStarting) { incoming.pause(); return; }
@@ -1173,17 +1136,16 @@ export class PlaybackController {
     const index = this.nextDeterministicIndex();
     // Background pages may have throttled JavaScript timers, but an already
     // playing standby element can still carry audio through the track boundary.
-    // Promote only when it is genuinely playing and has buffered future data;
-    // otherwise let the primary element perform the normal automatic transition.
+    // Keep it even if it is briefly buffering: restarting the track on the other
+    // element while hidden can be refused or suspended by mobile browsers.
     if (
       index === null ||
       this.standbyTrackId !== state.queue[index] ||
-      (!this.standbySource && !this.standbyLease) ||
-      this.standbyTransitionBlocked ||
+      !this.standbySource ||
+      this.standbyAudio.error ||
       (!this.standbyHasProgressed && this.standbyAudio.currentTime <= 0.05) ||
       this.standbyAudio.paused ||
-      this.standbyAudio.ended ||
-      this.standbyAudio.readyState < HTMLMediaElement.HAVE_FUTURE_DATA
+      this.standbyAudio.ended
     ) return false;
     this.promoteStandby(index, this.standbyTrackId);
     return true;
@@ -1241,7 +1203,6 @@ export class PlaybackController {
     }
     if (this.transitionFailureHandler && failureAudio) {
       failureAudio.removeEventListener("waiting", this.transitionFailureHandler);
-      failureAudio.removeEventListener("stalled", this.transitionFailureHandler);
       failureAudio.removeEventListener("error", this.transitionFailureHandler);
       this.transitionFailureHandler = null;
       this.transitionFailureAudio = null;
@@ -1539,9 +1500,7 @@ export class PlaybackController {
       return;
     }
     const mediaErrorCode = this.audio.error?.code;
-    const bandwidthLimited = errorName === "B2BandwidthLimitError";
     const retryableNetworkError =
-      !bandwidthLimited &&
       (failureKind === "stalled" ||
         errorName === "NetworkError" ||
         mediaErrorCode === MediaError.MEDIA_ERR_ABORTED ||
