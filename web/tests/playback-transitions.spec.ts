@@ -223,6 +223,30 @@ test("3-second crossfade promotes the prefetched audio element", async ({ page }
 });
 
 
+test("a stalled event on an audible incoming track does not restart it at handoff", async ({ page }) => {
+  await openLibrary(page, true);
+  // Reload the scenario state: rewind to just before the overlap on the promoted track.
+  await page.evaluate(() => {
+    const audio = (window as Window & { __audioPlayCalls?: HTMLAudioElement[] }).__audioPlayCalls!.at(-1)!;
+    audio.currentTime = audio.duration - 3.2;
+    audio.dispatchEvent(new Event("timeupdate"));
+  });
+  const handle = await page.waitForFunction(() => {
+    const calls = (window as Window & { __audioPlayCalls?: HTMLAudioElement[] }).__audioPlayCalls!;
+    const [incoming] = Array.from(document.querySelectorAll("audio")).filter((a) => !a.paused && a.currentTime > 0 && a.currentTime < 2);
+    return incoming ? { incoming, outgoing: calls.find((a) => a !== incoming)!, plays: calls.length } : null;
+  });
+  const kept = await handle.evaluate((value) => {
+    const { incoming, outgoing, plays } = value!;
+    const source = incoming.src;
+    incoming.dispatchEvent(new Event("stalled"));
+    outgoing.dispatchEvent(new Event("ended"));
+    const calls = (window as Window & { __audioPlayCalls?: HTMLAudioElement[] }).__audioPlayCalls!;
+    return incoming.src === source && !incoming.paused && !calls.slice(plays).includes(outgoing);
+  });
+  expect(kept).toBe(true);
+});
+
 test("crossfade restores the outgoing track when the incoming stream stalls", async ({ page }) => {
   await openLibrary(page, true, true);
 });
