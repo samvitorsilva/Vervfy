@@ -63,6 +63,20 @@ test("queue prefetch respects repeat, shuffle, and stop-after-current-track rule
   assert.equal(prefetchQueueIndex(queue, 0, false, "all", "b"), 1);
 });
 
+test("cancelling an already-empty standby element is a no-op", () => {
+  const controller = readFileSync(new URL("../src/lib/playback-controller.ts", import.meta.url), "utf8");
+  const cancel = controller.slice(
+    controller.indexOf("private cancelStandby"),
+    controller.indexOf("private restorePlayback"),
+  );
+  assert.match(cancel, /const hasStandbyState =/);
+  assert.match(cancel, /if \(!hasStandbyState\) return;/);
+  assert.ok(
+    cancel.indexOf("if (!hasStandbyState) return;") < cancel.indexOf('this.standbyAudio.load()'),
+    "an empty standby element must not be reset",
+  );
+});
+
 test("sleep timer expiry cancels standby audio in both timer modes", () => {
   const controller = readFileSync(new URL("../src/lib/playback-controller.ts", import.meta.url), "utf8");
   const endedHandler = controller.slice(
