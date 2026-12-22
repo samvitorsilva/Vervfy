@@ -251,5 +251,5 @@ test("gapless standby is reset on pause and standby cancellation", () => {
   const pause = controller.slice(controller.indexOf("  pause(): void"), controller.indexOf("  stop(): void"));
   const cancel = controller.slice(controller.indexOf("  private cancelStandby(): void"), controller.indexOf("  private restorePlayback"));
   assert.match(pause, /this\.standbyGaplessStarting = false/);
-  assert.match(cancel, /this\\.standbyGaplessStarting = false/);
+  assert.match(cancel, /this\.standbyGaplessStarting = false/);
 });
