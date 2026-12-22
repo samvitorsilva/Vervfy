@@ -141,7 +141,14 @@ export class PlaybackDiagnostics {
       visibility: document.visibilityState,
       online: navigator.onLine,
       page_lifecycle: document.visibilityState === "hidden" ? "background" : "foreground",
-      ...context,
+      wants_playback: context.wantsPlayback,
+      attempt_active: context.attemptActive,
+      crossfade_enabled: context.crossfadeEnabled,
+      transition_progress: context.transitionProgress,
+      transition_active: context.transitionActive,
+      standby_track_present: context.standbyTrackPresent,
+      playback_status: context.playbackStatus,
+      queue_index: context.queueIndex,
       ...(audio ? this.snapshot(audio) : {}),
     };
     void apiFetch(
