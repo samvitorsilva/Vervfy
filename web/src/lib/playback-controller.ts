@@ -5,6 +5,7 @@ import { usePlayerStore, type TrackRecord } from "@/store/player-store";
 import { AudioLease } from "@/lib/audio-lease";
 import { listenForSessionEnd } from "@/lib/session-events";
 import { hasBufferedAudioLead, planAudioTransition, prefetchQueueIndex } from "@/lib/audio-transition";
+import { PlaybackDiagnostics } from "@/lib/playback-diagnostics";
 
 interface PlaybackAttempt {
   lease: AudioLease | null;
@@ -106,10 +107,21 @@ export class PlaybackController {
   private pendingSeekPosition: number | null = null;
   private pendingSeekTrackId: string | null = null;
   private readonly mediaSession: MediaSession | null;
+  private readonly diagnostics: PlaybackDiagnostics;
 
   constructor(audio: HTMLAudioElement, standbyAudio: HTMLAudioElement) {
     this.audio = audio;
     this.standbyAudio = standbyAudio;
+    this.diagnostics = new PlaybackDiagnostics(audio, standbyAudio, () => ({
+      wantsPlayback: this.attempt?.wantsPlayback ?? false,
+      attemptActive: this.attempt !== null,
+      crossfadeEnabled: this.crossfadeEnabled,
+      transitionProgress: this.transitionProgress,
+      transitionActive: this.transitionTimer !== null || this.transitionStarting,
+      standbyTrackPresent: this.standbyTrackId !== null,
+      playbackStatus: usePlayerStore.getState().playbackStatus,
+      queueIndex: usePlayerStore.getState().queueIndex,
+    }));
     this.lastPlaybackTime = audio.currentTime;
     this.unsubscribeSession = listenForSessionEnd(() => {
       this.sessionEnded = true;
@@ -450,6 +462,7 @@ export class PlaybackController {
   }
 
   dispose(): void {
+    this.diagnostics.dispose();
     this.unsubscribeSession?.();
     this.unsubscribeSession = null;
     this.stop();

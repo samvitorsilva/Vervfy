@@ -1651,6 +1651,53 @@ def require_api_user(request: Request):
     return row
 
 
+
+class PlaybackDiagnosticEvent(BaseModel):
+    """Small, privacy-safe snapshot emitted by the in-browser playback controller."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    session_id: str = Field(min_length=16, max_length=64, pattern=r"^[a-f0-9-]+$")
+    sequence: int = Field(ge=1, le=100)
+    event: str = Field(min_length=2, max_length=40, pattern=r"^[a-z][a-z0-9_-]+$")
+    element: Literal["active", "standby", "page"] = "page"
+    client_time_ms: int = Field(ge=0)
+    performance_ms: float = Field(ge=0)
+    visibility: Literal["visible", "hidden", "prerender", "unloaded"]
+    online: bool
+    page_lifecycle: str = Field(max_length=20)
+    wants_playback: bool = False
+    attempt_active: bool = False
+    crossfade_enabled: bool = False
+    transition_active: bool = False
+    transition_progress: float = Field(ge=0, le=1)
+    standby_track_present: bool = False
+    playback_status: str = Field(max_length=20)
+    queue_index: int = Field(ge=-1, le=10000)
+    paused: bool | None = None
+    ended: bool | None = None
+    ready_state: int | None = Field(default=None, ge=0, le=4)
+    network_state: int | None = Field(default=None, ge=0, le=3)
+    current_time: float | None = Field(default=None, ge=0)
+    duration: float | None = None
+    buffered_ahead: float | None = Field(default=None, ge=0)
+    media_error_code: int | None = Field(default=None, ge=1, le=4)
+
+
+@app.post("/api/playback/diagnostics")
+def record_playback_diagnostic(
+    event: PlaybackDiagnosticEvent,
+    _user=Depends(require_api_user),
+    _csrf=Depends(auth.verify_api_csrf),
+):
+    # No track names, URLs, signed leases, cookies, or account identifiers are
+    # collected. The random per-page session ID only correlates one reproduction.
+    logging.getLogger("vervfy.playback_diagnostics").info(
+        "playback_diagnostic %s", event.model_dump_json(exclude_none=True)
+    )
+    return {"ok": True}
+
+
 def _track_cover_url(track) -> str:
     if track.cover_url:
         return track.cover_url
