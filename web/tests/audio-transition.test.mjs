@@ -102,6 +102,20 @@ test("volume changes preserve crossfade progress even when volume reaches zero",
   assert.match(controller, /this\.standbyAudio\.volume = nextVolume \* this\.transitionProgress/);
 });
 
+test("natural end pause does not cancel a background crossfade before handoff", () => {
+  const controller = readFileSync(new URL("../src/lib/playback-controller.ts", import.meta.url), "utf8");
+  const pauseHandler = controller.slice(
+    controller.indexOf("private readonly onPause"),
+    controller.indexOf("private readonly onEnded"),
+  );
+  assert.match(pauseHandler, /if \(this\.audio\.ended\) return/);
+  assert.ok(
+    pauseHandler.indexOf("if (this.audio.ended) return") <
+      pauseHandler.indexOf("this.cancelTransition()"),
+    "natural end must be left to onEnded before transition cleanup",
+  );
+});
+
 test("background standby handoff requires real standby playback progress", () => {
   const controller = readFileSync(new URL("../src/lib/playback-controller.ts", import.meta.url), "utf8");
   const handoff = controller.slice(
