@@ -82,6 +82,7 @@ export class PlaybackController {
   private transitionProgress = 0;
   private standbyTransitionBlocked = false;
   private standbyHasProgressed = false;
+  private standbyGaplessStarting = false;
   private standbyLastCurrentTime = 0;
   private transitionFailureHandler: ((event: Event) => void) | null = null;
   private transitionFailureAudio: HTMLAudioElement | null = null;
@@ -439,6 +440,7 @@ export class PlaybackController {
     this.audio.volume = this.transitionVolume ?? this.audio.volume;
     this.transitionVolume = null;
     this.standbyAudio.volume = 0;
+    this.standbyGaplessStarting = false;
     if (this.standbyTrackId) this.standbyAudio.currentTime = 0;
     this.standbyTransitionBlocked = false;
     if (this.attempt) {
@@ -1007,6 +1009,7 @@ export class PlaybackController {
       this.standbySourceKey = sourceKey;
       this.standbyTransitionBlocked = false;
       this.standbyHasProgressed = false;
+      this.standbyGaplessStarting = false;
       this.standbyLastCurrentTime = 0;
       const setStandbySource = (url: string) => {
         if (generation !== this.transitionGeneration || this.standbyTrackId !== trackId) return;
@@ -1026,8 +1029,7 @@ export class PlaybackController {
     if (
       this.standbyTrackId === trackId &&
       this.standbySource &&
-      fade > 0 &&
-      remaining <= fade + 5 &&
+      (fade > 0 ? remaining <= fade + 5 : remaining <= plan.prefetchLeadSeconds) &&
       this.standbyAudio.preload !== "auto"
     ) {
       // Upgrade from metadata preloading early enough for the browser to buffer
@@ -1048,6 +1050,37 @@ export class PlaybackController {
       !this.transitionStarting
     ) {
       this.beginCrossfade(index, trackId, fade);
+    }
+    // With crossfade disabled, start the already-buffered standby element just
+    // before the boundary. This moves the autoplay decision ahead of the
+    // background track change; it remains inaudible until it is promoted.
+    if (
+      fade === 0 &&
+      this.standbyTrackId === trackId &&
+      this.standbySource &&
+      remaining <= 0.75 &&
+      this.standbyAudio.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA &&
+      this.hasBufferedLead(this.standbyAudio, 1) &&
+      !this.standbyTransitionBlocked &&
+      this.standbyAudio.paused &&
+      !this.standbyGaplessStarting &&
+      !this.audio.paused
+    ) {
+      const generation = this.transitionGeneration;
+      this.standbyGaplessStarting = true;
+      this.standbyAudio.muted = this.audio.muted;
+      this.standbyAudio.volume = 0;
+      void this.standbyAudio.play().then(() => {
+        this.standbyGaplessStarting = false;
+        if (generation !== this.transitionGeneration || this.standbyTrackId !== trackId) {
+          this.standbyAudio.pause();
+        }
+      }).catch(() => {
+        this.standbyGaplessStarting = false;
+        if (generation === this.transitionGeneration && this.standbyTrackId === trackId) {
+          this.standbyTransitionBlocked = true;
+        }
+      });
     }
   }
 
@@ -1255,6 +1288,7 @@ export class PlaybackController {
   };
 
   private cancelStandby(): void {
+    this.standbyGaplessStarting = false;
     // updateStandbyTransition can call this repeatedly when prefetch is not
     // available (for example, while shuffle is enabled). Do not repeatedly
     // reset an already-empty media element: load() emits abort/emptied events
