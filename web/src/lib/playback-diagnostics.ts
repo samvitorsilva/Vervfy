@@ -2,7 +2,6 @@
 
 import { apiFetch } from "@/lib/api/client";
 
-type AudioRole = "active" | "standby";
 type PlaybackDiagnosticContext = {
   wantsPlayback: boolean;
   attemptActive: boolean;
@@ -62,9 +61,10 @@ export class PlaybackDiagnostics {
     private readonly active: HTMLAudioElement,
     private readonly standby: HTMLAudioElement,
     private readonly getContext: () => PlaybackDiagnosticContext,
+    private readonly getRole: (audio: HTMLAudioElement) => "active" | "standby",
   ) {
-    this.attachAudio(active, "active");
-    this.attachAudio(standby, "standby");
+    this.attachAudio(active);
+    this.attachAudio(standby);
     this.listen(document, "visibilitychange", () =>
       this.record(document.visibilityState === "visible" ? "visibility_visible" : "visibility_hidden"),
     );
@@ -91,10 +91,14 @@ export class PlaybackDiagnostics {
     this.listeners.push({ target, type, listener });
   }
 
-  private attachAudio(audio: HTMLAudioElement, role: AudioRole): void {
+  private attachAudio(audio: HTMLAudioElement): void {
     for (const event of AUDIO_EVENTS) {
-      this.listen(audio, event, () => this.record(event, role, audio));
+      this.listen(audio, event, () => this.record(event, this.getRole(audio), audio));
     }
+  }
+
+  mark(event: string, audio: HTMLAudioElement): void {
+    this.record(event, this.getRole(audio), audio);
   }
 
   private snapshot(audio: HTMLAudioElement): DiagnosticElement {
@@ -125,7 +129,7 @@ export class PlaybackDiagnostics {
     };
   }
 
-  private record(event: string, role: AudioRole | "page" = "page", audio?: HTMLAudioElement): void {
+  private record(event: string, role: "active" | "standby" | "page" = "page", audio?: HTMLAudioElement): void {
     if (this.disposed || this.sent >= MAX_EVENTS_PER_PAGE) return;
     this.sent += 1;
     this.sequence += 1;
