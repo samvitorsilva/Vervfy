@@ -1255,6 +1255,21 @@ export class PlaybackController {
   };
 
   private cancelStandby(): void {
+    // updateStandbyTransition can call this repeatedly when prefetch is not
+    // available (for example, while shuffle is enabled). Do not repeatedly
+    // reset an already-empty media element: load() emits abort/emptied events
+    // and can churn Android's background media pipeline.
+    const hasStandbyState =
+      this.standbyTrackId !== null ||
+      this.standbySourceKey !== null ||
+      this.standbySource !== null ||
+      this.standbyLease !== null ||
+      this.transitionTimer !== null ||
+      this.transitionStarting ||
+      this.standbyAudio.getAttribute("src") !== null ||
+      !this.standbyAudio.paused;
+    if (!hasStandbyState) return;
+
     const wasTransitioning = this.transitionTimer !== null || this.transitionStarting;
     this.cancelTransition();
     if (wasTransitioning) {
