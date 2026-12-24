@@ -701,7 +701,7 @@ class B2ApplicationIntegrationTests(unittest.TestCase):
                 key: values[0]
                 for key, values in parse_qs(urlsplit(offline_lease["url"]).query).items()
             }
-            request.scope["headers"] = []
+            request = Request(dict(request.scope, headers=[]))
             offline_admission = admission_route.endpoint(
                 object_id=str(object_id),
                 expires=int(offline_params["expires"]),
