@@ -1,0 +1,31 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { planAudioTransition } from "../src/lib/audio-transition.ts";
+
+test("crossfade standby authorization starts early without eagerly expanding the audio preload window", () => {
+  assert.deepEqual(planAudioTransition(180, true, 3), {
+    crossfadeSeconds: 3,
+    prefetchLeadSeconds: 20,
+  });
+});
+
+test("long crossfades get a bounded earlier standby preparation window", () => {
+  assert.deepEqual(planAudioTransition(180, true, 12), {
+    crossfadeSeconds: 12,
+    prefetchLeadSeconds: 29,
+  });
+});
+
+test("crossfade disabled keeps the existing gapless preparation window", () => {
+  assert.deepEqual(planAudioTransition(180, false, 3), {
+    crossfadeSeconds: 0,
+    prefetchLeadSeconds: 5,
+  });
+});
+
+test("short tracks do not receive a crossfade preparation window", () => {
+  assert.deepEqual(planAudioTransition(6, true, 3), {
+    crossfadeSeconds: 0,
+    prefetchLeadSeconds: 5,
+  });
+});
