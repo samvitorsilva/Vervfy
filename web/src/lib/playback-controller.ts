@@ -1040,7 +1040,10 @@ export class PlaybackController {
         if (generation !== this.transitionGeneration || this.standbyTrackId !== trackId) return;
         this.standbySource = url;
         this.diagnostics.mark("standby_source_ready", this.standbyAudio);
-        this.standbyAudio.preload = "metadata";
+        // Select the source once with full preload enabled. Calling load() again
+        // after upgrading preload can restart resource selection and interrupt
+        // an in-flight Range request on slower mobile connections.
+        this.standbyAudio.preload = "auto";
         this.standbyAudio.src = url;
         this.standbyAudio.load();
       };
@@ -1069,18 +1072,8 @@ export class PlaybackController {
         setStandbySource(new URL(track.offlineUrl || track.streamUrl, window.location.href).href);
       }
     }
-    if (
-      this.standbyTrackId === trackId &&
-      this.standbySource &&
-      (fade > 0 ? remaining <= fade + 17 : remaining <= plan.prefetchLeadSeconds) &&
-      this.standbyAudio.preload !== "auto"
-    ) {
-      // Upgrade from metadata preloading early enough for the browser to buffer
-      // audio before the fade window begins.
-      this.diagnostics.mark("standby_preload_auto", this.standbyAudio);
-      this.standbyAudio.preload = "auto";
-      this.standbyAudio.load();
-    }
+    // Full preload is selected before assigning src above, avoiding a second
+    // load() call that could restart a mobile network's in-flight media request.
     if (
       this.standbyTrackId === trackId &&
       this.standbySource &&
