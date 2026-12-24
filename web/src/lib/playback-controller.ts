@@ -1050,7 +1050,10 @@ export class PlaybackController {
       const setStandbySource = (url: string) => {
         if (generation !== this.transitionGeneration || this.standbyTrackId !== trackId) return;
         this.standbySource = url;
-        this.standbyAudio.preload = "metadata";
+        // Select full preload before assigning the source. Upgrading from
+        // metadata to auto later calls load() again and can abort the active
+        // Range request on slower mobile connections.
+        this.standbyAudio.preload = "auto";
         this.standbyAudio.src = url;
         this.standbyAudio.load();
       };
@@ -1061,17 +1064,6 @@ export class PlaybackController {
       } else {
         setStandbySource(new URL(track.offlineUrl || track.streamUrl, window.location.href).href);
       }
-    }
-    if (
-      this.standbyTrackId === trackId &&
-      this.standbySource &&
-      (fade > 0 ? remaining <= fade + 5 : remaining <= plan.prefetchLeadSeconds) &&
-      this.standbyAudio.preload !== "auto"
-    ) {
-      // Upgrade from metadata preloading early enough for the browser to buffer
-      // audio before the fade window begins.
-      this.standbyAudio.preload = "auto";
-      this.standbyAudio.load();
     }
     if (
       this.standbyTrackId === trackId &&
