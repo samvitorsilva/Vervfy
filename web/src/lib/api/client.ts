@@ -28,7 +28,9 @@ function redirectToLoginOnUnauthorized(input: string, response: Response): void 
     response.status === 401
   ) {
     endLocalSession();
-    window.location.assign("/login");
+    // A missing/expired API session must return to the public landing page.
+    // The login screen is an explicit user choice, not an automatic redirect.
+    window.location.replace("/");
   }
 }
 
