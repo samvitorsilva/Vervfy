@@ -231,6 +231,18 @@ test("standby source selects full preload before assigning src without a second 
   assert.equal((transition.match(/this\.standbyAudio\.load\(\)/g) ?? []).length, 1);
 });
 
+test("crossfade refreshes the standby lease after a transient play rejection", () => {
+  const controller = readFileSync(new URL("../src/lib/playback-controller.ts", import.meta.url), "utf8");
+  const crossfade = controller.slice(
+    controller.indexOf("private beginCrossfade"),
+    controller.indexOf("private handoffStandby"),
+  );
+  const rejection = crossfade.slice(crossfade.indexOf("}).catch((error: unknown) =>"));
+  assert.match(rejection, /errorName !== "NotAllowedError"/);
+  assert.match(rejection, /this\.standbyRetryNeeded = true/);
+  assert.match(rejection, /this\.scheduleStandbyRetry\(trackId, generation\)/);
+});
+
 test("crossfade controller gates fade start and promotion on buffered lead", () => {
   const controller = readFileSync(new URL("../src/lib/playback-controller.ts", import.meta.url), "utf8");
   assert.match(controller, /this\.hasBufferedLead\(this\.standbyAudio, fade \+ 1\)/);
