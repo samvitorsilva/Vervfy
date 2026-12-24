@@ -68,6 +68,6 @@ test("standby source selects full preload before its single resource load", asyn
     controller.indexOf("if (lease) {", controller.indexOf("const setStandbySource = (url: string) => {")),
   );
   assert.ok(sourceSetup.indexOf('this.standbyAudio.preload = "auto"') < sourceSetup.indexOf("this.standbyAudio.src = url"));
-  assert.equal((sourceSetup.match(/this\\.standbyAudio\\.load\\(\\)/g) || []).length, 1);
+  assert.equal(sourceSetup.split("this.standbyAudio.load()").length - 1, 1);
   assert.ok(!controller.includes("remaining <= fade + 17"));
 });
