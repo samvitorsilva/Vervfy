@@ -10,6 +10,7 @@ import { LibraryLoadingScreen } from "@/components/page-loading";
 import SiteFooter from "@/components/site-footer";
 import { featuresContent } from "@/lib/features-content";
 import { useLanguage } from "@/lib/i18n";
+import { SESSION_ENDED } from "@/lib/session-events";
 
 type SessionStatus = "checking" | "anonymous" | "authenticated" | "error";
 
@@ -20,7 +21,10 @@ export default function Homepage({ hasSessionCookie = false }: { hasSessionCooki
 
   useEffect(() => {
     let active = true;
-
+    const onSessionEnded = () => {
+      if (active) setSessionStatus("anonymous");
+    };
+    window.addEventListener(SESSION_ENDED, onSessionEnded);
 
     void fetch("/api/me", { credentials: "same-origin", cache: "no-store" })
       .then((response) => {
@@ -55,6 +59,7 @@ export default function Homepage({ hasSessionCookie = false }: { hasSessionCooki
 
     return () => {
       active = false;
+      window.removeEventListener(SESSION_ENDED, onSessionEnded);
     };
   }, [sessionAttempt]);
 
