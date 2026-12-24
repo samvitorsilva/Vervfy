@@ -29,10 +29,9 @@ export function planAudioTransition(
     ? requested
     : 0;
 
-  // Start standby authorization and metadata discovery well before the fade.
-  // The controller keeps preload="metadata" until fade + 5 seconds remain, so
-  // this earlier lead does not eagerly download the full next track on mobile.
-  // It gives slower/high-latency connections time to obtain a valid B2 lease.
+  // Start standby authorization and full audio preloading well before the fade.
+  // The controller assigns the source once with preload="auto", avoiding a
+  // later load() restart while a mobile connection is fetching media data.
   const prefetchLeadSeconds = crossfadeSeconds > 0
     ? Math.min(29, Math.max(20, crossfadeSeconds + 17))
     : 5;
