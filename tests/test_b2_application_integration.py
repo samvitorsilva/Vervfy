@@ -685,7 +685,7 @@ class B2ApplicationIntegrationTests(unittest.TestCase):
                     user={"id": "a"},
                 )
         self.assertEqual(expired.exception.status_code, 404)
-        self.assertIn("lease_expired_or_invalid", "\\n".join(captured.output))
+        self.assertIn("lease_expired_or_invalid", "\n".join(captured.output))
         request.scope["headers"] = [(b"range", b"bytes=2-5")]
         response = admission_route.endpoint(
             object_id=str(object_id),
