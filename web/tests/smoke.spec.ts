@@ -378,7 +378,7 @@ test("private artwork loads lazily and reuses the account-scoped cache", async (
   expect(artworkRequests).toBe(1);
 
   await page.getByRole("button", { name: "Log out" }).click();
-  await expect(page).toHaveURL(/\/login\/?$/);
+  await expect(page).toHaveURL(/\/$/);
   await expect
     .poll(() =>
       page.evaluate(async () => (await fetch("/api/me", { cache: "no-store" })).status),
@@ -1748,10 +1748,11 @@ test("mobile player menu opens MusicBrainz cover art information", async ({ page
   ).toBeFocused();
 });
 
-test("opening the library with an expired session returns to login", async ({ page }) => {
+test("opening the library with an expired session shows the public landing page", async ({ page }) => {
   await page.goto("/");
-  await expect(page).toHaveURL(/\/login$/);
-  await expect(page.getByRole("heading", { name: "Welcome back" })).toBeVisible();
+  await expect(page).toHaveURL(/\/$/);
+  await expect(page.getByRole("link", { name: "Create account" }).first()).toBeVisible();
+  await expect(page.getByRole("link", { name: "Log in" }).first()).toBeVisible();
 });
 
 test("service worker serves the offline fallback without caching backend APIs", async ({
