@@ -14,9 +14,9 @@ import { SESSION_ENDED } from "@/lib/session-events";
 
 type SessionStatus = "checking" | "anonymous" | "authenticated" | "error";
 
-export default function Homepage({ hasSessionCookie = false }: { hasSessionCookie?: boolean }) {
+export default function Homepage() {
   const { language, t } = useLanguage();
-  const [sessionStatus, setSessionStatus] = useState<SessionStatus>(hasSessionCookie ? "checking" : "anonymous");
+  // Render the public landing page immediately. Only mount the private player\n  // after /api/me confirms a live session (or a valid offline account).\n  const [sessionStatus, setSessionStatus] = useState<SessionStatus>("anonymous");
   const [sessionAttempt, setSessionAttempt] = useState(0);
 
   useEffect(() => {
