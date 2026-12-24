@@ -23,11 +23,10 @@ export default function Homepage() {
 
   useEffect(() => {
     let active = true;
-    let sessionEnded = false;
 
     void fetch("/api/me", { credentials: "same-origin", cache: "no-store" })
       .then((response) => {
-        if (!active || sessionEnded) return;
+        if (!active) return;
         if (response.ok) {
           setSessionStatus("authenticated");
         } else if (response.status === 401) {
@@ -44,7 +43,7 @@ export default function Homepage() {
         }
       })
       .catch(() => {
-        if (active && !sessionEnded) {
+        if (active) {
           let hasOfflineCredential = false;
           try {
             hasOfflineCredential = Boolean(
