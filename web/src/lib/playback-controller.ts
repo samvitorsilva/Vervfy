@@ -1069,7 +1069,9 @@ export class PlaybackController {
       this.standbyTrackId === trackId &&
       this.standbySource &&
       this.standbyAudio.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA &&
-      this.hasBufferedLead(this.standbyAudio, fade + 1) &&
+      // One second of verified audio is enough to re-arm after a mobile stall.
+      // The fade clock follows incoming media time and pauses safely on stalls.
+      this.hasBufferedLead(this.standbyAudio, 1) &&
       !this.standbyTransitionBlocked &&
       fade > 0 &&
       remaining <= fade &&
@@ -1322,6 +1324,7 @@ export class PlaybackController {
     this.standbyRetryNeeded = false;
     if (this.standbyRetryTimer !== null) window.clearTimeout(this.standbyRetryTimer);
     this.standbyRetryTimer = null;
+    this.updateStandbyTransition();
   };
 
   private readonly onStandbyPlaying = (): void => {
@@ -1347,6 +1350,9 @@ export class PlaybackController {
     ) {
       this.standbyTransitionBlocked = false;
       this.standbyRetryNeeded = false;
+      // Re-arm immediately on recovery rather than waiting for another outgoing
+      // timeupdate, which mobile browsers may throttle during a network stall.
+      this.updateStandbyTransition();
     }
   };
 
