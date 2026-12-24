@@ -28,10 +28,16 @@ export function planAudioTransition(
   const crossfadeSeconds = enabled && Number.isFinite(durationSeconds) && durationSeconds > requested * 2 + 1
     ? requested
     : 0;
-  return {
-    crossfadeSeconds,
-    prefetchLeadSeconds: Math.min(17, Math.max(5, crossfadeSeconds + 5)),
-  };
+
+  // Start standby authorization and metadata discovery well before the fade.
+  // The controller keeps preload="metadata" until fade + 5 seconds remain, so
+  // this earlier lead does not eagerly download the full next track on mobile.
+  // It gives slower/high-latency connections time to obtain a valid B2 lease.
+  const prefetchLeadSeconds = crossfadeSeconds > 0
+    ? Math.min(29, Math.max(20, crossfadeSeconds + 17))
+    : 5;
+
+  return { crossfadeSeconds, prefetchLeadSeconds };
 }
 
 /** True when the buffered range containing the playhead has enough audio ahead. */
