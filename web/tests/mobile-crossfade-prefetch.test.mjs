@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { planAudioTransition } from "../src/lib/audio-transition.ts";
+import { planAudioTransition, planStandbyLeaseRetry } from "../src/lib/audio-transition.ts";
 
 test("crossfade standby authorization starts early without eagerly expanding the audio preload window", () => {
   assert.deepEqual(planAudioTransition(180, true, 3), {
@@ -42,4 +42,9 @@ test("playback diagnostics capture supported mobile network quality hints", asyn
   ]) {
     assert.ok(diagnostics.includes(field), `Missing network diagnostic: ${field}`);
   }
+});
+
+test("standby lease failure gets one delayed retry, never a rapid retry loop", () => {
+  assert.equal(planStandbyLeaseRetry(10_000, 1), 13_000);
+  assert.equal(planStandbyLeaseRetry(20_000, 2), Number.POSITIVE_INFINITY);
 });
