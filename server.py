@@ -2506,7 +2506,10 @@ def logout(request: Request, csrf_token: str | None = Form(None)) -> Response:
     if isinstance(user_id, str) and user_id:
         clear_user_b2_playback_cache(request, user_id)
     request.session.clear()
-    return RedirectResponse("/login", status_code=303)
+    # Logout is an API action; the web client owns the post-logout destination.
+    # Returning a redirect here caused an unnecessary /login navigation before
+    # the client could send the visitor back to the public landing page.
+    return Response(status_code=204)
 
 
 class ForgotPasswordRequest(BaseModel):
