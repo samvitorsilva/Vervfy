@@ -58,3 +58,11 @@ test("standby lease timeouts are diagnosed separately from other authorization f
   assert.ok(lease.includes("if (timedOut) throw new AudioLeaseTimeoutError()"));
   assert.ok(controller.includes('"standby_lease_timeout" : "standby_lease_failed"'));
 });
+
+
+test("crossfade audio preload begins across the full standby preparation window", async () => {
+  const { readFileSync } = await import("node:fs");
+  const controller = readFileSync(new URL("../src/lib/playback-controller.ts", import.meta.url), "utf8");
+  assert.ok(controller.includes("remaining <= fade + 17"));
+  assert.ok(controller.includes("this.standbyAudio.preload = \"auto\""));
+});
