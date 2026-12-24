@@ -20,9 +20,6 @@ export async function generateMetadata(): Promise<Metadata> {
 }
 
 export default async function HomePage() {
-  // Cookie presence is only a hint for the initial UI, never proof of authentication.
-  const cookieStore = await cookies();
-  const hasSessionCookie = Boolean(cookieStore.get("auralis_session")?.value);
   const language = await homepageLanguage();
   const { description } = homepageSeo[language];
   const structuredData = {
