@@ -264,8 +264,7 @@ const server = createServer(async (request, response) => {
       json(response, 403, { detail: "Invalid CSRF token" });
       return;
     }
-    send(response, 303, "", {
-      Location: "/login",
+    send(response, 204, "", {
       "Set-Cookie": "auralis_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0",
     });
     return;
