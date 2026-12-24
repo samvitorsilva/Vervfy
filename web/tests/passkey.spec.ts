@@ -29,7 +29,7 @@ async function signInAndOpenAccount(page: Page) {
       new URL(response.url()).pathname === "/api/me" && response.ok(),
   );
   await page.getByRole("button", { name: "Log in" }).click();
-  await expect(page).toHaveURL(/\/$/);
+  await expect(page).toHaveURL(/\/login$/);
   await accountLoaded;
   await page.getByRole("button", { name: "Open account" }).click();
   await expect(
@@ -234,7 +234,7 @@ test("enrollment, recovery setup, email change, and logout-all use the virtual a
 
   await page.getByRole("button", { name: "Sign out of all devices" }).first().click();
   await page.getByRole("button", { name: "Sign out of all devices with passkey" }).click();
-  await expect(page).toHaveURL(/\/$/);
+  await expect(page).toHaveURL(/\/login$/);
   const logoutIntent = calls.find(
     (call) => call.path.endsWith("/action-intents") && call.body.action === "logout_all",
   );
@@ -327,7 +327,7 @@ test("an expired session interrupts enrollment", async ({ page }) => {
   await signInAndOpenAccount(page);
   await page.getByLabel("Current password").last().fill("playwright-test-password");
   await page.getByRole("button", { name: "Add a passkey" }).click();
-  await expect(page).toHaveURL(/\/$/);
+  await expect(page).toHaveURL(/\/login$/);
 });
 
 test("a failed registration authorization reports a retryable CSRF failure", async ({
