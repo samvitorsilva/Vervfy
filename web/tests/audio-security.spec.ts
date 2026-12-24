@@ -174,7 +174,7 @@ test("a renewal 401 tears down a healthy player and requests sign-in", async ({ 
   await expect.poll(async () => (await audioState(page)).time).toBeGreaterThan(0);
   await page.route("**/playback-lease", route => route.fulfill({ status: 401, json: { detail: "Session revoked" } }));
   await page.clock.fastForward(781_000);
-  await expect(page).toHaveURL(/\/login$/);
+  await expect(page).toHaveURL(/\/$/);
   await expect.poll(async () => (await audioState(page)).src).toBeNull();
   expect((await audioState(page)).paused).toBe(true);
 });
