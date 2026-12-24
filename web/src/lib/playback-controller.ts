@@ -1341,7 +1341,6 @@ export class PlaybackController {
   };
 
   private readonly onStandbyProgress = (): void => {
-    const state = usePlayerStore.getState();
     if (
       this.standbyAudio.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA &&
       this.hasBufferedLead(this.standbyAudio, 1)
