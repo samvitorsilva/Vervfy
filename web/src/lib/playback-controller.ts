@@ -1072,7 +1072,7 @@ export class PlaybackController {
     if (
       this.standbyTrackId === trackId &&
       this.standbySource &&
-      (fade > 0 ? remaining <= fade + 5 : remaining <= plan.prefetchLeadSeconds) &&
+      (fade > 0 ? remaining <= fade + 17 : remaining <= plan.prefetchLeadSeconds) &&
       this.standbyAudio.preload !== "auto"
     ) {
       // Upgrade from metadata preloading early enough for the browser to buffer
