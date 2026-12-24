@@ -216,6 +216,21 @@ test("a paused standby element aborts crossfade and restores outgoing audio", ()
   assert.match(crossfade, /handleStandbyFailure[\s\S]*?outgoing\.volume = this\.transitionVolume/);
 });
 
+test("standby source selects full preload before assigning src without a second load", () => {
+  const controller = readFileSync(new URL("../src/lib/playback-controller.ts", import.meta.url), "utf8");
+  const transition = controller.slice(
+    controller.indexOf("private updateStandbyTransition"),
+    controller.indexOf("private beginCrossfade"),
+  );
+  const sourceSetup = transition.slice(
+    transition.indexOf("const setStandbySource"),
+    transition.indexOf("if (lease)"),
+  );
+  assert.match(sourceSetup, /preload = "auto";[\s\S]*?src = url;[\s\S]*?load\(\)/);
+  assert.doesNotMatch(transition, /preload = "metadata"/);
+  assert.doesNotMatch(transition, /preload = "auto";\s*this\.standbyAudio\.load\(\);[\s\S]*?beginCrossfade/);
+});
+
 test("crossfade controller gates fade start and promotion on buffered lead", () => {
   const controller = readFileSync(new URL("../src/lib/playback-controller.ts", import.meta.url), "utf8");
   assert.match(controller, /this\.hasBufferedLead\(this\.standbyAudio, fade \+ 1\)/);
