@@ -4,7 +4,7 @@ import { apiFetch, expectOk } from "@/lib/api/client";
 import { usePlayerStore, type TrackRecord } from "@/store/player-store";
 import { AudioLease } from "@/lib/audio-lease";
 import { listenForSessionEnd } from "@/lib/session-events";
-import { hasBufferedAudioLead, planAudioTransition, prefetchQueueIndex } from "@/lib/audio-transition";
+import { hasBufferedAudioLead, planAudioTransition, planStandbyLeaseRetry, prefetchQueueIndex } from "@/lib/audio-transition";
 import { PlaybackDiagnostics } from "@/lib/playback-diagnostics";
 
 interface PlaybackAttempt {
@@ -1056,9 +1056,10 @@ export class PlaybackController {
             // cannot immediately issue another lease request. Permit one
             // delayed retry; after that, normal end-of-track handoff takes over.
             this.standbyLeaseRetryCount += 1;
-            this.standbyLeaseRetryAt = this.standbyLeaseRetryCount <= 1
-              ? performance.now() + 3_000
-              : Number.POSITIVE_INFINITY;
+            this.standbyLeaseRetryAt = planStandbyLeaseRetry(
+              performance.now(),
+              this.standbyLeaseRetryCount,
+            );
           }
         });
       } else {
