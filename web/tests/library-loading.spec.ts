@@ -22,8 +22,8 @@ for (const locale of [
     try {
       await page.goto("/?view=account", { waitUntil: "domcontentloaded" });
       await expect(page.locator("#homepage-title")).toBeVisible();
-      await expect(page.getByRole("link", { name: "Create account" }).first()).toBeVisible();
-      await expect(page.getByRole("link", { name: "Log in" }).first()).toBeVisible();
+      await expect(page.locator('a[href="/register"]').first()).toBeVisible();
+      await expect(page.locator('a[href="/login"]').first()).toBeVisible();
       await expect(page.locator(".homepage-transition:visible")).toHaveCount(0);
       await expect(page.locator(".rail")).toHaveCount(0);
       for (const width of [1280, 390, 320]) {
