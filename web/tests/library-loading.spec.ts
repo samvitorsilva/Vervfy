@@ -48,14 +48,18 @@ test("a delayed successful session check cannot reopen the library after logout"
     { name: "vervfy_playwright_session", value: "authenticated", url: origin },
   ]);
   let release: () => void = () => {};
+  let markStarted: () => void = () => {};
   const gate = new Promise<void>(resolve => { release = resolve; });
+  const requestStarted = new Promise<void>(resolve => { markStarted = resolve; });
   await page.route("**/api/me", async route => {
+    markStarted();
     await gate;
     await route.continue();
   });
 
   await page.goto("/", { waitUntil: "domcontentloaded" });
   await expect(page.locator("#homepage-title")).toBeVisible();
+  await requestStarted;
   await page.evaluate(() => window.dispatchEvent(new Event("vervfy:session-ended")));
   release();
 
