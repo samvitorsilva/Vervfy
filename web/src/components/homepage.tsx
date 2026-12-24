@@ -21,14 +21,16 @@ export default function Homepage() {
 
   useEffect(() => {
     let active = true;
+    let sessionEnded = false;
     const onSessionEnded = () => {
+      sessionEnded = true;
       if (active) setSessionStatus("anonymous");
     };
     window.addEventListener(SESSION_ENDED, onSessionEnded);
 
     void fetch("/api/me", { credentials: "same-origin", cache: "no-store" })
       .then((response) => {
-        if (!active) return;
+        if (!active || sessionEnded) return;
         if (response.ok) {
           setSessionStatus("authenticated");
         } else if (response.status === 401) {
@@ -45,7 +47,7 @@ export default function Homepage() {
         }
       })
       .catch(() => {
-        if (active) {
+        if (active && !sessionEnded) {
           let hasOfflineCredential = false;
           try {
             hasOfflineCredential = Boolean(
