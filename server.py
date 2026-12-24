@@ -1665,6 +1665,11 @@ class PlaybackDiagnosticEvent(BaseModel):
     performance_ms: float = Field(ge=0)
     visibility: Literal["visible", "hidden", "prerender", "unloaded"]
     online: bool
+    network_type: str | None = Field(default=None, max_length=20)
+    network_effective_type: str | None = Field(default=None, max_length=20)
+    network_downlink_mbps: float | None = Field(default=None, ge=0, le=100000)
+    network_rtt_ms: float | None = Field(default=None, ge=0, le=600000)
+    network_save_data: bool | None = None
     page_lifecycle: str = Field(max_length=20)
     wants_playback: bool = False
     attempt_active: bool = False
