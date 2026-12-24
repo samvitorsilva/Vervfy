@@ -52,11 +52,11 @@ def upgrade():
         END
         $$;
     """)
-    op.execute("RESET ROLE")
-    op.execute(f"REVOKE CREATE ON SCHEMA {SCHEMA} FROM {OWNER}")
     exposed = ", ".join(EXPOSED_ROLES)
     op.execute(f"REVOKE ALL ON FUNCTION {SIGNATURE} FROM PUBLIC,{exposed}")
     op.execute(f"GRANT EXECUTE ON FUNCTION {SIGNATURE} TO {APP_RUNTIME}")
+    op.execute("RESET ROLE")
+    op.execute(f"REVOKE CREATE ON SCHEMA {SCHEMA} FROM {OWNER}")
 
     verification = bind.execute(sa.text("""
         SELECT
@@ -101,7 +101,8 @@ def upgrade():
         JOIN pg_catalog.pg_roles AS function_owner
           ON function_owner.oid = function.proowner
         WHERE namespace.nspname = 'vervfy_cover_cache'
-          AND pg_catalog.pg_get_function_identity_arguments(function.oid) = 'text[]'
+          AND function.pronargs = 1
+          AND function.proargtypes[0] = 'text[]'::pg_catalog.regtype
     """)).one()
     if (
         verification.schema_owner != bind.exec_driver_sql("SELECT current_user").scalar_one()
