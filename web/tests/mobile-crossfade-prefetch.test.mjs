@@ -60,9 +60,14 @@ test("standby lease timeouts are diagnosed separately from other authorization f
 });
 
 
-test("crossfade audio preload begins across the full standby preparation window", async () => {
+test("standby source selects full preload before its single resource load", async () => {
   const { readFileSync } = await import("node:fs");
   const controller = readFileSync(new URL("../src/lib/playback-controller.ts", import.meta.url), "utf8");
-  assert.ok(controller.includes("remaining <= fade + 17"));
-  assert.ok(controller.includes("this.standbyAudio.preload = \"auto\""));
+  const sourceSetup = controller.slice(
+    controller.indexOf("const setStandbySource = (url: string) => {"),
+    controller.indexOf("if (lease) {", controller.indexOf("const setStandbySource = (url: string) => {")),
+  );
+  assert.ok(sourceSetup.indexOf('this.standbyAudio.preload = "auto"') < sourceSetup.indexOf("this.standbyAudio.src = url"));
+  assert.equal((sourceSetup.match(/this\\.standbyAudio\\.load\\(\\)/g) || []).length, 1);
+  assert.ok(!controller.includes("remaining <= fade + 17"));
 });
