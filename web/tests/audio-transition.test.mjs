@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { hasBufferedAudioLead, planAudioTransition, prefetchQueueIndex } from "../src/lib/audio-transition.ts";
+import { hasBufferedAudioLead, planAudioTransition, planStandbyLeaseRetry, prefetchQueueIndex } from "../src/lib/audio-transition.ts";
 import { readFileSync } from "node:fs";
 
 const i18n = readFileSync(new URL("../src/lib/i18n.tsx", import.meta.url), "utf8");
@@ -28,8 +28,13 @@ test("short tracks avoid an overlap that would consume most of playback", () => 
 test("prefetch lead remains bounded for the longest crossfade", () => {
   assert.deepEqual(planAudioTransition(40, true, 12), {
     crossfadeSeconds: 12,
-    prefetchLeadSeconds: 17,
+    prefetchLeadSeconds: 29,
   });
+});
+
+test("standby lease failure allows one delayed retry and then stops", () => {
+  assert.equal(planStandbyLeaseRetry(10_000, 1), 13_000);
+  assert.equal(planStandbyLeaseRetry(20_000, 2), Number.POSITIVE_INFINITY);
 });
 
 test("prefetch follows queue order and wraps only when shuffle policy allows it", () => {

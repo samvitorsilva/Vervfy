@@ -9,6 +9,7 @@ import hashlib
 import hmac
 import io
 import json
+import logging
 import os
 import time
 from hashlib import sha256
@@ -35,6 +36,8 @@ from b2_storage import (
     B2ArtworkConflict,
     B2RangeError,
 )
+
+logger = logging.getLogger(__name__)
 
 
 def account_enabled(user_id, enabled=None, accounts=None):
@@ -336,14 +339,32 @@ def build_router(
         transfer is covered by the Bandwidth Alliance; session, lease, ownership,
         and byte-range checks remain mandatory.
         """
-        authorized(user)
-        if purpose not in ("playback", "offline"):
-            raise HTTPException(404, "Worker delivery is disabled")
-        if purpose == "offline" and not offline_enabled():
-            raise HTTPException(404, "B2 offline access is disabled")
-        if purpose == "offline" and request.headers.get("range"):
-            raise HTTPException(416, "Offline download requires the complete object")
-        current_adapter = _get_adapter(request, adapter)
+        try:
+            authorized(user)
+            if purpose not in ("playback", "offline"):
+                raise HTTPException(404, "Worker delivery is disabled")
+            if purpose == "offline" and not offline_enabled():
+                raise HTTPException(404, "B2 offline access is disabled")
+            if purpose == "offline" and request.headers.get("range"):
+                raise HTTPException(416, "Offline download requires the complete object")
+            current_adapter = _get_adapter(request, adapter)
+        except HTTPException as exc:
+            # Keep the public response generic; record only a safe failure class.
+            detail = str(exc.detail)
+            if detail == "B2 storage is disabled":
+                category = "b2_disabled"
+            elif detail == "B2 offline access is disabled":
+                category = "offline_delivery_disabled"
+            elif detail == "Worker delivery is disabled":
+                category = "worker_delivery_disabled"
+            else:
+                category = "authorization_precheck_rejected"
+            logger.warning(
+                "B2 worker admission precheck rejected: reason=%s status=%s",
+                category,
+                exc.status_code,
+            )
+            raise
         sid = request.session.get("sid")
         if (
             not sid
@@ -352,6 +373,7 @@ def build_router(
                 session, _session_proof(current_adapter, sid, signature)
             )
         ):
+            logger.warning("B2 worker admission rejected: session_proof_invalid")
             raise HTTPException(403, "Playback session expired")
         try:
             admission = current_adapter.authorize_external_content(
@@ -363,14 +385,26 @@ def build_router(
                 request.headers.get("range"),
             )
         except B2RangeError as exc:
+            logger.warning("B2 worker admission rejected: invalid_range")
             raise HTTPException(
                 416,
                 "Invalid byte range",
                 headers={"Content-Range": f"bytes */{exc.size}"},
             ) from None
         except B2QuotaError:
+            logger.warning("B2 worker admission rejected: quota")
             raise HTTPException(429, "Playback bandwidth limit reached") from None
-        except B2Error:
+        except B2Error as exc:
+            reason = str(exc)
+            if reason == "Playback lease expired or invalid":
+                category = "lease_expired_or_invalid"
+            elif reason == "Playback lease invalid":
+                category = "lease_signature_invalid"
+            elif reason == "Object unavailable":
+                category = "object_unavailable_or_not_owned"
+            else:
+                category = "storage_policy_rejected"
+            logger.warning("B2 worker admission rejected: %s", category)
             raise HTTPException(404, "Object unavailable") from None
         return Response(
             json.dumps(admission),

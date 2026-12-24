@@ -28,10 +28,20 @@ export function planAudioTransition(
   const crossfadeSeconds = enabled && Number.isFinite(durationSeconds) && durationSeconds > requested * 2 + 1
     ? requested
     : 0;
-  return {
-    crossfadeSeconds,
-    prefetchLeadSeconds: Math.min(17, Math.max(5, crossfadeSeconds + 5)),
-  };
+
+  // Start standby authorization and full audio preloading well before the fade.
+  // The controller assigns the source once with preload="auto", avoiding a
+  // later load() restart while a mobile connection is fetching media data.
+  const prefetchLeadSeconds = crossfadeSeconds > 0
+    ? Math.min(29, Math.max(20, crossfadeSeconds + 17))
+    : 5;
+
+  return { crossfadeSeconds, prefetchLeadSeconds };
+}
+
+/** Allow one delayed retry after a standby lease failure, then stop retrying this track. */
+export function planStandbyLeaseRetry(nowMs: number, retryCount: number): number {
+  return retryCount <= 1 ? nowMs + 3_000 : Number.POSITIVE_INFINITY;
 }
 
 /** True when the buffered range containing the playhead has enough audio ahead. */

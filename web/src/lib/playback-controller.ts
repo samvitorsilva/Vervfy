@@ -2,9 +2,9 @@
 
 import { apiFetch, expectOk } from "@/lib/api/client";
 import { usePlayerStore, type TrackRecord } from "@/store/player-store";
-import { AudioLease } from "@/lib/audio-lease";
+import { AudioLease, AudioLeaseTimeoutError } from "@/lib/audio-lease";
 import { listenForSessionEnd } from "@/lib/session-events";
-import { hasBufferedAudioLead, planAudioTransition, prefetchQueueIndex } from "@/lib/audio-transition";
+import { hasBufferedAudioLead, planAudioTransition, planStandbyLeaseRetry, prefetchQueueIndex } from "@/lib/audio-transition";
 import { PlaybackDiagnostics } from "@/lib/playback-diagnostics";
 
 interface PlaybackAttempt {
@@ -81,6 +81,8 @@ export class PlaybackController {
   private transitionVolume: number | null = null;
   private transitionProgress = 0;
   private standbyTransitionBlocked = false;
+  private standbyLeaseRetryCount = 0;
+  private standbyLeaseRetryAt = 0;
   private standbyHasProgressed = false;
   private standbyGaplessStarting = false;
   private standbyLastCurrentTime = 0;
@@ -1015,6 +1017,13 @@ export class PlaybackController {
       if (this.standbyTrackId !== null) this.cancelStandby();
       return;
     }
+    const standbyRetryDue = this.standbyTrackId === trackId && this.standbySourceKey === sourceKey &&
+      this.standbyLeaseRetryAt > 0 && performance.now() >= this.standbyLeaseRetryAt;
+    if (standbyRetryDue) {
+      const retryCount = this.standbyLeaseRetryCount;
+      this.cancelStandby();
+      this.standbyLeaseRetryCount = retryCount;
+    }
     if (this.standbyTrackId !== trackId || this.standbySourceKey !== sourceKey) {
       this.cancelStandby();
       const generation = ++this.transitionGeneration;
@@ -1023,35 +1032,48 @@ export class PlaybackController {
       this.standbyTrackId = trackId;
       this.standbySourceKey = sourceKey;
       this.standbyTransitionBlocked = false;
+      this.standbyLeaseRetryAt = 0;
       this.standbyHasProgressed = false;
       this.standbyGaplessStarting = false;
       this.standbyLastCurrentTime = 0;
       const setStandbySource = (url: string) => {
         if (generation !== this.transitionGeneration || this.standbyTrackId !== trackId) return;
         this.standbySource = url;
-        this.standbyAudio.preload = "metadata";
+        this.diagnostics.mark("standby_source_ready", this.standbyAudio);
+        // Select the source once with full preload enabled. Calling load() again
+        // after upgrading preload can restart resource selection and interrupt
+        // an in-flight Range request on slower mobile connections.
+        this.standbyAudio.preload = "auto";
         this.standbyAudio.src = url;
         this.standbyAudio.load();
       };
       if (lease) {
-        void lease.source().then(setStandbySource).catch(() => {
-          if (generation === this.transitionGeneration) this.cancelStandby();
+        this.diagnostics.mark("standby_lease_start", this.standbyAudio);
+        void lease.source().then(setStandbySource).catch((error: unknown) => {
+          if (generation === this.transitionGeneration) {
+            this.diagnostics.mark(
+              error instanceof AudioLeaseTimeoutError ? "standby_lease_timeout" : "standby_lease_failed",
+              this.standbyAudio,
+            );
+            this.standbyLease?.dispose();
+            this.standbyLease = null;
+            this.standbyTransitionBlocked = true;
+            // Keep the failed standby identity so the 100 ms transition check
+            // cannot immediately issue another lease request. Permit one
+            // delayed retry; after that, normal end-of-track handoff takes over.
+            this.standbyLeaseRetryCount += 1;
+            this.standbyLeaseRetryAt = planStandbyLeaseRetry(
+              performance.now(),
+              this.standbyLeaseRetryCount,
+            );
+          }
         });
       } else {
         setStandbySource(new URL(track.offlineUrl || track.streamUrl, window.location.href).href);
       }
     }
-    if (
-      this.standbyTrackId === trackId &&
-      this.standbySource &&
-      (fade > 0 ? remaining <= fade + 5 : remaining <= plan.prefetchLeadSeconds) &&
-      this.standbyAudio.preload !== "auto"
-    ) {
-      // Upgrade from metadata preloading early enough for the browser to buffer
-      // audio before the fade window begins.
-      this.standbyAudio.preload = "auto";
-      this.standbyAudio.load();
-    }
+    // Full preload is selected before assigning src above, avoiding a second
+    // load() call that could restart a mobile network's in-flight media request.
     if (
       this.standbyTrackId === trackId &&
       this.standbySource &&
@@ -1335,6 +1357,8 @@ export class PlaybackController {
     this.standbySourceKey = null;
     this.standbySource = null;
     this.standbyTransitionBlocked = false;
+    this.standbyLeaseRetryCount = 0;
+    this.standbyLeaseRetryAt = 0;
     this.standbyHasProgressed = false;
     this.standbyLastCurrentTime = 0;
     this.standbyAudio.pause();

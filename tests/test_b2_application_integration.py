@@ -673,6 +673,19 @@ class B2ApplicationIntegrationTests(unittest.TestCase):
         params = {key: values[0] for key, values in parse_qs(urlsplit(lease["url"]).query).items()}
 
         admission_route = next(route for route in router.routes if route.path.endswith("/{object_id}/worker-admission"))
+        with self.assertLogs("b2_routes", level="WARNING") as captured:
+            with self.assertRaises(HTTPException) as expired:
+                admission_route.endpoint(
+                    object_id=str(object_id),
+                    expires=0,
+                    purpose=params["purpose"],
+                    signature=params["signature"],
+                    session=params["session"],
+                    request=request,
+                    user={"id": "a"},
+                )
+        self.assertEqual(expired.exception.status_code, 404)
+        self.assertIn("lease_expired_or_invalid", "\n".join(captured.output))
         request.scope["headers"] = [(b"range", b"bytes=2-5")]
         response = admission_route.endpoint(
             object_id=str(object_id),
@@ -701,7 +714,7 @@ class B2ApplicationIntegrationTests(unittest.TestCase):
                 key: values[0]
                 for key, values in parse_qs(urlsplit(offline_lease["url"]).query).items()
             }
-            request.scope["headers"] = []
+            request = Request(dict(request.scope, headers=[]))
             offline_admission = admission_route.endpoint(
                 object_id=str(object_id),
                 expires=int(offline_params["expires"]),

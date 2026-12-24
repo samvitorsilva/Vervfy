@@ -46,6 +46,37 @@ const AUDIO_EVENTS = [
 
 const MAX_EVENTS_PER_PAGE = 200;
 
+type NetworkInformationLike = {
+  type?: string;
+  effectiveType?: string;
+  downlink?: number;
+  rtt?: number;
+  saveData?: boolean;
+};
+
+function readNetworkInformation(): {
+  network_type: string | null;
+  network_effective_type: string | null;
+  network_downlink_mbps: number | null;
+  network_rtt_ms: number | null;
+  network_save_data: boolean | null;
+} {
+  // Network Information is Chromium-only; keep diagnostics useful elsewhere.
+  const connection = (navigator as Navigator & {
+    connection?: NetworkInformationLike;
+  }).connection;
+  return {
+    network_type: typeof connection?.type === "string" ? connection.type : null,
+    network_effective_type: typeof connection?.effectiveType === "string" ? connection.effectiveType : null,
+    network_downlink_mbps: typeof connection?.downlink === "number" && Number.isFinite(connection.downlink)
+      ? connection.downlink : null,
+    network_rtt_ms: typeof connection?.rtt === "number" && Number.isFinite(connection.rtt)
+      ? connection.rtt : null,
+    network_save_data: typeof connection?.saveData === "boolean" ? connection.saveData : null,
+  };
+}
+
+
 export class PlaybackDiagnostics {
   private readonly sessionId = crypto.randomUUID();
   private sequence = 0;
@@ -154,6 +185,7 @@ export class PlaybackDiagnostics {
       performance_ms: Math.round(performance.now() * 10) / 10,
       visibility: document.visibilityState,
       online: navigator.onLine,
+      ...readNetworkInformation(),
       page_lifecycle: document.visibilityState === "hidden" ? "background" : "foreground",
       wants_playback: context.wantsPlayback,
       attempt_active: context.attemptActive,
