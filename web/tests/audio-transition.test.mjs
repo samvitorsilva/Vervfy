@@ -239,6 +239,10 @@ test("failed standby preloads refresh the lease and recover when connectivity re
   assert.match(retry, /lease\.invalidate\(\)/);
   assert.match(retry, /lease\.source\(\)\.then\(reload\)/);
   assert.match(controller, /addEventListener\("stalled", this\.onStandbyStalled\)/);
+  assert.match(controller, /addEventListener\("progress", this\.onStandbyProgress\)/);
+  const stalled = controller.slice(controller.indexOf("private readonly onStandbyStalled"), controller.indexOf("private scheduleStandbyRetry"));
+  assert.match(stalled, /this\.standbyTransitionBlocked = true/);
+  assert.doesNotMatch(stalled, /scheduleStandbyRetry/);
   assert.match(controller, /standbyRetryNeeded \|\| this\.standbyAudio\.error/);
   const online = controller.slice(controller.indexOf("private readonly onOnline"), controller.indexOf("private readonly onError"));
   assert.match(online, /this\.standbySource === null/);
