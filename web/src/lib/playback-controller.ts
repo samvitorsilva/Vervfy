@@ -1208,8 +1208,8 @@ export class PlaybackController {
           this.promoteStandby(index, trackId);
         }
       }, 50);
-    }).catch(() => {
-      if (generation !== this.transitionGeneration) return;
+    }).catch((error: unknown) => {
+      if (generation !== this.transitionGeneration || this.standbyTrackId !== trackId) return;
       this.cancelTransition();
       // play() can reject before the fade interval starts. Clear the saved
       // volume here as well, otherwise a later user volume change can be
@@ -1218,7 +1218,18 @@ export class PlaybackController {
       this.transitionVolume = null;
       incoming.pause();
       incoming.volume = 0;
-      // Preserve the active track if the standby cannot start.
+      this.standbyTransitionBlocked = true;
+      const errorName =
+        error && typeof error === "object" && "name" in error && typeof error.name === "string"
+          ? error.name
+          : "";
+      // A transient media/network rejection must refresh the standby lease and
+      // source. NotAllowedError is a browser playback-policy decision, not a
+      // stream failure, so leave it blocked rather than retrying it repeatedly.
+      if (errorName !== "NotAllowedError") {
+        this.standbyRetryNeeded = true;
+        this.scheduleStandbyRetry(trackId, generation);
+      }
     });
   }
 
