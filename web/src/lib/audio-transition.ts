@@ -40,6 +40,11 @@ export function planAudioTransition(
   return { crossfadeSeconds, prefetchLeadSeconds };
 }
 
+/** Allow one delayed retry after a standby lease failure, then stop retrying this track. */
+export function planStandbyLeaseRetry(nowMs: number, retryCount: number): number {
+  return retryCount <= 1 ? nowMs + 3_000 : Number.POSITIVE_INFINITY;
+}
+
 /** True when the buffered range containing the playhead has enough audio ahead. */
 export function hasBufferedAudioLead(
   currentTime: number,
