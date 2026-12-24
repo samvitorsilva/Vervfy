@@ -258,6 +258,14 @@ test("final timeupdate advances the queue if a mobile browser misses ended", () 
   assert.match(transition, /if \(remaining <= 0\.05\) \{\s*this\.onEnded\(\);\s*return;/);
 });
 
+test("recovered standby progress explicitly re-arms crossfade with one second of buffer", () => {
+  const controller = readFileSync(new URL("../src/lib/playback-controller.ts", import.meta.url), "utf8");
+  const transition = controller.slice(controller.indexOf("private updateStandbyTransition"), controller.indexOf("private beginCrossfade"));
+  const progress = controller.slice(controller.indexOf("private readonly onStandbyProgress"), controller.indexOf("private readonly onStandbyError"));
+  assert.match(transition, /hasBufferedLead\\(this\\.standbyAudio, 1\\)/);
+  assert.doesNotMatch(transition, /hasBufferedLead\\(this\\.standbyAudio, fade \\+ 1\\)/);
+  assert.match(progress, /this\\.updateStandbyTransition\\(\\)/);
+});
 test("failed standby preloads refresh the lease and recover when connectivity returns", () => {
   const controller = readFileSync(new URL("../src/lib/playback-controller.ts", import.meta.url), "utf8");
   const retry = controller.slice(controller.indexOf("private scheduleStandbyRetry"), controller.indexOf("private cancelStandby"));
