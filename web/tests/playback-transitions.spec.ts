@@ -172,16 +172,30 @@ async function openLibrary(page: Page, baseURL: string, crossfadeEnabled: boolea
         const incoming = calls.at(-1);
         return incoming && !incoming.paused ? incoming.currentTime : 0;
       })).toBeGreaterThan(0);
-      await page.evaluate(() => {
+      const stalledAt = await page.evaluate(() => {
         const calls = (window as Window & { __audioPlayCalls?: HTMLAudioElement[] }).__audioPlayCalls ?? [];
-        const outgoing = calls[0];
         const incoming = calls.at(-1);
-        // Model a real media stall: the browser has stopped advancing the
-        // incoming element before it reports the waiting event.
-        incoming?.pause();
-        incoming?.dispatchEvent(new Event("waiting"));
-        if (outgoing) outgoing.dispatchEvent(new Event("ended"));
+        if (!incoming) throw new Error("Incoming audio element was not created");
+        const position = incoming.currentTime;
+        // Simulate a mobile radio/network interruption after the incoming
+        // stream has started. Do not end the outgoing track: recovery must
+        // resume this same incoming element and complete the overlap.
+        incoming.pause();
+        incoming.dispatchEvent(new Event("waiting"));
+        return position;
       });
+      await page.waitForTimeout(350);
+      await page.evaluate(async () => {
+        const calls = (window as Window & { __audioPlayCalls?: HTMLAudioElement[] }).__audioPlayCalls ?? [];
+        const incoming = calls.at(-1);
+        if (!incoming) throw new Error("Incoming audio element disappeared during recovery");
+        await incoming.play();
+        incoming.dispatchEvent(new Event("progress"));
+      });
+      await expect.poll(() => page.evaluate(() => {
+        const calls = (window as Window & { __audioPlayCalls?: HTMLAudioElement[] }).__audioPlayCalls ?? [];
+        return calls.at(-1)?.currentTime ?? 0;
+      })).toBeGreaterThan(stalledAt + 0.05);
     }
     await expect(page.locator(".now-title")).toHaveText("Transition second", { timeout: 8_000 });
   } else {
@@ -232,7 +246,7 @@ async function openLibrary(page: Page, baseURL: string, crossfadeEnabled: boolea
   expect(outcome.allPlayElementsConnected).toBe(true);
   // A temporary stall keeps the already-authorized standby lease; the
   // normal primary-element fallback reuses it instead of requesting a duplicate.
-  if (failFirstIncomingRequest || stallIncoming || !crossfadeEnabled) {
+  if (failFirstIncomingRequest || !crossfadeEnabled) {
     await expect.poll(() => leases.get(trackIds[1]) ?? 0).toBeGreaterThanOrEqual(2);
   } else {
     await expect.poll(() => leases.get(trackIds[1]) ?? 0).toBe(1);
@@ -285,8 +299,9 @@ test("a stalled event on an audible incoming track does not restart it at handof
   expect(kept).toBe(true);
 });
 
-test("crossfade restores the outgoing track when the incoming stream stalls", async ({ page, baseURL }) => {
-  await openLibrary(page, baseURL!, true, true);
+test("crossfade resumes the same incoming stream after a simulated mobile-data stall", async ({ page, baseURL }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openLibrary(page, baseURL!, true, true, false, true);
 });
 
 test("gapless playback transitions on simulated 3G", async ({ page, baseURL }) => {
