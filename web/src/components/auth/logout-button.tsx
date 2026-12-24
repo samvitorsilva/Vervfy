@@ -30,7 +30,7 @@ export default function LogoutButton({
         { csrf: true, retryCsrfOnForbidden: true },
       );
       await expectOk(response);
-      window.location.assign("/login");
+      window.location.replace("/");
     } catch (reason) {
       setError(
         translateError(reason instanceof Error ? reason.message : "", "Could not log out."),
