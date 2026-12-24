@@ -24,7 +24,7 @@ export function LibraryLoadingScreen() {
   );
 }
 
-export default function PageLoading({ signedInHint = false }: { signedInHint?: boolean }) {
+export default function PageLoading() {
   const path = usePathname();
   const { t } = useLanguage();
   if (["/login", "/register", "/forgot-password", "/reset-password"].includes(path)) {
@@ -35,7 +35,6 @@ export default function PageLoading({ signedInHint = false }: { signedInHint?: b
       <span className="app-skeleton-block app-skeleton-auth-input" />
     </section></main>;
   }
-  if (path === "/" && signedInHint) return <LibraryLoadingScreen />;
-  if (path === "/") return <main className="homepage-page" role="status" aria-label={t("Loading…")} aria-busy="true"><div className="homepage-content" aria-hidden="true"><header className="homepage-header" /><section className="landing-hero"><div className="landing-copy app-skeleton-public-copy"><span className="app-skeleton-block app-skeleton-public-heading" /><span className="app-skeleton-block app-skeleton-line" /><span className="app-skeleton-block app-skeleton-line" /><span className="app-skeleton-block app-skeleton-profile-button" /></div></section></div></main>;
+  if (path === "/") return <LibraryLoadingScreen />;
   return <main className="route-skeleton app-skeleton-document" role="status" aria-label={t("Loading…")} aria-busy="true"><div aria-hidden="true"><span className="app-skeleton-block app-skeleton-line heading" />{Array.from({ length: 5 }, (_, index) => <section key={index}><span className="app-skeleton-block app-skeleton-line short" /><span className="app-skeleton-block app-skeleton-line" /><span className="app-skeleton-block app-skeleton-line" /></section>)}</div></main>;
 }

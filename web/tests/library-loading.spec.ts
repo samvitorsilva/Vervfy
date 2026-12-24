@@ -9,7 +9,7 @@ for (const locale of [
   test(`public landing page stays visible while session is verified (${locale.code})`, async ({ page, baseURL }) => {
     const origin = new URL(baseURL!).origin;
     await page.context().addCookies([
-      { name: "auralis_session", value: "test-ui-hint", url: origin },
+      { name: "auralis_session", value: "authenticated", url: origin },
       { name: "vervfy_playwright_session", value: "authenticated", url: origin },
       { name: "vervfy-language", value: locale.code, url: origin },
     ]);

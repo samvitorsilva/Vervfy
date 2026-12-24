@@ -84,6 +84,9 @@ export class PlaybackController {
   private standbyHasProgressed = false;
   private standbyGaplessStarting = false;
   private standbyLastCurrentTime = 0;
+  private standbyRetryTimer: number | null = null;
+  private standbyRetryCount = 0;
+  private standbyRetryNeeded = false;
   private transitionFailureHandler: ((event: Event) => void) | null = null;
   private transitionFailureAudio: HTMLAudioElement | null = null;
   private transitionPlayingHandler: (() => void) | null = null;
@@ -156,6 +159,8 @@ export class PlaybackController {
     this.standbyAudio.addEventListener("canplay", this.onStandbyCanPlay);
     this.standbyAudio.addEventListener("playing", this.onStandbyPlaying);
     this.standbyAudio.addEventListener("timeupdate", this.onStandbyTimeUpdate);
+    this.standbyAudio.addEventListener("error", this.onStandbyError);
+    this.standbyAudio.addEventListener("stalled", this.onStandbyStalled);
     this.crossfadeEnabled = usePlayerStore.getState().crossfadeEnabled;
     document.addEventListener("visibilitychange", this.onVisibilityChange);
     window.addEventListener("pageshow", this.onVisibilityChange);
@@ -484,6 +489,8 @@ export class PlaybackController {
     this.standbyAudio.removeEventListener("canplay", this.onStandbyCanPlay);
     this.standbyAudio.removeEventListener("playing", this.onStandbyPlaying);
     this.standbyAudio.removeEventListener("timeupdate", this.onStandbyTimeUpdate);
+    this.standbyAudio.removeEventListener("error", this.onStandbyError);
+    this.standbyAudio.removeEventListener("stalled", this.onStandbyStalled);
     document.removeEventListener("visibilitychange", this.onVisibilityChange);
     window.removeEventListener("pageshow", this.onVisibilityChange);
     window.removeEventListener("online", this.onOnline);
@@ -948,6 +955,9 @@ export class PlaybackController {
         void this.recordListen(attempt);
       }
     }
+    if (this.standbyTrackId && (this.standbyRetryNeeded || this.standbyAudio.error || this.standbySource === null)) {
+      this.scheduleStandbyRetry(this.standbyTrackId, this.transitionGeneration);
+    }
     if (!attempt?.failed || !attempt.retryableNetworkFailure) return;
     this.restoreFailedNetworkAttempt(attempt);
   };
@@ -1011,6 +1021,13 @@ export class PlaybackController {
     const remaining = this.audio.duration - this.audio.currentTime;
     const plan = planAudioTransition(this.audio.duration, state.crossfadeEnabled, state.crossfadeSeconds);
     const fade = plan.crossfadeSeconds;
+    // Some mobile media pipelines stop sending ended when the final buffered
+    // fragment arrives after a stall. A final timeupdate at the duration must
+    // still hand off the queue instead of leaving the current title frozen.
+    if (remaining <= 0.05) {
+      this.onEnded();
+      return;
+    }
     if (remaining > plan.prefetchLeadSeconds) {
       if (this.standbyTrackId !== null) this.cancelStandby();
       return;
@@ -1023,6 +1040,8 @@ export class PlaybackController {
       this.standbyTrackId = trackId;
       this.standbySourceKey = sourceKey;
       this.standbyTransitionBlocked = false;
+      this.standbyRetryCount = 0;
+      this.standbyRetryNeeded = false;
       this.standbyHasProgressed = false;
       this.standbyGaplessStarting = false;
       this.standbyLastCurrentTime = 0;
@@ -1035,7 +1054,7 @@ export class PlaybackController {
       };
       if (lease) {
         void lease.source().then(setStandbySource).catch(() => {
-          if (generation === this.transitionGeneration) this.cancelStandby();
+          if (generation === this.transitionGeneration) this.scheduleStandbyRetry(trackId, generation);
         });
       } else {
         setStandbySource(new URL(track.offlineUrl || track.streamUrl, window.location.href).href);
@@ -1131,7 +1150,9 @@ export class PlaybackController {
       incoming.volume = 0;
       // Let the browser resume a temporarily stalled stream when it has data
       // again. An actual media error invalidates the source and its lease.
-      if (event.type === "error" || incoming.error) this.cancelStandby();
+      if (event.type === "error" || incoming.error) {
+        this.scheduleStandbyRetry(trackId, generation);
+      }
     };
     this.transitionFailureHandler = handleStandbyFailure;
     this.transitionFailureAudio = incoming;
@@ -1290,10 +1311,15 @@ export class PlaybackController {
 
   private readonly onStandbyCanPlay = (): void => {
     this.standbyTransitionBlocked = false;
+    this.standbyRetryCount = 0;
+    this.standbyRetryNeeded = false;
+    if (this.standbyRetryTimer !== null) window.clearTimeout(this.standbyRetryTimer);
+    this.standbyRetryTimer = null;
   };
 
   private readonly onStandbyPlaying = (): void => {
     this.standbyTransitionBlocked = false;
+    this.standbyRetryNeeded = false;
   };
 
   private readonly onStandbyTimeUpdate = (): void => {
@@ -1303,6 +1329,51 @@ export class PlaybackController {
       this.standbyLastCurrentTime = currentTime;
     }
   };
+
+  private readonly onStandbyError = (): void => {
+    if (this.standbyTrackId === null || this.standbySource === null) return;
+    // A failed Range or preload request can leave an audio element permanently
+    // errored. Refresh the authorized lease and reload this same standby track.
+    this.standbyTransitionBlocked = true;
+    this.standbyRetryNeeded = true;
+    this.scheduleStandbyRetry(this.standbyTrackId, this.transitionGeneration);
+  };
+
+  private readonly onStandbyStalled = (): void => {
+    if (this.standbyTrackId === null || this.standbySource === null) return;
+    const state = usePlayerStore.getState();
+    const plan = planAudioTransition(this.audio.duration, state.crossfadeEnabled, state.crossfadeSeconds);
+    const requiredLead = plan.crossfadeSeconds > 0 ? plan.crossfadeSeconds + 1 : 1;
+    if (this.hasBufferedLead(this.standbyAudio, requiredLead)) return;
+    this.standbyTransitionBlocked = true;
+    this.standbyRetryNeeded = true;
+    this.scheduleStandbyRetry(this.standbyTrackId, this.transitionGeneration);
+  };
+
+  private scheduleStandbyRetry(trackId: string, generation: number): void {
+    if (this.standbyRetryTimer !== null || !this.standbySourceKey) return;
+    const delay = Math.min(8_000, 750 * 2 ** Math.min(this.standbyRetryCount, 4));
+    this.standbyRetryCount += 1;
+    this.standbyRetryTimer = window.setTimeout(() => {
+      this.standbyRetryTimer = null;
+      if (generation !== this.transitionGeneration || this.standbyTrackId !== trackId) return;
+      if (!navigator.onLine) return;
+      const lease = this.standbyLease;
+      if (lease) lease.invalidate();
+      const reload = (url: string) => {
+        if (generation !== this.transitionGeneration || this.standbyTrackId !== trackId) return;
+        this.standbySource = url;
+        this.standbyRetryNeeded = false;
+        this.standbyAudio.pause();
+        this.standbyAudio.removeAttribute("src");
+        this.standbyAudio.preload = "auto";
+        this.standbyAudio.src = url;
+        this.standbyAudio.load();
+      };
+      if (lease) void lease.source().then(reload).catch(() => this.scheduleStandbyRetry(trackId, generation));
+      else if (this.standbySource) reload(this.standbySource);
+    }, delay);
+  }
 
   private cancelStandby(): void {
     this.standbyGaplessStarting = false;
@@ -1322,6 +1393,10 @@ export class PlaybackController {
     if (!hasStandbyState) return;
 
     const wasTransitioning = this.transitionTimer !== null || this.transitionStarting;
+    if (this.standbyRetryTimer !== null) window.clearTimeout(this.standbyRetryTimer);
+    this.standbyRetryTimer = null;
+    this.standbyRetryCount = 0;
+    this.standbyRetryNeeded = false;
     this.cancelTransition();
     if (wasTransitioning) {
       this.audio.volume = this.transitionVolume ?? this.audio.volume;

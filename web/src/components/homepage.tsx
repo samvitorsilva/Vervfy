@@ -15,9 +15,10 @@ type SessionStatus = "checking" | "anonymous" | "authenticated" | "error";
 
 export default function Homepage() {
   const { language, t } = useLanguage();
-  // Render the public landing page immediately. Only mount the private player
-  // after /api/me confirms a live session (or a valid offline account).
-  const [sessionStatus, setSessionStatus] = useState<SessionStatus>("anonymous");
+  // The browser's first render cannot safely decide that a visitor is
+  // anonymous. Wait for /api/me so an authenticated session never flashes the
+  // public landing page while the private library is being mounted.
+  const [sessionStatus, setSessionStatus] = useState<SessionStatus>("checking");
   const [sessionAttempt, setSessionAttempt] = useState(0);
 
   useEffect(() => {

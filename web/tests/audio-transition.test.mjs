@@ -222,6 +222,29 @@ test("crossfade controller gates fade start and promotion on buffered lead", () 
   assert.match(controller, /this\.hasBufferedLead\(incoming, 1\)/);
 });
 
+test("final timeupdate advances the queue if a mobile browser misses ended", () => {
+  const controller = readFileSync(new URL("../src/lib/playback-controller.ts", import.meta.url), "utf8");
+  const transition = controller.slice(
+    controller.indexOf("private updateStandbyTransition"),
+    controller.indexOf("private beginCrossfade"),
+  );
+  assert.match(transition, /if \(remaining <= 0\.05\) \{\s*this\.onEnded\(\);\s*return;/);
+});
+
+test("failed standby preloads refresh the lease and recover when connectivity returns", () => {
+  const controller = readFileSync(new URL("../src/lib/playback-controller.ts", import.meta.url), "utf8");
+  const retry = controller.slice(controller.indexOf("private scheduleStandbyRetry"), controller.indexOf("private cancelStandby"));
+  assert.match(retry, /Math\.min\(8_000, 750 \* 2 \*\* Math\.min\(this\.standbyRetryCount, 4\)\)/);
+  assert.match(retry, /if \(!navigator\.onLine\) return/);
+  assert.match(retry, /lease\.invalidate\(\)/);
+  assert.match(retry, /lease\.source\(\)\.then\(reload\)/);
+  assert.match(controller, /addEventListener\("stalled", this\.onStandbyStalled\)/);
+  assert.match(controller, /standbyRetryNeeded \|\| this\.standbyAudio\.error/);
+  const online = controller.slice(controller.indexOf("private readonly onOnline"), controller.indexOf("private readonly onError"));
+  assert.match(online, /this\.standbySource === null/);
+  assert.match(online, /this\.scheduleStandbyRetry/);
+});
+
 test("visibility diagnostics snapshot both audio elements", () => {
   const diagnostics = readFileSync(new URL("../src/lib/playback-diagnostics.ts", import.meta.url), "utf8");
   const listener = diagnostics.slice(

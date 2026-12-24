@@ -599,6 +599,9 @@ test("sleep timer is available from the mobile and tablet player menu", async ({
 });
 
 test("login page loads its CSRF token from the JSON API", async ({ page }) => {
+  await page.route("**/api/csrf", (route) =>
+    route.fulfill({ json: { csrf_token: "playwright-csrf-token" } }),
+  );
   const response = await page.goto("/login");
   const csp = response?.headers()["content-security-policy"] ?? "";
   expect(csp).toContain("script-src 'self' 'nonce-");
