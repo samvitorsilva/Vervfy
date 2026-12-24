@@ -243,9 +243,9 @@ test("crossfade refreshes the standby lease after a transient play rejection", (
   assert.match(rejection, /this\.scheduleStandbyRetry\(trackId, generation\)/);
 });
 
-test("crossfade controller gates fade start and promotion on buffered lead", () => {
+test("crossfade controller gates fade start and promotion on one second of buffered lead", () => {
   const controller = readFileSync(new URL("../src/lib/playback-controller.ts", import.meta.url), "utf8");
-  assert.match(controller, /this\.hasBufferedLead\(this\.standbyAudio, fade \+ 1\)/);
+  assert.match(controller, /this\.hasBufferedLead\(this\.standbyAudio, 1\)/);
   assert.match(controller, /this\.hasBufferedLead\(incoming, 1\)/);
 });
 
@@ -258,6 +258,14 @@ test("final timeupdate advances the queue if a mobile browser misses ended", () 
   assert.match(transition, /if \(remaining <= 0\.05\) \{\s*this\.onEnded\(\);\s*return;/);
 });
 
+test("recovered standby progress explicitly re-arms crossfade with one second of buffer", () => {
+  const controller = readFileSync(new URL("../src/lib/playback-controller.ts", import.meta.url), "utf8");
+  const transition = controller.slice(controller.indexOf("private updateStandbyTransition"), controller.indexOf("private beginCrossfade"));
+  const progress = controller.slice(controller.indexOf("private readonly onStandbyProgress"), controller.indexOf("private readonly onStandbyError"));
+  assert.match(transition, /hasBufferedLead\(this\.standbyAudio, 1\)/);
+  assert.doesNotMatch(transition, /hasBufferedLead\(this\.standbyAudio, fade \+ 1\)/);
+  assert.match(progress, /this\.updateStandbyTransition\(\)/);
+});
 test("failed standby preloads refresh the lease and recover when connectivity returns", () => {
   const controller = readFileSync(new URL("../src/lib/playback-controller.ts", import.meta.url), "utf8");
   const retry = controller.slice(controller.indexOf("private scheduleStandbyRetry"), controller.indexOf("private cancelStandby"));
@@ -306,4 +314,17 @@ test("gapless standby is reset on pause and standby cancellation", () => {
   const cancel = controller.slice(controller.indexOf("  private cancelStandby(): void"), controller.indexOf("  private restorePlayback"));
   assert.match(pause, /this\.standbyGaplessStarting = false/);
   assert.match(cancel, /this\.standbyGaplessStarting = false/);
+});
+
+test("Android audio-focus restoration resumes only when playback is still wanted", () => {
+  const controller = readFileSync(new URL("../src/lib/playback-controller.ts", import.meta.url), "utf8");
+  assert.match(controller, /audioSession\?\.state === "interrupted"/);
+  assert.match(controller, /audioSession\?\.state === "active"/);
+  assert.match(controller, /addEventListener\("statechange", this\.onAudioSessionChange\)/);
+  assert.match(controller, /removeEventListener\("statechange", this\.onAudioSessionChange\)/);
+  assert.match(controller, /document\.addEventListener\("resume", this\.onVisibilityChange\)/);
+  assert.match(controller, /window\.addEventListener\("focus", this\.onVisibilityChange\)/);
+  const restore = controller.slice(controller.indexOf("private restorePlayback"), controller.indexOf("private restoreFailedNetworkAttempt"));
+  assert.match(restore, /attempt\?\.wantsPlayback/);
+  assert.match(restore, /this\.audio\.paused/);
 });
