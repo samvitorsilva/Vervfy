@@ -228,7 +228,7 @@ test("standby source selects full preload before assigning src without a second 
   );
   assert.match(sourceSetup, /preload = "auto";[\s\S]*?src = url;[\s\S]*?load\(\)/);
   assert.doesNotMatch(transition, /preload = "metadata"/);
-  assert.doesNotMatch(transition, /preload = "auto";\s*this\.standbyAudio\.load\(\);[\s\S]*?beginCrossfade/);
+  assert.equal((transition.match(/this\.standbyAudio\.load\(\)/g) ?? []).length, 1);
 });
 
 test("crossfade controller gates fade start and promotion on buffered lead", () => {
