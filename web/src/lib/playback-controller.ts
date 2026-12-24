@@ -134,11 +134,7 @@ export class PlaybackController {
     this.unsubscribeSession = listenForSessionEnd(() => {
       this.sessionEnded = true;
       this.stop();
-      const state = usePlayerStore.getState();
-      state.setQueue([], -1);
-      state.setTracks([]);
-      state.setLibraryMeta([], []);
-      state.setSleepTimer(null, null);
+      usePlayerStore.getState().resetAccountState();
       if (this.mediaSession) { this.mediaSession.metadata = null; this.mediaSession.playbackState = "none"; }
     });
     // Tell browsers that support the Audio Session API this page is a music
