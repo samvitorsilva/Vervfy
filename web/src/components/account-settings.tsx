@@ -536,7 +536,7 @@ export default function AccountSettings({
       const proof = await verifyPasskeyAction("logout_all");
       endLocalSession();
       await sendJson("/api/account/logout-all", "POST", proof);
-      router.replace("/");
+      router.replace("/login");
     } catch (reason) {
       setLogoutMessage(passkeyErrorMessage(reason));
       setLogoutPasskeyBusy(false);
