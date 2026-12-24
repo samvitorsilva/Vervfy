@@ -350,7 +350,20 @@ def build_router(
             current_adapter = _get_adapter(request, adapter)
         except HTTPException as exc:
             # Keep the public response generic; record only a safe failure class.
-            logger.warning("B2 worker admission precheck rejected: status=%s", exc.status_code)
+            detail = str(exc.detail)
+            if detail == "B2 storage is disabled":
+                category = "b2_disabled"
+            elif detail == "B2 offline access is disabled":
+                category = "offline_delivery_disabled"
+            elif detail == "Worker delivery is disabled":
+                category = "worker_delivery_disabled"
+            else:
+                category = "authorization_precheck_rejected"
+            logger.warning(
+                "B2 worker admission precheck rejected: reason=%s status=%s",
+                category,
+                exc.status_code,
+            )
             raise
         sid = request.session.get("sid")
         if (
