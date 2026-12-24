@@ -315,3 +315,16 @@ test("gapless standby is reset on pause and standby cancellation", () => {
   assert.match(pause, /this\.standbyGaplessStarting = false/);
   assert.match(cancel, /this\.standbyGaplessStarting = false/);
 });
+
+test("Android audio-focus restoration resumes only when playback is still wanted", () => {
+  const controller = readFileSync(new URL("../src/lib/playback-controller.ts", import.meta.url), "utf8");
+  assert.match(controller, /audioSession\?\.state === "interrupted"/);
+  assert.match(controller, /audioSession\?\.state === "active"/);
+  assert.match(controller, /addEventListener\("statechange", this\.onAudioSessionChange\)/);
+  assert.match(controller, /removeEventListener\("statechange", this\.onAudioSessionChange\)/);
+  assert.match(controller, /document\.addEventListener\("resume", this\.onVisibilityChange\)/);
+  assert.match(controller, /window\.addEventListener\("focus", this\.onVisibilityChange\)/);
+  const restore = controller.slice(controller.indexOf("private restorePlayback"), controller.indexOf("private restoreFailedNetworkAttempt"));
+  assert.match(restore, /attempt\?\.wantsPlayback/);
+  assert.match(restore, /this\.audio\.paused/);
+});
