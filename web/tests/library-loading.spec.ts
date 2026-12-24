@@ -6,7 +6,7 @@ for (const locale of [
   { code: "fr", label: "Chargement de votre bibliothèque musicale…" },
   { code: "es", label: "Cargando tu biblioteca de música…" },
 ]) {
-  test(`initial library loading has no skeleton sidebar (${locale.code})`, async ({ page, baseURL }) => {
+  test(`public landing page stays visible while session is verified (${locale.code})`, async ({ page, baseURL }) => {
     const origin = new URL(baseURL!).origin;
     await page.context().addCookies([
       { name: "auralis_session", value: "test-ui-hint", url: origin },
@@ -21,7 +21,7 @@ for (const locale of [
     });
     try {
       await page.goto("/?view=account", { waitUntil: "domcontentloaded" });
-      await expect(page.getByRole("heading", { name: /Vervfy — your personal music library/i })).toBeVisible();
+      await expect(page.locator("#homepage-title")).toBeVisible();
       await expect(page.getByRole("link", { name: "Create account" }).first()).toBeVisible();
       await expect(page.getByRole("link", { name: "Log in" }).first()).toBeVisible();
       await expect(page.locator(".homepage-transition:visible")).toHaveCount(0);
