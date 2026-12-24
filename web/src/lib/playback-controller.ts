@@ -81,6 +81,8 @@ export class PlaybackController {
   private transitionVolume: number | null = null;
   private transitionProgress = 0;
   private standbyTransitionBlocked = false;
+  private standbyLeaseRetryCount = 0;
+  private standbyLeaseRetryAt = 0;
   private standbyHasProgressed = false;
   private standbyGaplessStarting = false;
   private standbyLastCurrentTime = 0;
@@ -1015,6 +1017,13 @@ export class PlaybackController {
       if (this.standbyTrackId !== null) this.cancelStandby();
       return;
     }
+    const standbyRetryDue = this.standbyTrackId === trackId && this.standbySourceKey === sourceKey &&
+      this.standbyLeaseRetryAt > 0 && performance.now() >= this.standbyLeaseRetryAt;
+    if (standbyRetryDue) {
+      const retryCount = this.standbyLeaseRetryCount;
+      this.cancelStandby();
+      this.standbyLeaseRetryCount = retryCount;
+    }
     if (this.standbyTrackId !== trackId || this.standbySourceKey !== sourceKey) {
       this.cancelStandby();
       const generation = ++this.transitionGeneration;
@@ -1023,6 +1032,7 @@ export class PlaybackController {
       this.standbyTrackId = trackId;
       this.standbySourceKey = sourceKey;
       this.standbyTransitionBlocked = false;
+      this.standbyLeaseRetryAt = 0;
       this.standbyHasProgressed = false;
       this.standbyGaplessStarting = false;
       this.standbyLastCurrentTime = 0;
@@ -1039,7 +1049,16 @@ export class PlaybackController {
         void lease.source().then(setStandbySource).catch(() => {
           if (generation === this.transitionGeneration) {
             this.diagnostics.mark("standby_lease_failed", this.standbyAudio);
-            this.cancelStandby();
+            this.standbyLease?.dispose();
+            this.standbyLease = null;
+            this.standbyTransitionBlocked = true;
+            // Keep the failed standby identity so the 100 ms transition check
+            // cannot immediately issue another lease request. Permit one
+            // delayed retry; after that, normal end-of-track handoff takes over.
+            this.standbyLeaseRetryCount += 1;
+            this.standbyLeaseRetryAt = this.standbyLeaseRetryCount <= 1
+              ? performance.now() + 3_000
+              : Number.POSITIVE_INFINITY;
           }
         });
       } else {
@@ -1341,6 +1360,8 @@ export class PlaybackController {
     this.standbySourceKey = null;
     this.standbySource = null;
     this.standbyTransitionBlocked = false;
+    this.standbyLeaseRetryCount = 0;
+    this.standbyLeaseRetryAt = 0;
     this.standbyHasProgressed = false;
     this.standbyLastCurrentTime = 0;
     this.standbyAudio.pause();
