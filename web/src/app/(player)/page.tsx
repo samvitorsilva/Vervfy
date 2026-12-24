@@ -55,7 +55,7 @@ export default async function HomePage() {
           __html: JSON.stringify(structuredData).replace(/</g, "\\u003c"),
         }}
       />
-      <Homepage hasSessionCookie={hasSessionCookie} />
+      <Homepage />
     </>
   );
 }
