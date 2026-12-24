@@ -22,7 +22,7 @@ export default function Homepage() {
 
   useEffect(() => {
     let active = true;
-    let sessionEnded = false;
+    const sessionEnded = false;
 
     void fetch("/api/me", { credentials: "same-origin", cache: "no-store" })
       .then((response) => {
