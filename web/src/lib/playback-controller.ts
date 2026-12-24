@@ -2,7 +2,7 @@
 
 import { apiFetch, expectOk } from "@/lib/api/client";
 import { usePlayerStore, type TrackRecord } from "@/store/player-store";
-import { AudioLease } from "@/lib/audio-lease";
+import { AudioLease, AudioLeaseTimeoutError } from "@/lib/audio-lease";
 import { listenForSessionEnd } from "@/lib/session-events";
 import { hasBufferedAudioLead, planAudioTransition, planStandbyLeaseRetry, prefetchQueueIndex } from "@/lib/audio-transition";
 import { PlaybackDiagnostics } from "@/lib/playback-diagnostics";
@@ -1046,9 +1046,12 @@ export class PlaybackController {
       };
       if (lease) {
         this.diagnostics.mark("standby_lease_start", this.standbyAudio);
-        void lease.source().then(setStandbySource).catch(() => {
+        void lease.source().then(setStandbySource).catch((error: unknown) => {
           if (generation === this.transitionGeneration) {
-            this.diagnostics.mark("standby_lease_failed", this.standbyAudio);
+            this.diagnostics.mark(
+              error instanceof AudioLeaseTimeoutError ? "standby_lease_timeout" : "standby_lease_failed",
+              this.standbyAudio,
+            );
             this.standbyLease?.dispose();
             this.standbyLease = null;
             this.standbyTransitionBlocked = true;
