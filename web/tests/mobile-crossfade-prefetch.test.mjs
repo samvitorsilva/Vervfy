@@ -29,3 +29,17 @@ test("short tracks do not receive a crossfade preparation window", () => {
     prefetchLeadSeconds: 5,
   });
 });
+
+test("playback diagnostics capture supported mobile network quality hints", async () => {
+  const { readFileSync } = await import("node:fs");
+  const diagnostics = readFileSync(new URL("../src/lib/playback-diagnostics.ts", import.meta.url), "utf8");
+  for (const field of [
+    "network_type",
+    "network_effective_type",
+    "network_downlink_mbps",
+    "network_rtt_ms",
+    "network_save_data",
+  ]) {
+    assert.ok(diagnostics.includes(field), `Missing network diagnostic: ${field}`);
+  }
+});
