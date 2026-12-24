@@ -243,9 +243,9 @@ test("crossfade refreshes the standby lease after a transient play rejection", (
   assert.match(rejection, /this\.scheduleStandbyRetry\(trackId, generation\)/);
 });
 
-test("crossfade controller gates fade start and promotion on buffered lead", () => {
+test("crossfade controller gates fade start and promotion on one second of buffered lead", () => {
   const controller = readFileSync(new URL("../src/lib/playback-controller.ts", import.meta.url), "utf8");
-  assert.match(controller, /this\.hasBufferedLead\(this\.standbyAudio, fade \+ 1\)/);
+  assert.match(controller, /this\.hasBufferedLead\(this\.standbyAudio, 1\)/);
   assert.match(controller, /this\.hasBufferedLead\(incoming, 1\)/);
 });
 
