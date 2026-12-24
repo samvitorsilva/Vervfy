@@ -48,3 +48,13 @@ test("standby lease failure gets one delayed retry, never a rapid retry loop", (
   assert.equal(planStandbyLeaseRetry(10_000, 1), 13_000);
   assert.equal(planStandbyLeaseRetry(20_000, 2), Number.POSITIVE_INFINITY);
 });
+
+
+test("standby lease timeouts are diagnosed separately from other authorization failures", async () => {
+  const { readFileSync } = await import("node:fs");
+  const lease = readFileSync(new URL("../src/lib/audio-lease.ts", import.meta.url), "utf8");
+  const controller = readFileSync(new URL("../src/lib/playback-controller.ts", import.meta.url), "utf8");
+  assert.ok(lease.includes("export class AudioLeaseTimeoutError"));
+  assert.ok(lease.includes("if (timedOut) throw new AudioLeaseTimeoutError()"));
+  assert.ok(controller.includes('"standby_lease_timeout" : "standby_lease_failed"'));
+});
