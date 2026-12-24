@@ -756,7 +756,7 @@ export default function AccountSettings({
       await sendJson("/api/account/logout-all", "POST", {
         ...(account?.has_password ? { current_password: logoutPassword } : {}),
       });
-      window.location.assign("/login");
+      window.location.replace("/");
     } catch (reason) {
       setPending(false);
       setLogoutMessage(translateError(reason instanceof Error ? reason.message : "", "Could not sign out of all devices."));
