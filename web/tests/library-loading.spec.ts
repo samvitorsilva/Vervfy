@@ -39,3 +39,28 @@ for (const locale of [
     await expect(page.locator(".homepage-transition:visible")).toHaveCount(0);
   });
 }
+
+
+test("a delayed successful session check cannot reopen the library after logout", async ({ page, baseURL }) => {
+  const origin = new URL(baseURL!).origin;
+  await page.context().addCookies([
+    { name: "auralis_session", value: "test-ui-hint", url: origin },
+    { name: "vervfy_playwright_session", value: "authenticated", url: origin },
+  ]);
+  let release: () => void = () => {};
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/api/me", async route => {
+    await gate;
+    await route.continue();
+  });
+
+  await page.goto("/", { waitUntil: "domcontentloaded" });
+  await expect(page.locator("#homepage-title")).toBeVisible();
+  await page.evaluate(() => window.dispatchEvent(new Event("vervfy:session-ended")));
+  release();
+
+  await expect(page.locator("#homepage-title")).toBeVisible();
+  await expect(page.locator(".rail")).toHaveCount(0);
+  await expect(page.locator('a[href="/register"]').first()).toBeVisible();
+  await expect(page.locator('a[href="/login"]').first()).toBeVisible();
+});
