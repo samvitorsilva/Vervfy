@@ -3,6 +3,13 @@
 import { apiFetch, expectOk } from "@/lib/api/client";
 
 // Keep signed capabilities in memory only. Never persist or log a lease.
+export class AudioLeaseTimeoutError extends Error {
+  constructor() {
+    super("Playback lease request timed out");
+    this.name = "AudioLeaseTimeoutError";
+  }
+}
+
 export class AudioLease {
   private lease: { url: string; deadline: number } | null = null;
   private pending: Promise<string> | null = null;
@@ -47,14 +54,24 @@ export class AudioLease {
     this.pendingAbort = requestAbort;
     const onAbort = () => requestAbort.abort();
     this.abort.signal.addEventListener("abort", onAbort, { once: true });
-    const timeout = window.setTimeout(() => requestAbort.abort(), 10_000);
+    let timedOut = false;
+    const timeout = window.setTimeout(() => {
+      timedOut = true;
+      requestAbort.abort();
+    }, 10_000);
     const pending = (async () => {
       const endpoint = this.purpose === "offline"
         ? `${this.endpoint}?purpose=offline`
         : this.endpoint;
-      const response = await apiFetch(endpoint, {
-        cache: "no-store", signal: requestAbort.signal,
-      });
+      let response: Response;
+      try {
+        response = await apiFetch(endpoint, {
+          cache: "no-store", signal: requestAbort.signal,
+        });
+      } catch (error) {
+        if (timedOut) throw new AudioLeaseTimeoutError();
+        throw error;
+      }
       if (generation !== this.generation || this.disposed) {
         throw new DOMException("Playback lease invalidated", "AbortError");
       }
