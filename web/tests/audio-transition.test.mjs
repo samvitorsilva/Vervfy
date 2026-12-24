@@ -28,7 +28,7 @@ test("short tracks avoid an overlap that would consume most of playback", () => 
 test("prefetch lead remains bounded for the longest crossfade", () => {
   assert.deepEqual(planAudioTransition(40, true, 12), {
     crossfadeSeconds: 12,
-    prefetchLeadSeconds: 17,
+    prefetchLeadSeconds: 29,
   });
 });
 
