@@ -216,6 +216,33 @@ test("a paused standby element aborts crossfade and restores outgoing audio", ()
   assert.match(crossfade, /handleStandbyFailure[\s\S]*?outgoing\.volume = this\.transitionVolume/);
 });
 
+test("standby source selects full preload before assigning src without a second load", () => {
+  const controller = readFileSync(new URL("../src/lib/playback-controller.ts", import.meta.url), "utf8");
+  const transition = controller.slice(
+    controller.indexOf("private updateStandbyTransition"),
+    controller.indexOf("private beginCrossfade"),
+  );
+  const sourceSetup = transition.slice(
+    transition.indexOf("const setStandbySource"),
+    transition.indexOf("if (lease)"),
+  );
+  assert.match(sourceSetup, /preload = "auto";[\s\S]*?src = url;[\s\S]*?load\(\)/);
+  assert.doesNotMatch(transition, /preload = "metadata"/);
+  assert.equal((transition.match(/this\.standbyAudio\.load\(\)/g) ?? []).length, 1);
+});
+
+test("crossfade refreshes the standby lease after a transient play rejection", () => {
+  const controller = readFileSync(new URL("../src/lib/playback-controller.ts", import.meta.url), "utf8");
+  const crossfade = controller.slice(
+    controller.indexOf("private beginCrossfade"),
+    controller.indexOf("private handoffStandby"),
+  );
+  const rejection = crossfade.slice(crossfade.indexOf("}).catch((error: unknown) =>"));
+  assert.match(rejection, /errorName !== "NotAllowedError"/);
+  assert.match(rejection, /this\.standbyRetryNeeded = true/);
+  assert.match(rejection, /this\.scheduleStandbyRetry\(trackId, generation\)/);
+});
+
 test("crossfade controller gates fade start and promotion on buffered lead", () => {
   const controller = readFileSync(new URL("../src/lib/playback-controller.ts", import.meta.url), "utf8");
   assert.match(controller, /this\.hasBufferedLead\(this\.standbyAudio, fade \+ 1\)/);
@@ -239,6 +266,10 @@ test("failed standby preloads refresh the lease and recover when connectivity re
   assert.match(retry, /lease\.invalidate\(\)/);
   assert.match(retry, /lease\.source\(\)\.then\(reload\)/);
   assert.match(controller, /addEventListener\("stalled", this\.onStandbyStalled\)/);
+  assert.match(controller, /addEventListener\("progress", this\.onStandbyProgress\)/);
+  const stalled = controller.slice(controller.indexOf("private readonly onStandbyStalled"), controller.indexOf("private scheduleStandbyRetry"));
+  assert.match(stalled, /this\.standbyTransitionBlocked = true/);
+  assert.doesNotMatch(stalled, /scheduleStandbyRetry/);
   assert.match(controller, /standbyRetryNeeded \|\| this\.standbyAudio\.error/);
   const online = controller.slice(controller.indexOf("private readonly onOnline"), controller.indexOf("private readonly onError"));
   assert.match(online, /this\.standbySource === null/);

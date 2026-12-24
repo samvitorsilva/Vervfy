@@ -111,7 +111,7 @@ async function openLibrary(page: Page, baseURL: string, crossfadeEnabled: boolea
       await route.abort("internetdisconnected");
       return;
     }
-    if (index === 1) await new Promise((resolve) => setTimeout(resolve, mobileData ? 250 : 100));
+    if (index === 1) await new Promise((resolve) => setTimeout(resolve, mobileData ? 900 : 100));
     await route.fulfill({
       status: rangeMatch ? 206 : 200,
       body: data,
@@ -225,14 +225,14 @@ async function openLibrary(page: Page, baseURL: string, crossfadeEnabled: boolea
     const connectedAtPlay = (window as Window & { __audioConnectedAtPlay?: boolean[] }).__audioConnectedAtPlay ?? [];
     return { distinctElements: new Set(calls).size, currentTime: current?.currentTime ?? 0, paused: current?.paused ?? true, activeConnected: current?.isConnected ?? false, allPlayElementsConnected: connectedAtPlay.length > 0 && connectedAtPlay.every(Boolean) };
   });
-  if (!failFirstIncomingRequest && !mobileData && crossfadeEnabled) expect(outcome.distinctElements).toBeGreaterThanOrEqual(2);
+  if (!failFirstIncomingRequest && crossfadeEnabled) expect(outcome.distinctElements).toBeGreaterThanOrEqual(2);
   // Both the original and promoted audio elements must remain in the document.
   // Detached new Audio() elements can be treated differently by mobile background playback.
   expect(outcome.activeConnected).toBe(true);
   expect(outcome.allPlayElementsConnected).toBe(true);
   // A temporary stall keeps the already-authorized standby lease; the
   // normal primary-element fallback reuses it instead of requesting a duplicate.
-  if (mobileData || stallIncoming || !crossfadeEnabled) {
+  if (failFirstIncomingRequest || stallIncoming || !crossfadeEnabled) {
     await expect.poll(() => leases.get(trackIds[1]) ?? 0).toBeGreaterThanOrEqual(2);
   } else {
     await expect.poll(() => leases.get(trackIds[1]) ?? 0).toBe(1);
@@ -253,6 +253,11 @@ test("gapless promotion reuses one private B2 lease and one bounded prefetch", a
 
 test("3-second crossfade promotes the prefetched audio element", async ({ page, baseURL }) => {
   await openLibrary(page, baseURL!, true);
+});
+
+test("3-second crossfade promotes the prefetched audio element on a slow mobile link", async ({ page, baseURL }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await openLibrary(page, baseURL!, true, false, false, true);
 });
 
 
