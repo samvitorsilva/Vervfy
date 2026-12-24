@@ -93,7 +93,6 @@ interface PlayerStore {
   setTrackLyrics: (trackId: string, lyrics: string) => void;
   setCachedLyrics: (trackId: string, lyrics: CachedLyrics) => void;
   clearCachedLyrics: (trackId: string) => void;
-  resetAccountState: () => void;
 }
 
 export const usePlayerStore = create<PlayerStore>((set) => ({
@@ -180,17 +179,4 @@ export const usePlayerStore = create<PlayerStore>((set) => ({
       delete lyricsByTrack[trackId];
       return { lyricsByTrack };
     }),
-  resetAccountState: () => set({
-    tracks: [],
-    lyricsByTrack: {},
-    playlists: [],
-    queue: [],
-    queueIndex: -1,
-    view: "library",
-    search: "",
-    isPlaying: false,
-    playbackStatus: "paused",
-    sleepTimerEndsAt: null,
-    sleepTimerEndTrackId: null,
-  }),
 }));
