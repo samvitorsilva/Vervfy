@@ -1342,11 +1342,9 @@ export class PlaybackController {
 
   private readonly onStandbyProgress = (): void => {
     const state = usePlayerStore.getState();
-    const plan = planAudioTransition(this.audio.duration, state.crossfadeEnabled, state.crossfadeSeconds);
-    const requiredLead = plan.crossfadeSeconds > 0 ? plan.crossfadeSeconds + 1 : 1;
     if (
       this.standbyAudio.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA &&
-      this.hasBufferedLead(this.standbyAudio, requiredLead)
+      this.hasBufferedLead(this.standbyAudio, 1)
     ) {
       this.standbyTransitionBlocked = false;
       this.standbyRetryNeeded = false;
