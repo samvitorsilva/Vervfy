@@ -23,11 +23,6 @@ export default function Homepage() {
   useEffect(() => {
     let active = true;
     let sessionEnded = false;
-    const onSessionEnded = () => {
-      sessionEnded = true;
-      if (active) setSessionStatus("anonymous");
-    };
-    window.addEventListener(SESSION_ENDED, onSessionEnded);
 
     void fetch("/api/me", { credentials: "same-origin", cache: "no-store" })
       .then((response) => {
