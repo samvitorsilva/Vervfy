@@ -1029,13 +1029,18 @@ export class PlaybackController {
       const setStandbySource = (url: string) => {
         if (generation !== this.transitionGeneration || this.standbyTrackId !== trackId) return;
         this.standbySource = url;
+        this.diagnostics.mark("standby_source_ready", this.standbyAudio);
         this.standbyAudio.preload = "metadata";
         this.standbyAudio.src = url;
         this.standbyAudio.load();
       };
       if (lease) {
+        this.diagnostics.mark("standby_lease_start", this.standbyAudio);
         void lease.source().then(setStandbySource).catch(() => {
-          if (generation === this.transitionGeneration) this.cancelStandby();
+          if (generation === this.transitionGeneration) {
+            this.diagnostics.mark("standby_lease_failed", this.standbyAudio);
+            this.cancelStandby();
+          }
         });
       } else {
         setStandbySource(new URL(track.offlineUrl || track.streamUrl, window.location.href).href);
@@ -1049,6 +1054,7 @@ export class PlaybackController {
     ) {
       // Upgrade from metadata preloading early enough for the browser to buffer
       // audio before the fade window begins.
+      this.diagnostics.mark("standby_preload_auto", this.standbyAudio);
       this.standbyAudio.preload = "auto";
       this.standbyAudio.load();
     }
