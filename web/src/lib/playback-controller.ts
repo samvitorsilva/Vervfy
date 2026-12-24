@@ -113,6 +113,7 @@ export class PlaybackController {
   private pendingSeekPosition: number | null = null;
   private pendingSeekTrackId: string | null = null;
   private readonly mediaSession: MediaSession | null;
+  private readonly audioSession: (EventTarget & { type: string; state?: string }) | null;
   private readonly diagnostics: PlaybackDiagnostics;
 
   constructor(audio: HTMLAudioElement, standbyAudio: HTMLAudioElement) {
@@ -147,10 +148,13 @@ export class PlaybackController {
     // Tell browsers that support the Audio Session API this page is a music
     // player. This helps the OS keep playback in its media session when the
     // app is backgrounded; browsers without the API continue using HTML audio.
-    const audioSession = (navigator as Navigator & {
-      audioSession?: { type: string };
-    }).audioSession;
-    if (audioSession) audioSession.type = "playback";
+    this.audioSession = (navigator as Navigator & {
+      audioSession?: EventTarget & { type: string; state?: string };
+    }).audioSession ?? null;
+    if (this.audioSession) {
+      this.audioSession.type = "playback";
+      this.audioSession.addEventListener("statechange", this.onAudioSessionChange);
+    }
     this.mediaSession = navigator.mediaSession ?? null;
 
     this.attachAudioListeners(audio);
@@ -164,7 +168,12 @@ export class PlaybackController {
     this.standbyAudio.addEventListener("stalled", this.onStandbyStalled);
     this.crossfadeEnabled = usePlayerStore.getState().crossfadeEnabled;
     document.addEventListener("visibilitychange", this.onVisibilityChange);
+    // Android may restore an installed PWA through the Page Lifecycle API
+    // without a fresh visibility transition. Also observe focus/resume and
+    // the Audio Session API so playback can recover when audio focus returns.
+    document.addEventListener("resume", this.onVisibilityChange);
     window.addEventListener("pageshow", this.onVisibilityChange);
+    window.addEventListener("focus", this.onVisibilityChange);
     window.addEventListener("online", this.onOnline);
 
     this.installMediaSessionActions();
@@ -494,8 +503,11 @@ export class PlaybackController {
     this.standbyAudio.removeEventListener("error", this.onStandbyError);
     this.standbyAudio.removeEventListener("stalled", this.onStandbyStalled);
     document.removeEventListener("visibilitychange", this.onVisibilityChange);
+    document.removeEventListener("resume", this.onVisibilityChange);
     window.removeEventListener("pageshow", this.onVisibilityChange);
+    window.removeEventListener("focus", this.onVisibilityChange);
     window.removeEventListener("online", this.onOnline);
+    this.audioSession?.removeEventListener("statechange", this.onAudioSessionChange);
     this.unsubscribeStore?.();
     this.unsubscribeStore = null;
     for (const action of this.mediaActions) {
@@ -921,6 +933,16 @@ export class PlaybackController {
     this.playNext(true);
   };
 
+  private readonly onAudioSessionChange = (): void => {
+    // Do not fight an active OS interruption (for example, a phone call).
+    // When Android restores audio focus, resume only if the user still wants
+    // playback; restorePlayback enforces that intent and preserves position.
+    if (this.audioSession?.state === "interrupted") return;
+    if (this.audioSession?.state === "active" || document.visibilityState === "visible") {
+      this.restorePlayback();
+    }
+  };
+
   private readonly onVisibilityChange = (): void => {
     const attempt = this.attempt;
     if (document.visibilityState !== "visible") {
@@ -1069,7 +1091,9 @@ export class PlaybackController {
       this.standbyTrackId === trackId &&
       this.standbySource &&
       this.standbyAudio.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA &&
-      this.hasBufferedLead(this.standbyAudio, fade + 1) &&
+      // One second of verified audio is enough to re-arm after a mobile stall.
+      // The fade clock follows incoming media time and pauses safely on stalls.
+      this.hasBufferedLead(this.standbyAudio, 1) &&
       !this.standbyTransitionBlocked &&
       fade > 0 &&
       remaining <= fade &&
@@ -1322,6 +1346,7 @@ export class PlaybackController {
     this.standbyRetryNeeded = false;
     if (this.standbyRetryTimer !== null) window.clearTimeout(this.standbyRetryTimer);
     this.standbyRetryTimer = null;
+    this.updateStandbyTransition();
   };
 
   private readonly onStandbyPlaying = (): void => {
@@ -1338,15 +1363,15 @@ export class PlaybackController {
   };
 
   private readonly onStandbyProgress = (): void => {
-    const state = usePlayerStore.getState();
-    const plan = planAudioTransition(this.audio.duration, state.crossfadeEnabled, state.crossfadeSeconds);
-    const requiredLead = plan.crossfadeSeconds > 0 ? plan.crossfadeSeconds + 1 : 1;
     if (
       this.standbyAudio.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA &&
-      this.hasBufferedLead(this.standbyAudio, requiredLead)
+      this.hasBufferedLead(this.standbyAudio, 1)
     ) {
       this.standbyTransitionBlocked = false;
       this.standbyRetryNeeded = false;
+      // Re-arm immediately on recovery rather than waiting for another outgoing
+      // timeupdate, which mobile browsers may throttle during a network stall.
+      this.updateStandbyTransition();
     }
   };
 
