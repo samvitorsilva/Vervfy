@@ -1,0 +1,41 @@
+name: Temporary security lockfile refresh
+
+on:
+  push:
+    branches:
+      - security/remediation-2026-12
+
+permissions:
+  contents: read
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Refresh patched frontend dependencies and lockfile
+        working-directory: web
+        run: npm install --package-lock-only --ignore-scripts --no-audit --no-fund --save-exact next@16.5.2 eslint-config-next@16.5.2
+      - name: Refresh patched Worker dependency and lockfile
+        working-directory: workers/b2-audio
+        run: npm install --package-lock-only --ignore-scripts --no-audit --no-fund --save-exact wrangler@4.59.1
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Regenerate hash-locked Python requirements
+        run: |
+          python -m pip install pip-tools
+          pip-compile --generate-hashes --upgrade-package authlib==1.9.12 requirements.lock --output-file /tmp/requirements.lock
+      - uses: actions/upload-artifact@v4
+        with:
+          name: security-dependency-lockfiles
+          path: |
+            web/package.json
+            web/package-lock.json
+            workers/b2-audio/package.json
+            workers/b2-audio/package-lock.json
+            /tmp/requirements.lock
+          if-no-files-found: error
