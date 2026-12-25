@@ -1956,6 +1956,9 @@ export default function LibraryApp() {
                 knownTrackIds.add(uploadedTrack.id);
                 added += 1;
               }
+              // Publish each completed upload immediately, even when the user
+              // selected a batch of files that are still uploading in parallel.
+              await reloadTracks();
             } else if (resolvedFromReload) {
               added += 1;
             }
@@ -1985,7 +1988,6 @@ export default function LibraryApp() {
         Array.from({ length: Math.min(3, files.length) }, () => uploadNext()),
       );
 
-      if (added > 0) await reloadTracks();
       setUploadStatus("");
       if (rateLimited) {
         notify(t("{count} tracks uploaded; the rest were rate limited. Try again later.").replace("{count}", String(added)));
