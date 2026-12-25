@@ -3534,7 +3534,15 @@ def _queue_staged_upload(
                 created_at=time.time(),
             ))
             session.commit()
-        upload_queue.enqueue(job_id, user_id)
+        try:
+            upload_queue.enqueue(job_id, user_id)
+        except Exception as exc:
+            # The upload job is already durable in Postgres. Redis is only a
+            # wake-up hint; the worker's database poll will recover this job.
+            log.warning(
+                "Upload wake-up publish failed; PostgreSQL will recover it (%s)",
+                type(exc).__name__,
+            )
     except storage_lifecycle.RetainedStorageQuotaExceeded:
         raise HTTPException(status_code=413, detail="Retained storage quota reached") from None
     except Exception as exc:
