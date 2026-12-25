@@ -1,0 +1,126 @@
+import uuid
+
+import httpx
+import pytest
+
+import audio_store
+import storage_lifecycle
+from storage_namespace import NamespaceBinding
+
+
+NAMESPACE = uuid.UUID("12345678-1234-4234-8234-123456789abc")
+PATH = (
+    f"v2/{NAMESPACE}/nate/audio/"
+    "abcdefab-cdef-4abc-8def-abcdefabcdef.mp3"
+)
+
+
+def _adapter(monkeypatch, handler):
+    binding = NamespaceBinding(
+        namespace_id=NAMESPACE,
+        environment="production",
+        endpoint="https://project.supabase.co",
+        bucket="songs",
+    )
+    transport = httpx.MockTransport(handler)
+
+    def client(_binding, *, verification_only=False):
+        return httpx.AsyncClient(
+            base_url=_binding.endpoint + "/storage/v1",
+            transport=transport,
+        )
+
+    monkeypatch.setattr(storage_lifecycle, "_client", client)
+    return storage_lifecycle.SupabaseStorageDeletionAdapter(binding)
+
+
+def test_deletes_only_exact_path_and_verifies_absence(monkeypatch):
+    requests = []
+    head_count = 0
+
+    def handler(request):
+        nonlocal head_count
+        requests.append(request)
+        if request.method == "HEAD":
+            head_count += 1
+            assert request.url.path == f"/storage/v1/object/songs/{PATH}"
+            return httpx.Response(200 if head_count == 1 else 404)
+        assert request.method == "DELETE"
+        assert request.url.path == "/storage/v1/object/songs"
+        assert request.read() == (
+            '{"prefixes":["' + PATH + '"]}'
+        ).encode()
+        return httpx.Response(200, json=[])
+
+    _adapter(monkeypatch, handler).delete_if_present(PATH)
+
+    assert [request.method for request in requests] == [
+        "HEAD",
+        "DELETE",
+        "HEAD",
+    ]
+
+
+def test_already_absent_object_is_idempotent_and_skips_delete(monkeypatch):
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        return httpx.Response(404)
+
+    _adapter(monkeypatch, handler).delete_if_present(PATH)
+
+    assert [request.method for request in requests] == ["HEAD"]
+
+
+def test_success_response_is_not_enough_if_object_still_exists(monkeypatch):
+    head_count = 0
+
+    def handler(request):
+        nonlocal head_count
+        if request.method == "HEAD":
+            head_count += 1
+            return httpx.Response(200)
+        return httpx.Response(200, json=[])
+
+    with pytest.raises(audio_store.StorageError):
+        _adapter(monkeypatch, handler).delete_if_present(PATH)
+
+
+def test_ambiguous_delete_timeout_is_accepted_only_after_absence(monkeypatch):
+    head_count = 0
+
+    def handler(request):
+        nonlocal head_count
+        if request.method == "HEAD":
+            head_count += 1
+            return httpx.Response(200 if head_count == 1 else 404)
+        raise httpx.ReadTimeout("simulated timeout", request=request)
+
+    _adapter(monkeypatch, handler).delete_if_present(PATH)
+
+
+def test_ambiguous_delete_with_object_still_present_fails_closed(monkeypatch):
+    def handler(request):
+        if request.method == "HEAD":
+            return httpx.Response(200)
+        raise httpx.ReadTimeout("simulated timeout", request=request)
+
+    with pytest.raises(audio_store.StorageError):
+        _adapter(monkeypatch, handler).delete_if_present(PATH)
+
+
+def test_adapter_rejects_paths_outside_its_namespace_before_network(monkeypatch):
+    called = False
+
+    def handler(request):
+        nonlocal called
+        called = True
+        return httpx.Response(404)
+
+    adapter = _adapter(monkeypatch, handler)
+    with pytest.raises(audio_store.StorageError):
+        adapter.delete_if_present(
+            PATH.replace(str(NAMESPACE), "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
+        )
+    assert called is False
