@@ -3867,6 +3867,11 @@ class ListeningDurationMigrationPostgresTests(unittest.TestCase):
             ).scalar_one()
 
         self.assertEqual(tuple(column), ("YES", "double precision"))
-        self.assertIn("listened_seconds >= 0", constraint)
-        self.assertIn("listened_seconds <= 86400", constraint)
+        # PostgreSQL versions differ in pg_get_constraintdef formatting;
+        # normalize its explicit numeric casts and grouping before assertions.
+        normalized_constraint = re.sub(
+            r"\\((\\d+)\\)::double precision", r"\\1", constraint
+        ).replace("(", "").replace(")", "")
+        self.assertIn("listened_seconds >= 0", normalized_constraint)
+        self.assertIn("listened_seconds <= 86400", normalized_constraint)
 
