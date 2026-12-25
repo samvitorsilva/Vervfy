@@ -646,6 +646,8 @@ class ProductionAuthorizationTests(unittest.TestCase):
                 "0052_upload_job_access",
                 "0053_upload_job_worker",
                 "0054_b2_track_lookup_requires_live_track",
+                "0055_listening_duration",
+                "0056_upload_maintenance_gate_rls",
             ),
         )
         with tempfile.TemporaryDirectory(prefix="vervfy-history-test-") as directory:
