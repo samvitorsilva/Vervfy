@@ -26,7 +26,7 @@ from alembic import command
 
 ROOT = Path(__file__).resolve().parents[1]
 HEAD = "0053_upload_job_worker"
-CHAIN_HEAD = "0055_listening_duration"
+CHAIN_HEAD = "0056_managed_storage_cleanup_gate"
 POSTGRES_TEST_PORT = 55432
 PRE_ACCOUNT_MIGRATION_HEAD = "0020_playlist_last_played"
 ACCOUNT_TABLES = {
@@ -56,7 +56,7 @@ class MigrationChainTests(unittest.TestCase):
         script = ScriptDirectory.from_config(Config(str(ROOT / "alembic.ini")))
         self.assertEqual(script.get_heads(), [CHAIN_HEAD])
         chain = list(script.walk_revisions())
-        self.assertEqual(len(chain), 55)
+        self.assertEqual(len(chain), 56)
         for newer, older in itertools.pairwise(chain):
             self.assertEqual(newer.down_revision, older.revision)
         self.assertIsNone(chain[-1].down_revision)
@@ -626,11 +626,12 @@ class StagingPostgresTests(unittest.TestCase):
                 command.upgrade(config, "0053_upload_job_worker")
                 command.upgrade(config, "0054_b2_track_lookup_requires_live_track")
                 command.upgrade(config, "0055_listening_duration")
+                command.upgrade(config, "0056_managed_storage_cleanup_gate")
             else:
                 if target == "0050_upload_retry_backoff":
                     command.upgrade(config, "0049_upload_queue_reconciliation")
                 command.upgrade(config, target)
-        if target in ("head", "0053_upload_job_worker", "0054_b2_track_lookup_requires_live_track", "0055_listening_duration"):
+        if target in ("head", "0053_upload_job_worker", "0054_b2_track_lookup_requires_live_track", "0055_listening_duration", "0056_managed_storage_cleanup_gate"):
             with cls.engine.begin() as connection:
                 connection.exec_driver_sql(
                     "SET LOCAL ROLE vervfy_storage_lifecycle_owner"
