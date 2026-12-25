@@ -50,6 +50,12 @@ jobs:
           python-version: "3.12"
       - run: sudo apt-get update && sudo apt-get install -y postgresql
       - run: python -m pip install --require-hashes -r requirements.lock
+      - run: python -m pip install --require-hashes -r requirements-test.lock
+      - name: Verify exact-path Supabase storage deletion adapter
+        run: python -m pytest -q tests/test_supabase_storage_deletion.py
+        env:
+          DATABASE_URL: "sqlite:///:memory:"
+          VERVFY_SECRET_KEY: "isolated-phase1-test"
       - name: Run isolated PostgreSQL storage migration and ACL regressions
         env:
           DATABASE_URL: "sqlite:///:memory:"
