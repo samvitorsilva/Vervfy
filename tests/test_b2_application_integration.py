@@ -743,7 +743,9 @@ class B2ApplicationIntegrationTests(unittest.TestCase):
                 user={"id": "a"},
             )
         self.assertEqual(revoked.exception.status_code, 403)
-        self.assertEqual(len(self.adapter.admissions), 1)
+        # Playback and complete-object offline admissions succeeded; the revoked
+        # follow-up must not add a third provider admission.
+        self.assertEqual(len(self.adapter.admissions), 2)
 
     def test_upload_quota_error_is_http_413_and_never_hidden_as_provider_failure(self):
         track_id = hashlib.sha256(DATA).hexdigest()
@@ -899,6 +901,10 @@ def test_normal_upload_and_seek_during_402(tmp_path, monkeypatch):
     monkeypatch.setattr(server.audio_store, "enabled", lambda: True)
     monkeypatch.setattr(server, "_require_private_upload_storage", Mock(side_effect=server.audio_store.SupabaseStoragePaymentRequired("402")))
     monkeypatch.setattr("storage_lifecycle.retained_bytes", lambda owner: 0)
+    monkeypatch.setattr(
+        "storage_lifecycle.retained_bytes_for_session",
+        lambda owner, session: 0,
+    )
     monkeypatch.setattr(Library, "_read_metadata_path", lambda *args: ("Song","Artist","Album",1,make_placeholder_cover("Song"),False))
     adapter = SyntheticAdapter()
     digest = hashlib.sha256(DATA).hexdigest()
