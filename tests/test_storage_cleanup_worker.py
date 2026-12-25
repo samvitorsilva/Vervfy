@@ -110,9 +110,11 @@ def configured_worker(monkeypatch, sessions, storage):
         endpoint="https://project.supabase.co",
         bucket="songs",
     )
-    with patch("storage_namespace.ManagedStorageBoundary.validate"):
-        worker = CleanupWorker(sessions, binding, storage)
-        return worker
+    monkeypatch.setattr(
+        "storage_namespace.ManagedStorageBoundary.validate",
+        lambda _boundary, _path: None,
+    )
+    return CleanupWorker(sessions, binding, storage)
 
 
 def test_success_commits_claim_before_exact_storage_delete(monkeypatch):
