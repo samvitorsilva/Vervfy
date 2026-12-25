@@ -658,34 +658,47 @@ class TheAudioDBQueue:
         if not api_key or not re.fullmatch(r"[A-Za-z0-9_-]+", api_key):
             raise ValueError("AUDIODB_API_KEY must be a non-empty path-safe key")
 
-        while True:
-            with self._request_start_lock:
-                delay = AUDIODB_MIN_REQUEST_INTERVAL_SECONDS - (
-                    time.monotonic() - self._last_request_started
-                )
-                if delay > 0:
-                    time.sleep(delay)
-                try:
-                    allowed = self._rate_limiter("theaudiodb:global", 25, 60)
-                except RuntimeError:
-                    log.exception("TheAudioDB lookup skipped: rate limiter unavailable")
-                    raise
+        # A transient HTML/empty response from the provider should not end an
+        # otherwise recoverable cover lookup. Each retry still passes through
+        # the shared global limiter and minimum request interval.
+        for attempt in range(2):
+            while True:
+                with self._request_start_lock:
+                    delay = AUDIODB_MIN_REQUEST_INTERVAL_SECONDS - (
+                        time.monotonic() - self._last_request_started
+                    )
+                    if delay > 0:
+                        time.sleep(delay)
+                    try:
+                        allowed = self._rate_limiter("theaudiodb:global", 25, 60)
+                    except RuntimeError:
+                        log.exception("TheAudioDB lookup skipped: rate limiter unavailable")
+                        raise
+                    if allowed:
+                        self._last_request_started = time.monotonic()
                 if allowed:
-                    self._last_request_started = time.monotonic()
-            if allowed:
-                break
-            time.sleep(60)
+                    break
+                time.sleep(60)
 
-        with httpx.Client(timeout=httpx.Timeout(8.0, connect=4.0)) as client:
-            response = client.get(
-                f"{AUDIODB_BASE_URL}/{api_key}/{endpoint}",
-                params=params,
-            )
-            response.raise_for_status()
-            payload = _decode_json_response(response, endpoint)
-        if not isinstance(payload, dict):
-            return {}
-        return payload
+            try:
+                with httpx.Client(timeout=httpx.Timeout(8.0, connect=4.0)) as client:
+                    response = client.get(
+                        f"{AUDIODB_BASE_URL}/{api_key}/{endpoint}",
+                        params=params,
+                    )
+                    response.raise_for_status()
+                    payload = _decode_json_response(response, endpoint)
+                if not isinstance(payload, dict):
+                    return {}
+                return payload
+            except httpx.DecodingError:
+                if attempt == 1:
+                    raise
+                log.warning(
+                    "TheAudioDB returned an unreadable response for %s; retrying once",
+                    endpoint,
+                )
+        return {}
 
     def _run(self) -> None:
         while True:
