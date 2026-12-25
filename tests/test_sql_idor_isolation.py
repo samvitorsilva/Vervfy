@@ -27,10 +27,28 @@ class IsolationTests(unittest.TestCase):
                 s.add(Playlist(id=uid+'-playlist', user_id=uid, name=uid))
                 s.add(UploadJob(id=uid+'-job', user_id=uid, filename='song.mp3', storage_path=uid+'/song.mp3', created_at=0))
             s.commit()
+        def sqlite_upload_status(session, job_id):
+            actor = session.info.get("tenant_id")
+            row = session.scalar(
+                select(UploadJob).where(
+                    UploadJob.id == job_id, UploadJob.user_id == actor
+                )
+            )
+            if row is None:
+                return None
+            return {
+                "id": row.id,
+                "status": row.status,
+                "error": row.error,
+                "attempts": row.attempts,
+                "track_id": row.track_id,
+            }
+
         for p in (
-            patch.object(server, 'tenant_session', lambda _: self.sessions()),
-            patch.object(library, 'tenant_session', lambda _: self.sessions()),
+            patch.object(server, 'tenant_session', lambda actor: self.sessions(info={"tenant_id": actor})),
+            patch.object(library, 'tenant_session', lambda actor: self.sessions(info={"tenant_id": actor})),
             patch.object(auth, 'SessionLocal', self.sessions),
+            patch.object(server.upload_queue, 'get_upload_job_status', sqlite_upload_status),
             patch.object(server, 'get_library', library.Library),
             patch.dict(server.app.dependency_overrides, {server.require_api_user: lambda: {'id': 'alice'}, auth.verify_api_csrf: lambda: None}),
         ):
