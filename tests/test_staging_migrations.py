@@ -3916,18 +3916,17 @@ class UploadMaintenanceGateRlsMigrationTests(unittest.TestCase):
                            'vervfy_storage.upload_jobs_maintenance_gate',
                            'SELECT'
                        ),
-                       COALESCE((
-                           SELECT bool_or(
-                               acl.grantee=0
-                               AND acl.privilege_type='SELECT'
-                           )
+                       NOT EXISTS (
+                           SELECT 1
                            FROM pg_catalog.aclexplode(
                                COALESCE(
                                    relation.relacl,
                                    pg_catalog.acldefault('r'::"char", relation.relowner)
                                )
                            ) AS acl
-                       ),false)
+                           WHERE acl.grantee <> relation.relowner
+                             AND acl.grantee <> 0
+                       )
                 FROM pg_catalog.pg_class AS relation
                 JOIN pg_catalog.pg_namespace AS namespace
                   ON namespace.oid=relation.relnamespace
@@ -3936,7 +3935,7 @@ class UploadMaintenanceGateRlsMigrationTests(unittest.TestCase):
             """)).one()
             self.assertEqual(tuple(state), (
                 True, True, "vervfy_storage_lifecycle_owner",
-                False, False, False, False,
+                False, False, True,
             ))
             policy = connection.execute(sa.text("""
                 SELECT roles.rolname, policy.qual, policy.with_check
