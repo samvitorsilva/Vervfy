@@ -3909,12 +3909,12 @@ class UploadMaintenanceGateRlsMigrationTests(unittest.TestCase):
                        pg_catalog.has_table_privilege(
                            'app_runtime',
                            'vervfy_storage.upload_jobs_maintenance_gate',
-                           'SELECT'
+                           'SELECT,INSERT,UPDATE,DELETE'
                        ),
                        pg_catalog.has_table_privilege(
                            'storage_cleanup_worker',
                            'vervfy_storage.upload_jobs_maintenance_gate',
-                           'SELECT'
+                           'SELECT,INSERT,UPDATE,DELETE'
                        ),
                        NOT EXISTS (
                            SELECT 1
