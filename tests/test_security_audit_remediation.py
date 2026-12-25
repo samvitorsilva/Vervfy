@@ -1,5 +1,6 @@
 """Synthetic regressions; these do not claim PostgreSQL RLS/concurrency proof."""
 
+import hashlib
 import os
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
