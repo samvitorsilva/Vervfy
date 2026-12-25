@@ -570,7 +570,7 @@ class B2MockTests(unittest.TestCase):
             patch.object(server.session_store, "revoke") as revoke,
         ):
             response = server.logout(request)
-        self.assertEqual(response.status_code, 303)
+        self.assertEqual(response.status_code, 204)
         revoke.assert_called_once_with("logout-session")
         self.assertEqual(self.adapter._playback_cache_bytes, 0)
 
