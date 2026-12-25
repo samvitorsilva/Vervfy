@@ -49,10 +49,8 @@ class CleanupClaim:
 
 class CleanupWorker:
     def __init__(self, sessions, binding, storage: IdempotentStorage):
-        if sessions is None or binding is None or storage is None:
-            raise ValueError(
-                "Explicit database sessions, namespace binding and storage adapter required"
-            )
+        if sessions is None or storage is None:
+            raise ValueError("Explicit database sessions and storage adapter required")
         self.sessions = sessions
         self.binding = binding
         self.storage = storage
@@ -68,6 +66,8 @@ class CleanupWorker:
         session.execute(text("SET LOCAL idle_in_transaction_session_timeout='70000ms'"))
 
     def _assert_database_and_namespace(self, session) -> None:
+        if self.binding is None:
+            raise RuntimeError("Explicit storage namespace identity required")
         if session.bind.dialect.name != "postgresql":
             raise RuntimeError("Cleanup requires PostgreSQL")
         identity = session.execute(
