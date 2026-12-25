@@ -78,28 +78,26 @@ class CleanupWorker:
             or os.environ.get("VERVFY_ENVIRONMENT", "").strip() != "production"
         ):
             raise RuntimeError("Cleanup is restricted to the bound production namespace")
-        namespace = session.execute(
+        enabled = session.execute(
             text("""
-                SELECT namespace_id, environment, endpoint, bucket,
-                       physical_cleanup_enabled
-                FROM vervfy_storage.namespaces
-                WHERE id=1
-            """)
-        ).one_or_none()
-        expected = (
-            self.binding.namespace_id,
-            self.binding.environment,
-            self.binding.endpoint,
-            self.binding.bucket,
-            True,
-        )
-        if namespace is None or tuple(namespace) != expected:
+                SELECT vervfy_storage.cleanup_enabled(
+                    :namespace_id, :environment, :endpoint, :bucket
+                )
+            """),
+            {
+                "namespace_id": self.binding.namespace_id,
+                "environment": self.binding.environment,
+                "endpoint": self.binding.endpoint,
+                "bucket": self.binding.bucket,
+            },
+        ).scalar_one()
+        if enabled is not True:
             raise RuntimeError("Physical cleanup namespace is not explicitly enabled")
 
     def _claim(self) -> CleanupClaim | None:
         with self.sessions() as session:
-            self._assert_database_and_namespace(session)
             self._bound_transaction(session)
+            self._assert_database_and_namespace(session)
             row = session.execute(
                 text("""
                     SELECT object_id, object_path, claim_token
