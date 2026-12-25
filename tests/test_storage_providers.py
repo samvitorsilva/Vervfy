@@ -321,11 +321,29 @@ class ProviderQuotaPostgresTests(unittest.TestCase):
                 "SELECT physical_cleanup_enabled FROM vervfy_storage.namespaces"
             ).scalar_one()
         )
-        self.assertFalse(
+        self.assertTrue(
             self.c.exec_driver_sql(
                 "SELECT has_function_privilege('storage_cleanup_worker','vervfy_storage.claim_next_cleanup()','EXECUTE')"
             ).scalar_one()
         )
+        self.assertFalse(
+            self.c.exec_driver_sql(
+                "SELECT has_function_privilege('app_runtime','vervfy_storage.claim_next_cleanup()','EXECUTE')"
+            ).scalar_one()
+        )
+        self.assertFalse(
+            self.c.exec_driver_sql(
+                "SELECT has_function_privilege('vervfy_storage_cleanup','vervfy_storage.claim_next_cleanup()','EXECUTE')"
+            ).scalar_one()
+        )
+        with self.c.begin_nested():
+            self.c.exec_driver_sql("SET LOCAL ROLE vervfy_storage_lifecycle_owner")
+            self.assertFalse(
+                self.c.exec_driver_sql(
+                    "SELECT vervfy_storage.cleanup_gate_is_open()"
+                ).scalar_one()
+            )
+            self.c.exec_driver_sql("RESET ROLE")
         self.denied("UPDATE vervfy_storage.namespaces SET provider_id='supabase'")
         self.denied("UPDATE vervfy_storage.objects SET provider_id='b2'")
 
