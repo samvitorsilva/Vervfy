@@ -24,6 +24,12 @@ services:
       # Keep asynchronous uploads disabled until the worker rollout is verified.
       - key: VERVFY_ASYNC_UPLOADS
         value: "0"
+      - key: VERVFY_UPLOAD_WORKER_ENABLED
+        value: "0"
+      - key: VERVFY_UPLOAD_QUEUE_DURABLE
+        value: "0"
+      - key: VERVFY_UPLOAD_QUEUE_RECOVERY_READY
+        value: "0"
       # Supabase Storage is the active audio provider. B2 is retained but disabled
       # so existing Supabase songs continue to play without B2 bandwidth limits.
       - key: VERVFY_B2_ENABLED
