@@ -790,9 +790,10 @@ def _csrf_origin(value: str, *, allow_path: bool = False) -> str | None:
             or not parsed.netloc
             or parsed.username
             or parsed.password
-            or parsed.query
-            or parsed.fragment
-            or (not allow_path and parsed.path not in {"", "/"})
+            or (
+                not allow_path
+                and (parsed.path not in {"", "/"} or parsed.query or parsed.fragment)
+            )
         ):
             return None
         return f"{parsed.scheme.lower()}://{parsed.netloc.lower()}"
