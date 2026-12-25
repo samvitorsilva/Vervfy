@@ -24,7 +24,10 @@ def _adapter(monkeypatch, handler):
     )
     transport = httpx.MockTransport(handler)
 
+    client_options = []
+
     def client(_binding, *, verification_only=False, timeout=None):
+        client_options.append({"verification_only": verification_only, "timeout": timeout})
         return httpx.AsyncClient(
             base_url=_binding.endpoint + "/storage/v1",
             transport=transport,
@@ -52,8 +55,11 @@ def test_deletes_only_exact_path_and_verifies_absence(monkeypatch):
         ).encode()
         return httpx.Response(200, json=[])
 
-    _adapter(monkeypatch, handler).delete_if_present(PATH)
+    adapter = _adapter(monkeypatch, handler)
+    adapter.delete_if_present(PATH)
 
+    assert client_options[0]["verification_only"] is True
+    assert client_options[0]["timeout"] is not None
     assert [request.method for request in requests] == [
         "HEAD",
         "DELETE",
