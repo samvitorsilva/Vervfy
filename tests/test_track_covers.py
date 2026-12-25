@@ -569,6 +569,7 @@ class TrackCoverApiTests(unittest.TestCase):
     def test_upload_ignores_bulk_cover_override_and_schedules_lookup(self) -> None:
         with (
             patch.object(server, "async_uploads", False),
+            patch.object(server, "_b2_audio_adapter", return_value=object()),
             patch.object(
                 server,
                 "_upload_preflight",
