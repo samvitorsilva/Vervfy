@@ -731,6 +731,7 @@ class B2ApplicationIntegrationTests(unittest.TestCase):
                 )
             self.assertEqual(partial_offline.exception.status_code, 416)
 
+        admissions_before_revoked_session = len(self.adapter.admissions)
         session["sid"] = "revoked-session"
         with self.assertRaises(HTTPException) as revoked:
             admission_route.endpoint(
@@ -743,7 +744,7 @@ class B2ApplicationIntegrationTests(unittest.TestCase):
                 user={"id": "a"},
             )
         self.assertEqual(revoked.exception.status_code, 403)
-        self.assertEqual(len(self.adapter.admissions), 1)
+        self.assertEqual(len(self.adapter.admissions), admissions_before_revoked_session)
 
     def test_upload_quota_error_is_http_413_and_never_hidden_as_provider_failure(self):
         track_id = hashlib.sha256(DATA).hexdigest()
