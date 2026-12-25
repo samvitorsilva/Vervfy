@@ -46,6 +46,8 @@ from storage_providers import get_provider, require_provider
 log = logging.getLogger(__name__)
 NETWORK_DEADLINE_SECONDS = 60
 CLOSE_DEADLINE_SECONDS = 5
+CLEANUP_NETWORK_DEADLINE_SECONDS = 25
+CLEANUP_CLOSE_DEADLINE_SECONDS = 2
 TRANSFER_MAX_ATTEMPTS = 3
 TRANSFER_RETRY_BASE_SECONDS = 0.25
 TRANSFER_RETRY_MAX_SECONDS = 2
@@ -219,6 +221,96 @@ def _run(factory):
             f"Storage operation failed ({type(exc).__name__})"
         ) from None
 
+
+
+@asynccontextmanager
+async def _cleanup_network(binding):
+    """A cleanup request and its verification must fit inside the 60s SQL lease."""
+    client = _client(binding)
+    try:
+        async with asyncio.timeout(CLEANUP_NETWORK_DEADLINE_SECONDS):
+            yield client
+    finally:
+        async with asyncio.timeout(CLEANUP_CLOSE_DEADLINE_SECONDS):
+            await client.aclose()
+
+
+def _cleanup_object_url(binding):
+    return (
+        "/object/"
+        + quote(binding.bucket, safe="")
+    )
+
+
+async def _remote_object_absent(client, binding, path):
+    response = await client.head(_url(binding, path))
+    if response.status_code == 200:
+        return False
+    # Match supabase-js StorageFileApi.exists(): 400 and 404 mean no object.
+    if response.status_code in {400, 404}:
+        return True
+    if _transient_provider_status(response.status_code):
+        raise _RetryableProviderResponse("Temporary storage provider response")
+    raise audio_store.StorageError("Storage absence verification failed")
+
+
+async def _delete_and_verify(binding, path):
+    async with _cleanup_network(binding) as client:
+        if await _remote_object_absent(client, binding, path):
+            return
+
+        delete_error = None
+        try:
+            response = await client.request(
+                "DELETE",
+                _cleanup_object_url(binding),
+                json={"prefixes": [path]},
+            )
+            if response.status_code >= 300 and not _transient_provider_status(
+                response.status_code
+            ):
+                # Still verify: a response can be ambiguous after the server acts.
+                delete_error = audio_store.StorageError(
+                    "Storage deletion was not accepted"
+                )
+            elif response.status_code >= 300:
+                delete_error = _RetryableProviderResponse(
+                    "Temporary storage provider response"
+                )
+        except (httpx.HTTPError, TimeoutError) as exc:
+            # The provider may have completed the delete before the connection failed.
+            delete_error = exc
+
+        absent = await _remote_object_absent(client, binding, path)
+        if absent:
+            return
+        if delete_error is not None:
+            raise delete_error
+        raise audio_store.StorageError(
+            "Storage object remains after deletion verification"
+        )
+
+
+class SupabaseStorageDeletionAdapter:
+    """Exact-path Supabase deleter; deliberately not wired to the disabled worker."""
+
+    def __init__(self, binding):
+        require_provider(binding.provider_id)
+        self.binding = binding
+
+    def delete_if_present(self, path: str) -> None:
+        namespace = re.escape(str(self.binding.namespace_id))
+        pattern = (
+            rf"v2/{namespace}/[A-Za-z0-9_-]{{1,32}}/"
+            r"(?:audio|track-cover|album-cover|artist-photo|staged-audio)/"
+            r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-"
+            r"[0-9a-f]{12}\.[a-z0-9]{1,5}"
+        )
+        if not isinstance(path, str) or re.fullmatch(pattern, path) is None:
+            raise audio_store.StorageError(
+                "Invalid managed storage object identity"
+            )
+        _run(lambda: _delete_and_verify(self.binding, path))
 
 def _url(binding, path, *, read=False):
     return (
