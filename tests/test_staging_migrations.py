@@ -3913,11 +3913,18 @@ class UploadMaintenanceGateRlsMigrationTests(unittest.TestCase):
                            'vervfy_storage.upload_jobs_maintenance_gate',
                            'SELECT'
                        ),
-                       pg_catalog.has_table_privilege(
-                           'public',
-                           'vervfy_storage.upload_jobs_maintenance_gate',
-                           'SELECT'
-                       )
+                       COALESCE((
+                           SELECT bool_or(
+                               acl.grantee=0
+                               AND acl.privilege_type='SELECT'
+                           )
+                           FROM pg_catalog.aclexplode(
+                               COALESCE(
+                                   relation.relacl,
+                                   pg_catalog.acldefault('r'::"char", relation.relowner)
+                               )
+                           ) AS acl
+                       ),false)
                 FROM pg_catalog.pg_class AS relation
                 JOIN pg_catalog.pg_namespace AS namespace
                   ON namespace.oid=relation.relnamespace
