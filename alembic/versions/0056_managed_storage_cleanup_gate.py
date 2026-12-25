@@ -172,10 +172,6 @@ def upgrade():
         op.execute(f"REVOKE ALL ON FUNCTION {signature} FROM PUBLIC")
 
     op.execute(
-        "GRANT EXECUTE ON FUNCTION vervfy_storage.cleanup_gate_is_open() "
-        "TO vervfy_prod_migrator"
-    )
-    op.execute(
         "GRANT USAGE ON SCHEMA vervfy_storage TO storage_cleanup_worker"
     )
     op.execute("""
@@ -251,9 +247,12 @@ def upgrade():
         or not access.worker_retry
     ):
         raise RuntimeError("0056 cleanup function privileges are not least-privilege")
-    if bind.execute(
+    op.execute(f"SET LOCAL ROLE {OWNER}")
+    gate_open = bind.execute(
         sa.text("SELECT vervfy_storage.cleanup_gate_is_open()")
-    ).scalar_one():
+    ).scalar_one()
+    op.execute("RESET ROLE")
+    if gate_open:
         raise RuntimeError("0056 cleanup activation gate must remain closed")
 
 
