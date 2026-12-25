@@ -587,6 +587,25 @@ class StorageAclInventoryTests(unittest.TestCase):
     def test_accepts_exact_reviewed_storage_acl_inventory(self):
         check(inventory_connection())
 
+    def test_accepts_0056_separately_gated_cleanup_worker_access(self):
+        check(inventory_connection(revision=CLEANUP_GATE_REVISION))
+
+    def test_0056_rejects_worker_access_to_cleanup_activation(self):
+        with self.assertRaisesRegex(RuntimeError, "Unexpected direct storage capability ACL"):
+            check(
+                inventory_connection(
+                    revision=CLEANUP_GATE_REVISION,
+                    extra_acl=(
+                        acl(
+                            WORKER,
+                            "FUNCTION",
+                            "vervfy_storage.set_cleanup_enabled(p_enabled boolean)",
+                            "EXECUTE",
+                        ),
+                    ),
+                )
+            )
+
     def test_accepts_0052_function_only_upload_job_access(self):
         check(inventory_connection(revision="0052_upload_job_access"))
 
