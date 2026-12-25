@@ -59,6 +59,12 @@ class CleanupWorker:
     def _enabled() -> bool:
         return os.environ.get("VERVFY_PHYSICAL_STORAGE_CLEANUP", "").strip() == "1"
 
+    @staticmethod
+    def _bound_transaction(session) -> None:
+        session.execute(text("SET LOCAL lock_timeout='1000ms'"))
+        session.execute(text("SET LOCAL statement_timeout='5000ms'"))
+        session.execute(text("SET LOCAL idle_in_transaction_session_timeout='70000ms'"))
+
     def _assert_database_and_namespace(self, session) -> None:
         if session.bind.dialect.name != "postgresql":
             raise RuntimeError("Cleanup requires PostgreSQL")
@@ -93,6 +99,7 @@ class CleanupWorker:
     def _claim(self) -> CleanupClaim | None:
         with self.sessions() as session:
             self._assert_database_and_namespace(session)
+            self._bound_transaction(session)
             row = session.execute(
                 text("""
                     SELECT object_id, object_path, claim_token
@@ -128,6 +135,7 @@ class CleanupWorker:
 
     def _record_failure(self, claim: CleanupClaim, code: str) -> bool:
         with self.sessions() as session:
+            self._bound_transaction(session)
             completed = session.execute(
                 text("""
                     SELECT vervfy_storage.retry_cleanup(
@@ -145,6 +153,7 @@ class CleanupWorker:
 
     def _record_success(self, claim: CleanupClaim) -> bool:
         with self.sessions() as session:
+            self._bound_transaction(session)
             completed = session.execute(
                 text("""
                     SELECT vervfy_storage.complete_cleanup(
