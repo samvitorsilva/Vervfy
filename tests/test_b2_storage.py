@@ -454,12 +454,13 @@ class B2MockTests(unittest.TestCase):
         object_id = self.uploaded()
         values = self.lease(object_id)
         before_charges = list(self.ledger.charges)
+        before_gets = self.client.get_object.call_count
 
         with self.assertRaises(B2Error):
             self.adapter.authorize_external_content("another-account", object_id, **values)
 
         self.assertEqual(self.ledger.charges, before_charges)
-        self.client.get_object.assert_not_called()
+        self.assertEqual(self.client.get_object.call_count, before_gets)
 
     def test_external_worker_admission_caps_ranges_before_fetch(self):
         data = b"x" * (MAX_PLAYBACK_RANGE_BYTES * 4)
@@ -480,6 +481,7 @@ class B2MockTests(unittest.TestCase):
         object_id = self.uploaded()
         values = self.lease(object_id, purpose="offline")
         before_charges = list(self.ledger.charges)
+        before_gets = self.client.get_object.call_count
 
         admission = self.adapter.authorize_external_content("a", object_id, **values)
         self.assertEqual(admission["range"], None)
@@ -491,7 +493,7 @@ class B2MockTests(unittest.TestCase):
                 "a", object_id, **values, range_header="bytes=0-2"
             )
         self.assertEqual(self.ledger.charges, before_charges)
-        self.client.get_object.assert_not_called()
+        self.assertEqual(self.client.get_object.call_count, before_gets)
 
     def test_repeat_full_playback_uses_version_pinned_cache(self):
         object_id = self.uploaded()
