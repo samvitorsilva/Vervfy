@@ -132,3 +132,15 @@ def test_adapter_rejects_paths_outside_its_namespace_before_network(monkeypatch)
             PATH.replace(str(NAMESPACE), "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
         )
     assert called is False
+
+def test_bad_request_is_not_mistaken_for_absence(monkeypatch):
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        return httpx.Response(400, json={"error": "invalid_request", "message": "bad path"})
+
+    with pytest.raises(audio_store.StorageError):
+        _adapter(monkeypatch, handler).delete_if_present(PATH)
+
+    assert [request.method for request in requests] == ["HEAD"]
