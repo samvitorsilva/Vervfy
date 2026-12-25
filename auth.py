@@ -11,6 +11,7 @@ import secrets
 import threading
 import time
 import uuid
+from urllib.parse import urlsplit
 from hmac import compare_digest
 
 import bcrypt
@@ -781,10 +782,49 @@ def verify_csrf(request: Request, submitted_token: str) -> None:
         raise HTTPException(status_code=403, detail="Invalid or expired form submission, please retry")
 
 
+def _csrf_origin(value: str, *, allow_path: bool = False) -> str | None:
+    try:
+        parsed = urlsplit(value)
+        if (
+            parsed.scheme not in {"http", "https"}
+            or not parsed.netloc
+            or parsed.username
+            or parsed.password
+            or parsed.query
+            or parsed.fragment
+            or (not allow_path and parsed.path not in {"", "/"})
+        ):
+            return None
+        return f"{parsed.scheme.lower()}://{parsed.netloc.lower()}"
+    except ValueError:
+        return None
+
+
+def _csrf_allowed_origins() -> frozenset[str]:
+    configured = [
+        os.environ.get("FRONTEND_URL", "http://localhost:8000"),
+        *os.environ.get("VERVFY_CSRF_ALLOWED_ORIGINS", "").split(","),
+    ]
+    return frozenset(
+        origin
+        for value in configured
+        if (origin := _csrf_origin(value.strip(), allow_path=True))
+    )
+
+
 def verify_api_csrf(request: Request) -> None:
-    """Same check as verify_csrf, but reads the token from a header
-    (X-CSRF-Token) instead of a form field — for JSON fetch() calls from
-    the SPA rather than <form> submissions."""
+    """Validate browser origin when supplied, then verify the synchronizer token.
+
+    Origin/Referer validation is defense in depth: the token remains mandatory
+    and SameSite cookies/CORS remain independently enforced.
+    """
+    origin = request.headers.get("origin")
+    referer = request.headers.get("referer")
+    supplied_origin = origin if origin is not None else referer
+    if supplied_origin is not None:
+        normalized = _csrf_origin(supplied_origin, allow_path=origin is None)
+        if normalized is None or normalized not in _csrf_allowed_origins():
+            raise HTTPException(status_code=403, detail="Cross-origin form submission rejected")
     verify_csrf(request, request.headers.get("x-csrf-token", ""))
 
 
