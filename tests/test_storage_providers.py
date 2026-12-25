@@ -297,7 +297,7 @@ class ProviderQuotaPostgresTests(unittest.TestCase):
             tuple(self.before_namespace),
         )
         obj = self.c.exec_driver_sql("SELECT * FROM vervfy_storage.objects").one()
-        self.assertEqual(tuple(obj)[:-1], tuple(self.before_object))
+        self.assertEqual(tuple(obj)[: len(self.before_object)], tuple(self.before_object))
         self.assertEqual(obj.provider_id, "supabase")
         self.assertEqual(self.account_snapshot(self.c), self.before_accounts)
         self.assertFalse(
