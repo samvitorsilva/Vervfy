@@ -1869,6 +1869,9 @@ def _verify_upload_maintenance_gate_rls(connection: Connection) -> None:
         SELECT relation.relrowsecurity,
                relation.relforcerowsecurity,
                pg_catalog.pg_get_userbyid(relation.relowner),
+               (SELECT role.rolsuper OR role.rolbypassrls
+                FROM pg_catalog.pg_roles AS role
+                WHERE role.rolname='vervfy_storage_lifecycle_owner'),
                pg_catalog.has_table_privilege(
                    'app_runtime',
                    'vervfy_storage.upload_jobs_maintenance_gate',
@@ -1899,7 +1902,7 @@ def _verify_upload_maintenance_gate_rls(connection: Connection) -> None:
           AND relation.relkind='r'
     """)).one_or_none()
     expected = (
-        True, True, "vervfy_storage_lifecycle_owner", False, False, False,
+        True, True, "vervfy_storage_lifecycle_owner", False, False, False, False,
     )
     if state is None or tuple(state) != expected:
         raise MigrationBlocked(
