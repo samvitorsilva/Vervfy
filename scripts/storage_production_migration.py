@@ -2022,6 +2022,8 @@ def _check_storage_acl_inventory(
         expected_owned_relations.add(
             "vervfy_storage.upload_jobs_maintenance_gate"
         )
+    if installed_revision == ["0056_managed_storage_cleanup_gate"]:
+        expected_owned_relations.add("vervfy_storage.cleanup_gate")
     if installed_revision in RECORDING_RECOVERY_REVISIONS:
         expected_owned_functions.update(
             "vervfy_storage." + signature
