@@ -241,7 +241,18 @@ def upload_file(*args, **kwargs) -> None:
 @_wrap_errors
 def create_signed_url(path: str, expires_in: int = 3600) -> str:
     """Create a direct-to-Storage URL for one object in the private bucket."""
-    return _signed_lease(path, expires_in, min(60, expires_in / 4)).url
+    try:
+        return _signed_lease(path, expires_in, min(60, expires_in / 4)).url
+    except StorageError as exc:
+        log.warning(
+            "Audio storage operation failed",
+            extra={
+                "event": "storage_operation_failed",
+                "operation": "create_signed_url",
+                "error_type": type(exc).__name__,
+            },
+        )
+        raise
 
 
 @_wrap_errors
