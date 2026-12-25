@@ -144,3 +144,21 @@ def test_bad_request_is_not_mistaken_for_absence(monkeypatch):
         _adapter(monkeypatch, handler).delete_if_present(PATH)
 
     assert [request.method for request in requests] == ["HEAD"]
+
+def test_supabase_structured_not_found_is_treated_as_absent(monkeypatch):
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        return httpx.Response(
+            400,
+            json={
+                "statusCode": "404",
+                "error": "not_found",
+                "message": "Object not found",
+            },
+        )
+
+    _adapter(monkeypatch, handler).delete_if_present(PATH)
+
+    assert [request.method for request in requests] == ["HEAD"]
