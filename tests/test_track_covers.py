@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import unittest
 import uuid
+from contextlib import nullcontext
 from io import BytesIO
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -138,6 +139,16 @@ class TrackCoverApiTests(unittest.TestCase):
         self.previous_adapter = getattr(server.app.state, "b2_storage_adapter", None)
         self.library_patch = patch.object(server, "get_library", side_effect=self.library_for_user)
         self.library_patch.start()
+        # Cover API tests do not need a live listening-history database.
+        # Keep the default recent-play query empty; individual ordering tests
+        # install their own tenant_session result.
+        empty_session = SimpleNamespace(
+            execute=lambda *_args, **_kwargs: SimpleNamespace(all=lambda: [])
+        )
+        self.tenant_session_patch = patch.object(
+            server, "tenant_session", side_effect=lambda _user_id: nullcontext(empty_session)
+        )
+        self.tenant_session_patch.start()
         self.user_override = patch.dict(
             server.app.dependency_overrides,
             {server.require_api_user: lambda: {"id": self.user_id}},
@@ -153,6 +164,7 @@ class TrackCoverApiTests(unittest.TestCase):
 
     def tearDown(self) -> None:
         self.throttle_patch.stop()
+        self.tenant_session_patch.stop()
         self.csrf_override.stop()
         self.user_override.stop()
         self.library_patch.stop()
