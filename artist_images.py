@@ -362,9 +362,13 @@ def fetch_track_cover(
                         "status": "found",
                     }
 
-    # Artwork lookup is best-effort: provider outages must not turn a
-    # valid library upload into an API failure. The safe summaries above keep
-    # diagnostics useful without exposing request URLs or credentials.
+    # Propagate transient provider failures so the lookup queue can retry;
+    # callers still treat artwork as optional and never fail the audio upload.
+    if track_search_error is not None:
+        raise track_search_error
+    if provider_error is not None:
+        raise provider_error
+
     return {
         "audiodb_album_id": album_id,
         "cover_url": None,
