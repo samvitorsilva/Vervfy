@@ -1,4 +1,4 @@
-"""One-shot, lease-fenced managed Storage cleanup worker.
+"One-shot, lease-fenced managed Storage cleanup worker.
 
 The worker remains opt-in and requires a separately reviewed database grant and
 cleanup-gate activation. A claim is committed before provider I/O; completion/retry
@@ -14,7 +14,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
-from sqlalchemy import text
+from sqlalchemy import create_engine, text
+from sqlalchemy.engine import make_url
+from sqlalchemy.exc import ArgumentError
+from sqlalchemy.orm import sessionmaker
 
 log = logging.getLogger("vervfy.storage_cleanup_worker")
 
@@ -25,6 +28,56 @@ FAILURE_CODES = {
     "storage_rejected",
     "storage_unknown",
 }
+
+
+def _cleanup_database_url():
+    """Require an isolated cleanup credential, never the upload-worker secret."""
+    raw_url = os.environ.get("VERVFY_STORAGE_CLEANUP_DATABASE_URL", "").strip()
+    if not raw_url:
+        raise RuntimeError("VERVFY_STORAGE_CLEANUP_DATABASE_URL is required")
+    try:
+        worker_url = make_url(raw_url)
+        application_url = make_url(os.environ.get("DATABASE_URL", ""))
+    except (ArgumentError, TypeError, ValueError):
+        raise RuntimeError("Storage cleanup database configuration is invalid") from None
+
+    if worker_url.drivername == "postgresql":
+        worker_url = worker_url.set(drivername="postgresql+psycopg")
+    if application_url.drivername == "postgresql":
+        application_url = application_url.set(drivername="postgresql+psycopg")
+
+    if (
+        worker_url.drivername != "postgresql+psycopg"
+        or worker_url.username != "storage_cleanup_worker"
+        or worker_url.host != application_url.host
+        or worker_url.port != application_url.port
+        or worker_url.database != application_url.database
+        or application_url.username == "storage_cleanup_worker"
+    ):
+        raise RuntimeError(
+            "Storage cleanup database must use the dedicated cleanup login "
+            "on the application's PostgreSQL database"
+        )
+
+    query = dict(worker_url.query)
+    query["connect_timeout"] = "5"
+    if os.environ.get("VERVFY_ENVIRONMENT", "").strip() == "production":
+        query.update(sslmode="verify-full", gssencmode="disable")
+        query.setdefault("sslrootcert", "system")
+    return worker_url.set(query=query)
+
+
+def cleanup_session_factory():
+    """Create a one-shot pool using only the dedicated cleanup DB credential."""
+    engine = create_engine(
+        _cleanup_database_url(),
+        pool_pre_ping=True,
+        pool_size=1,
+        max_overflow=0,
+        pool_timeout=5,
+        hide_parameters=True,
+    )
+    return sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
 
 
 class CleanupStorageFailure(RuntimeError):
@@ -119,8 +172,6 @@ class CleanupWorker:
                 path=row.object_path,
                 token=str(row.claim_token),
             )
-            # The boundary validates the exact namespace/path while the claim
-            # transaction is still open. Commit before any network operation.
             from storage_namespace import ManagedStorageBoundary
 
             ManagedStorageBoundary(session.connection(), self.binding).validate(
@@ -184,7 +235,6 @@ class CleanupWorker:
         if claim is None:
             return False
 
-        # No database session or row lock is held during provider network I/O.
         try:
             self.storage.delete_if_present(claim.path)
         except Exception as exc:
@@ -198,8 +248,6 @@ class CleanupWorker:
             return True
 
         if not self._record_success(claim):
-            # Provider absence is confirmed, but an expired/stale token must never
-            # complete another worker's lease. A later retry is idempotent.
             log.warning(
                 "Storage object is absent but cleanup completion lease was stale"
             )
@@ -211,13 +259,11 @@ class CleanupWorker:
 def main() -> None:
     if not CleanupWorker._enabled():
         raise RuntimeError("Physical storage cleanup is disabled")
-    # Import configuration only after this script's repository path is available.
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     import storage_lifecycle
-    import upload_queue
 
     binding = storage_lifecycle.configured_binding()
-    sessions = upload_queue.worker_session_factory()
+    sessions = cleanup_session_factory()
     storage = storage_lifecycle.SupabaseStorageDeletionAdapter(binding)
     worker = CleanupWorker(sessions, binding, storage)
     processed = worker.run_once()
