@@ -1909,7 +1909,7 @@ def _verify_upload_maintenance_gate_rls(connection: Connection) -> None:
 
     policies = connection.execute(text("""
         SELECT policy.policyname,
-               array_agg(role_name::text ORDER BY role_name::text),
+               array_agg(policy_role.role_name::text ORDER BY policy_role.role_name::text),
                policy.qual,
                policy.with_check
         FROM pg_catalog.pg_policies AS policy
