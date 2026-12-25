@@ -162,7 +162,7 @@ def inventory_connection(
         acl(EXECUTOR, "FUNCTION", f"vervfy_storage.{signature}", "EXECUTE")
         for signature in EXECUTOR_FUNCTIONS
     )
-    if revision in ("0052_upload_job_access", "0053_upload_job_worker", "0054_b2_track_lookup_requires_live_track", "0055_listening_duration"):
+    if revision in ("0052_upload_job_access", "0053_upload_job_worker", "0054_b2_track_lookup_requires_live_track", "0055_listening_duration", "0056_upload_maintenance_gate_rls"):
         rows.extend(
             acl(OWNER, "FUNCTION", f"vervfy_storage.{signature}", "EXECUTE")
             for signature in (
@@ -211,7 +211,7 @@ def inventory_connection(
             )
         )
     ownership.extend(extra_owner)
-    if revision in ("0053_upload_job_worker", "0054_b2_track_lookup_requires_live_track", "0055_listening_duration"):
+    if revision in ("0053_upload_job_worker", "0054_b2_track_lookup_requires_live_track", "0055_listening_duration", "0056_upload_maintenance_gate_rls"):
         ownership.append(
             SimpleNamespace(
                 role_name=OWNER,
@@ -366,7 +366,7 @@ def inventory_connection(
             for signature, row in reconciliation_rows.items()
         ]
         calls[2:2] = [reconciliation_access]
-    if revision in ("0052_upload_job_access", "0053_upload_job_worker", "0054_b2_track_lookup_requires_live_track", "0055_listening_duration"):
+    if revision in ("0052_upload_job_access", "0053_upload_job_worker", "0054_b2_track_lookup_requires_live_track", "0055_listening_duration", "0056_upload_maintenance_gate_rls"):
         worker_execute = revision == "0052_upload_job_access"
         function_acl = MagicMock()
         function_acl.mappings.return_value.all.return_value = [
@@ -399,7 +399,7 @@ def inventory_connection(
         membership_paths = MagicMock()
         membership_paths.mappings.return_value.all.return_value = []
         security_calls = [function_acl, direct_memberships, membership_paths]
-        if revision in ("0053_upload_job_worker", "0054_b2_track_lookup_requires_live_track", "0055_listening_duration"):
+        if revision in ("0053_upload_job_worker", "0054_b2_track_lookup_requires_live_track", "0055_listening_duration", "0056_upload_maintenance_gate_rls"):
             gate_functions = MagicMock()
             gate_functions.mappings.return_value.all.return_value = [
                 {
@@ -450,7 +450,7 @@ def inventory_connection(
                 [gate_functions, trigger, gate_state, gate_table_acl]
             )
         calls[3:3] = security_calls
-    if revision in ("0052_upload_job_access", "0053_upload_job_worker", "0054_b2_track_lookup_requires_live_track", "0055_listening_duration"):
+    if revision in ("0052_upload_job_access", "0053_upload_job_worker", "0054_b2_track_lookup_requires_live_track", "0055_listening_duration", "0056_upload_maintenance_gate_rls"):
         direct_access = MagicMock()
         direct_access.one.return_value = SimpleNamespace(
             runtime_table_access=upload_job_direct_access[0],
@@ -498,7 +498,7 @@ def inventory_connection(
             3
             + (
                 4
-                if revision in ("0053_upload_job_worker", "0054_b2_track_lookup_requires_live_track", "0055_listening_duration")
+                if revision in ("0053_upload_job_worker", "0054_b2_track_lookup_requires_live_track", "0055_listening_duration", "0056_upload_maintenance_gate_rls")
                 else 0
             )
         )
@@ -515,14 +515,14 @@ def inventory_connection(
             else 0
         ) + (
             2
-            if revision in ("0052_upload_job_access", "0053_upload_job_worker", "0054_b2_track_lookup_requires_live_track", "0055_listening_duration")
+            if revision in ("0052_upload_job_access", "0053_upload_job_worker", "0054_b2_track_lookup_requires_live_track", "0055_listening_duration", "0056_upload_maintenance_gate_rls")
             else 0
         ) + (
             3
-            if revision in ("0052_upload_job_access", "0053_upload_job_worker", "0054_b2_track_lookup_requires_live_track", "0055_listening_duration")
+            if revision in ("0052_upload_job_access", "0053_upload_job_worker", "0054_b2_track_lookup_requires_live_track", "0055_listening_duration", "0056_upload_maintenance_gate_rls")
             else 0
         ) + (
-            4 if revision in ("0053_upload_job_worker", "0054_b2_track_lookup_requires_live_track", "0055_listening_duration") else 0
+            4 if revision in ("0053_upload_job_worker", "0054_b2_track_lookup_requires_live_track", "0055_listening_duration", "0056_upload_maintenance_gate_rls") else 0
         )
         calls[6 + offset : 6 + offset] = [
             runtime_functions,
