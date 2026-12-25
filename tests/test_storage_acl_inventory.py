@@ -554,6 +554,9 @@ def inventory_connection(
                 "0051_supabase_upload_recon",
                 "0052_upload_job_access",
                 "0053_upload_job_worker",
+                "0054_b2_track_lookup_requires_live_track",
+                "0055_listening_duration",
+                CLEANUP_GATE_REVISION,
             )
             else 0
         ) + (
