@@ -885,7 +885,7 @@ def test_normal_upload_and_seek_during_402(tmp_path, monkeypatch):
     monkeypatch.setattr("library.tenant_session", lambda owner: sessions())
     monkeypatch.setenv("VERVFY_B2_ENABLED", "1")
     monkeypatch.setenv("VERVFY_B2_ACCOUNT_ALLOWLIST", "a")
-    monkeypatch.setattr(server, "async_uploads", True)
+    monkeypatch.setattr(server, "async_uploads", False)
     async def run_inline(fn, *args, **kwargs):
         return fn(*args, **kwargs)
     monkeypatch.setattr(server, "run_in_threadpool", run_inline)
