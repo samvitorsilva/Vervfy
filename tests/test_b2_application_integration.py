@@ -701,7 +701,7 @@ class B2ApplicationIntegrationTests(unittest.TestCase):
                 key: values[0]
                 for key, values in parse_qs(urlsplit(offline_lease["url"]).query).items()
             }
-            request.scope["headers"] = []
+            request = self.request(app, session)
             offline_admission = admission_route.endpoint(
                 object_id=str(object_id),
                 expires=int(offline_params["expires"]),
@@ -717,7 +717,8 @@ class B2ApplicationIntegrationTests(unittest.TestCase):
             self.assertEqual(offline_payload["content_length"], len(DATA))
             self.assertEqual(self.adapter.admissions[-1], ("a", len(DATA), "offline"))
 
-            request.scope["headers"] = [(b"range", b"bytes=0-3")]
+            partial_request = self.request(app, session)
+            partial_request.scope["headers"] = [(b"range", b"bytes=0-3")]
             with self.assertRaises(HTTPException) as partial_offline:
                 admission_route.endpoint(
                     object_id=str(object_id),
@@ -725,7 +726,7 @@ class B2ApplicationIntegrationTests(unittest.TestCase):
                     purpose=offline_params["purpose"],
                     signature=offline_params["signature"],
                     session=offline_params["session"],
-                    request=request,
+                    request=partial_request,
                     user={"id": "a"},
                 )
             self.assertEqual(partial_offline.exception.status_code, 416)
