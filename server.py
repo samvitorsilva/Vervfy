@@ -4660,11 +4660,6 @@ async def upload_track(
     total_bytes = 0
     audio_path = None
     try:
-        adapter = _b2_audio_adapter(request, user["id"])
-        if adapter is None:
-            raise HTTPException(
-                status_code=503, detail="Backblaze B2 audio storage is unavailable"
-            )
         with tempfile.NamedTemporaryFile(
             suffix=suffix, delete=False
         ) as audio_file:
@@ -4680,7 +4675,6 @@ async def upload_track(
         if not total_bytes:
             raise HTTPException(status_code=400, detail="Empty upload")
         library = get_library(user["id"])
-        log.info("Library upload routed to B2")
         preflight_track_id, used_bytes, track_count, existing = await run_in_threadpool(
             _upload_preflight, library, audio_path
         )
@@ -4694,6 +4688,25 @@ async def upload_track(
                 status_code=413,
                 detail=f"Storage quota reached ({used_mb:.1f} MB of {quota_mb:.1f} MB used)",
             )
+        if async_uploads and not existing:
+            # Validate the actual media before durable staging; multipart MIME
+            # types and filenames are client-controlled and are not sufficient.
+            metadata = await run_in_threadpool(
+                library._read_metadata_path, filename, audio_path
+            )
+            if not metadata:
+                raise HTTPException(status_code=400, detail="Could not read uploaded audio file")
+            job_id = uuid.uuid4().hex
+            await run_in_threadpool(
+                _queue_staged_upload, job_id, user["id"], filename, audio_path
+            )
+            return {"id": preflight_track_id, "status": "processing", "uploadJobId": job_id}
+        adapter = _b2_audio_adapter(request, user["id"])
+        if adapter is None:
+            raise HTTPException(
+                status_code=503, detail="Backblaze B2 audio storage is unavailable"
+            )
+        log.info("Library upload routed to B2")
         try:
             track = await run_in_threadpool(
                 library.add_upload_file,
