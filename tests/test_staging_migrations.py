@@ -3938,7 +3938,7 @@ class UploadMaintenanceGateRlsMigrationTests(unittest.TestCase):
             policy = connection.execute(sa.text("""
                 SELECT roles.rolname, policy.qual, policy.with_check
                 FROM pg_catalog.pg_policies AS policy
-                CROSS JOIN LATERAL unnest(policy.roles) AS role_name
+                CROSS JOIN LATERAL unnest(policy.roles) AS policy_role(role_name)
                 JOIN pg_catalog.pg_roles AS roles
                   ON roles.rolname=role_name
                 WHERE policy.schemaname='vervfy_storage'
