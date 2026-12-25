@@ -25,6 +25,9 @@ def upgrade():
     op.execute(f"REVOKE ALL ON SCHEMA {SCHEMA} FROM PUBLIC")
     op.execute(f"GRANT USAGE,CREATE ON SCHEMA {SCHEMA} TO {OWNER}")
     op.execute(f"GRANT USAGE ON SCHEMA {SCHEMA} TO {APP_RUNTIME}")
+    # The SECURITY DEFINER owner reads the shared cache; keep direct cache
+    # access unavailable to app_runtime and all exposed client roles.
+    op.execute(f"GRANT SELECT ON TABLE public.track_cover_cache TO {OWNER}")
     op.execute(f"SET LOCAL ROLE {OWNER}")
     op.execute(f"""
         CREATE FUNCTION {SCHEMA}.track_covers_for_keys(p_keys text[])
@@ -99,7 +102,7 @@ def upgrade():
           ON function.pronamespace = namespace.oid
          AND function.proname = 'track_covers_for_keys'
          AND function.pronargs = 1
-         AND function.proargtypes[0] = 'text[]'::regtype
+         AND function.proargtypes[0] = 'text[]'::pg_catalog.regtype
         JOIN pg_catalog.pg_roles AS function_owner
           ON function_owner.oid = function.proowner
         WHERE namespace.nspname = 'vervfy_cover_cache'
