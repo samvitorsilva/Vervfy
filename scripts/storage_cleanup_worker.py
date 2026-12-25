@@ -1,10 +1,10 @@
-"One-shot, lease-fenced managed Storage cleanup worker.
+"""One-shot, lease-fenced managed Storage cleanup worker.
 
 The worker remains opt-in and requires a separately reviewed database grant and
 cleanup-gate activation. A claim is committed before provider I/O; completion/retry
 uses a fresh transaction and the claim token.
 """
-
+"""
 from __future__ import annotations
 
 import logging
