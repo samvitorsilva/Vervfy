@@ -1882,18 +1882,17 @@ def _verify_upload_maintenance_gate_rls(connection: Connection) -> None:
                    'vervfy_storage.upload_jobs_maintenance_gate',
                    'SELECT,INSERT,UPDATE,DELETE'
                ),
-               COALESCE((
-                   SELECT bool_or(
-                       acl.grantee=0
-                       AND acl.privilege_type IN ('SELECT','INSERT','UPDATE','DELETE')
-                   )
+               NOT EXISTS (
+                   SELECT 1
                    FROM pg_catalog.aclexplode(
                        COALESCE(
                            relation.relacl,
                            pg_catalog.acldefault('r'::"char", relation.relowner)
                        )
                    ) AS acl
-               ),false)
+                   WHERE acl.grantee <> relation.relowner
+                     AND acl.grantee <> 0
+               )
         FROM pg_catalog.pg_class AS relation
         JOIN pg_catalog.pg_namespace AS namespace
           ON namespace.oid=relation.relnamespace
@@ -1902,7 +1901,7 @@ def _verify_upload_maintenance_gate_rls(connection: Connection) -> None:
           AND relation.relkind='r'
     """)).one_or_none()
     expected = (
-        True, True, "vervfy_storage_lifecycle_owner", False, False, False, False,
+        True, True, "vervfy_storage_lifecycle_owner", False, False, False, True,
     )
     if state is None or tuple(state) != expected:
         raise MigrationBlocked(
