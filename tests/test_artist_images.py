@@ -86,12 +86,14 @@ class ArtistImageLookupTests(unittest.TestCase):
                 }
             raise error
 
-        with self.assertLogs("vervfy.artist_images", level="INFO") as captured:
-            result = artist_images.fetch_track_cover(
+        with (
+            self.assertLogs("vervfy.artist_images", level="INFO") as captured,
+            self.assertRaises(httpx.HTTPStatusError),
+        ):
+            artist_images.fetch_track_cover(
                 "Coldplay", "Yellow", "", request_json
             )
 
-        self.assertEqual(result["status"], "not_found")
         output = "\n".join(captured.output)
         self.assertNotIn(api_key, output)
         self.assertIn("status 500", output)
