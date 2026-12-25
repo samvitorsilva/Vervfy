@@ -63,8 +63,7 @@ def upgrade():
                   AND acl.grantee <> relation.relowner
             LOOP
                 EXECUTE pg_catalog.format(
-                    'REVOKE ALL PRIVILEGES ON TABLE '
-                    'vervfy_storage.upload_jobs_maintenance_gate FROM %I',
+                    'REVOKE ALL PRIVILEGES ON TABLE vervfy_storage.upload_jobs_maintenance_gate FROM %I',
                     grantee_name
                 );
             END LOOP;
