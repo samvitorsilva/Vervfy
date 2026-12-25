@@ -27,9 +27,27 @@ class IsolationTests(unittest.TestCase):
                 s.add(Playlist(id=uid+'-playlist', user_id=uid, name=uid))
                 s.add(UploadJob(id=uid+'-job', user_id=uid, filename='song.mp3', storage_path=uid+'/song.mp3', created_at=0))
             s.commit()
+        def scoped_session(user_id):
+            session = self.sessions()
+            session.info["tenant_id"] = user_id
+            return session
+
+        def scoped_upload_status(session, job_id):
+            row = session.get(UploadJob, job_id)
+            if row is None or row.user_id != session.info.get("tenant_id"):
+                return None
+            return {
+                "id": row.id,
+                "status": row.status,
+                "error": row.error,
+                "attempts": row.attempts,
+                "track_id": row.track_id,
+            }
+
         for p in (
-            patch.object(server, 'tenant_session', lambda _: self.sessions()),
-            patch.object(library, 'tenant_session', lambda _: self.sessions()),
+            patch.object(server, 'tenant_session', scoped_session),
+            patch.object(server.upload_queue, 'get_upload_job_status', scoped_upload_status),
+            patch.object(library, 'tenant_session', scoped_session),
             patch.object(auth, 'SessionLocal', self.sessions),
             patch.object(server, 'get_library', library.Library),
             patch.dict(server.app.dependency_overrides, {server.require_api_user: lambda: {'id': 'alice'}, auth.verify_api_csrf: lambda: None}),
