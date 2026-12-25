@@ -3940,7 +3940,7 @@ class UploadMaintenanceGateRlsMigrationTests(unittest.TestCase):
                 FROM pg_catalog.pg_policies AS policy
                 CROSS JOIN LATERAL unnest(policy.roles) AS policy_role(role_name)
                 JOIN pg_catalog.pg_roles AS roles
-                  ON roles.rolname=role_name
+                  ON roles.rolname=policy_role.role_name
                 WHERE policy.schemaname='vervfy_storage'
                   AND policy.tablename='upload_jobs_maintenance_gate'
                   AND policy.policyname='upload_jobs_maintenance_gate_owner'
