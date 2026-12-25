@@ -1702,16 +1702,16 @@ export default function LibraryApp() {
       if (payload.pending && trackCoverPollAttemptsRef.current < 20) {
         trackCoverPollRef.current = setTimeout(
           () => void refreshTrackCoversRef.current(),
-          Math.min(trackCoverPollAttemptsRef.current * 3_000, 15_000),
+          Math.min(trackCoverPollAttemptsRef.current * 750, 3_000),
         );
       }
     } catch (error) {
-      console.warn("[covers] Could not refresh TheAudioDB track covers.", error);
+      console.warn("[covers] Could not refresh track covers.", error);
       if (trackCoverPollRef.current) clearTimeout(trackCoverPollRef.current);
       if (trackCoverPollAttemptsRef.current < 20) {
         trackCoverPollRef.current = setTimeout(
           () => void refreshTrackCoversRef.current(),
-          Math.min(trackCoverPollAttemptsRef.current * 3_000, 15_000),
+          Math.min(trackCoverPollAttemptsRef.current * 750, 3_000),
         );
       }
     }

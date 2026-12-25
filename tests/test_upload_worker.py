@@ -27,7 +27,7 @@ class UploadWorkerCoverTests(unittest.TestCase):
             status=status,
         )
 
-    def test_staged_upload_reuses_embedded_artwork_check(self) -> None:
+    def test_staged_upload_completes_without_waiting_for_external_artwork(self) -> None:
         job = SimpleNamespace(
             status="processing",
             storage_path="staged/audio",
@@ -50,11 +50,6 @@ class UploadWorkerCoverTests(unittest.TestCase):
         library = Mock()
         library.add_upload_file.return_value = track
         b2_adapter = Mock()
-        resolved: dict[str, object] = {}
-
-        async def capture_resolution(user_id: str, track_id: str, **kwargs) -> None:
-            resolved.update(kwargs)
-
         with (
             patch.object(
                 upload_worker.storage_lifecycle, "require_storage_writes_enabled"
@@ -71,20 +66,13 @@ class UploadWorkerCoverTests(unittest.TestCase):
             ),
             patch.object(upload_worker, "Library", return_value=library),
             patch.object(upload_worker, "_complete_artwork", return_value=True),
-            patch.object(
-                upload_worker, "resolve_cover", side_effect=capture_resolution
-            ),
+            patch.object(upload_worker, "resolve_cover") as resolve_cover,
         ):
             self.assertTrue(upload_worker.process(claim, b2_adapter=b2_adapter))
 
+        resolve_cover.assert_not_called()
         self.assertIs(
             library.add_upload_file.call_args.kwargs["b2_adapter"], b2_adapter
-        )
-        self.assertTrue(resolved["embedded_checked"])
-        self.assertTrue(resolved["prefer_audiodb"])
-        self.assertEqual(
-            resolved["lookup_audiodb"],
-            upload_worker.audiodb_queue.lookup_track_cover,
         )
 
     def test_failed_attempt_waits_for_durable_lease_expiry_before_retry(self) -> None:

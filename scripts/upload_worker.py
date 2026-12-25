@@ -285,21 +285,10 @@ def process(
         artwork_complete = _complete_artwork(completed_claim, lease_guard)
         if has_sidecar or not artwork_complete:
             return artwork_complete
-        check_lease()
-        try:
-            asyncio.run(
-                resolve_cover(
-                    user_id,
-                    track.id,
-                    lookup_audiodb=audiodb_queue.lookup_track_cover,
-                    prefer_audiodb=True,
-                    embedded_checked=bool(
-                        getattr(track, "embedded_cover_checked", False)
-                    ),
-                )
-            )
-        except Exception:
-            log.exception("Cover lookup failed after upload job %s", job_id)
+        # Complete the audio upload independently of external artwork providers.
+        # The client refreshes the library after this job completes; the covers
+        # endpoint then schedules the durable, account-scoped background lookup.
+        # This keeps provider throttling and network latency out of upload status.
         return True
     except upload_queue.LeaseLost:
         log.warning("Upload lease lost; stopping job %s", job_id)
