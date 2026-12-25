@@ -3935,7 +3935,7 @@ class UploadMaintenanceGateRlsMigrationTests(unittest.TestCase):
             """)).one()
             self.assertEqual(tuple(state), (
                 True, True, "vervfy_storage_lifecycle_owner",
-                False, False, True,
+                False, False, False, True,
             ))
             policy = connection.execute(sa.text("""
                 SELECT roles.rolname, policy.qual, policy.with_check
