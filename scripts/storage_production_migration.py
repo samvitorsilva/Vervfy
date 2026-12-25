@@ -56,6 +56,11 @@ AUTH_SESSIONS_PRESENT_REVISIONS = (
     "0049_upload_queue_reconciliation",
     "0050_upload_retry_backoff",
     "0051_supabase_upload_recon",
+    "0052_upload_job_access",
+    "0053_upload_job_worker",
+    "0054_b2_track_lookup_requires_live_track",
+    "0055_listening_duration",
+    "0056_managed_storage_cleanup_gate",
 )
 AUTHORIZATION = f"{START_REVISION}..{TARGET_REVISION}"
 AUTHORIZATION_TTL = timedelta(minutes=15)
@@ -138,6 +143,8 @@ RECORDING_RECOVERY_REVISIONS = (
     ["0052_upload_job_access"],
     ["0053_upload_job_worker"],
     ["0054_b2_track_lookup_requires_live_track"],
+    ["0055_listening_duration"],
+    ["0056_managed_storage_cleanup_gate"],
 )
 UPLOAD_QUEUE_REVISIONS = (
     ["0049_upload_queue_reconciliation"],
@@ -146,6 +153,8 @@ UPLOAD_QUEUE_REVISIONS = (
     ["0052_upload_job_access"],
     ["0053_upload_job_worker"],
     ["0054_b2_track_lookup_requires_live_track"],
+    ["0055_listening_duration"],
+    ["0056_managed_storage_cleanup_gate"],
 )
 MULTI_ACCOUNT_REVISIONS = (
     ["0044_b2_multi_account_inventory"],
