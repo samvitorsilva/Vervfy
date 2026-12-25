@@ -11,7 +11,8 @@ class NeverDeleteStorage:
         self.calls.append(path)
 
 
-def test_run_once_never_claims_or_deletes():
+def test_run_once_never_claims_or_deletes(monkeypatch):
+    monkeypatch.setenv("VERVFY_PHYSICAL_STORAGE_CLEANUP", "0")
     storage = NeverDeleteStorage()
 
     worker = CleanupWorker(
