@@ -200,11 +200,13 @@ def test_upload_accounts_exact_size_before_io_and_holds_ambiguous_failure(
     reservation = storage_lifecycle.Reservation("id", "path", "token")
     monkeypatch.setattr(storage_lifecycle, "local_storage_selected", lambda: False)
 
-    def reserve(user, kind, ext, size):
+    def reserve(user, kind, ext, size, digest):
         assert (user, kind, ext, size) == ("audit", "staged-audio", "mp3", 9)
+        assert digest == hashlib.sha256(b"synthetic").digest()
         events.append("charged")
         return reservation
 
+    monkeypatch.setattr(storage_lifecycle, "_reuse_abandoned_reservation", lambda *args: None)
     monkeypatch.setattr(storage_lifecycle, "_reserve", reserve)
     monkeypatch.setattr(
         storage_lifecycle, "_advance", lambda u, r, state: events.append(state)
