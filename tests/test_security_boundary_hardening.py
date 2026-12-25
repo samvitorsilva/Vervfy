@@ -137,3 +137,18 @@ def test_upload_body_concurrency_is_limited_before_parser_runs():
         assert calls == 1
 
     asyncio.run(scenario())
+
+
+def test_b2_artwork_upload_has_its_own_pre_parser_size_limit():
+    middleware = RequestSizeLimitMiddleware(
+        lambda *_args: None,
+        audio_bytes=50 * 1024 * 1024,
+        image_bytes=5 * 1024 * 1024,
+        overhead=1024 * 1024,
+    )
+    assert middleware.limit_for(
+        "/api/b2/objects/tracks/synthetic-track/artwork"
+    ) == 12 * 1024 * 1024 + 1024 * 1024
+    assert middleware.limit_for(
+        "/api/b2/objects/tracks/synthetic-track/audio"
+    ) == 50 * 1024 * 1024 + 1024 * 1024
