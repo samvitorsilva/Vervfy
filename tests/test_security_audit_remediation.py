@@ -345,6 +345,7 @@ def test_actual_reservation_failure_never_reaches_provider(
     session.bind.dialect.name = "postgresql"
     session.__enter__.return_value = session
     monkeypatch.setattr(storage_lifecycle, "tenant_session", lambda _: session)
+    monkeypatch.setattr(storage_lifecycle, "_reuse_abandoned_reservation", lambda *args: None)
     monkeypatch.setattr(storage_lifecycle, "local_storage_selected", lambda: False)
     monkeypatch.setattr(storage_lifecycle, "bound_transaction", lambda _: None)
     monkeypatch.setattr(storage_lifecycle, "_validate", lambda *a: None)
