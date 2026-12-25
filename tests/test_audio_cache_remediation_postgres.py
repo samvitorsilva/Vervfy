@@ -43,6 +43,8 @@ class AudioCachePostgresTests(unittest.TestCase):
                 policies.append(request.headers["cache-control"])
                 return httpx.Response(200)
             self.assertEqual(request.method, "GET")
+            if path not in objects:
+                return httpx.Response(404)
             data = objects[path]
             if request.headers.get("range"):
                 start, end = map(int, request.headers["range"][6:].split("-"))
