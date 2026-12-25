@@ -3,7 +3,7 @@ import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 
 const privilegedName = /(?:SECRET|SERVICE[_-]?(?:ROLE|KEY)|ADMIN[_-]?KEY|DATABASE_URL|REDIS_URL|PASSWORD|PRIVATE_KEY|AUDIODB_API_KEY)/i;
-const credentialPattern = /-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----|postgres(?:ql)?(?:\\+psycopg)?:\\/\\/[^\\s"']+:[^\\s"']+@|(?:sb_secret_[A-Za-z0-9_-]{16,}|sk_live_[A-Za-z0-9_-]{16,}|sk-proj-[A-Za-z0-9_-]{16,}|sk-ant-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{20,}|AKIA[0-9A-Z]{16})/;
+const credentialPattern = /-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----|postgres(?:ql)?(?:\+psycopg)?:\/\/[^\s"']+:[^\s"']+@|(?:sb_secret_[A-Za-z0-9_-]{16,}|sk_live_[A-Za-z0-9_-]{16,}|sk-proj-[A-Za-z0-9_-]{16,}|sk-ant-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{20,}|AKIA[0-9A-Z]{16})/;
 const secrets = new Set(Object.entries(process.env)
   .filter(([key, value]) => privilegedName.test(key) && value && value.length >= 12)
   .map(([, value]) => value));
@@ -37,7 +37,7 @@ async function scan(directory) {
     if ([...secrets].some((secret) => content.includes(secret) || content.includes(JSON.stringify(secret).slice(1, -1)))) {
       findings.push({ file, rule: "configured-privileged-value" });
     }
-    if (/-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----|postgres(?:ql)?(?:\+psycopg)?:\/\/[^\s"']+:[^\s"']+@|sb_secret_[A-Za-z0-9_-]{16,}/.test(content)) {
+    if (credentialPattern.test(content)) {
       findings.push({ file, rule: "privileged-credential-pattern" });
     }
     for (const token of content.match(/eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g) ?? []) {
