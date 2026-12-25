@@ -881,7 +881,15 @@ def test_normal_upload_and_seek_during_402(tmp_path, monkeypatch):
     sessions = sessionmaker(engine)
     with sessions.begin() as db:
         db.add(User(id="a", username="a", username_key="a", password_hash="test", created_at=1))
-    monkeypatch.setattr("library.tenant_session", lambda owner: sessions())
+    from contextlib import contextmanager
+
+    @contextmanager
+    def tenant_session(owner):
+        with sessions() as session:
+            session.info["tenant_id"] = owner
+            yield session
+
+    monkeypatch.setattr("library.tenant_session", tenant_session)
     monkeypatch.setenv("VERVFY_B2_ENABLED", "1")
     monkeypatch.setenv("VERVFY_B2_ACCOUNT_ALLOWLIST", "a")
     monkeypatch.setattr(server, "async_uploads", True)
