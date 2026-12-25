@@ -93,7 +93,7 @@ class ProviderInterfaceTests(unittest.TestCase):
                     lifecycle.upload_file(
                         "a", "audio", source.name, "audio/mpeg", "mp3"
                     )
-            reserve.assert_called_once_with("a", "audio", "mp3", 9)
+            reserve.assert_called_once_with("a", "audio", "mp3", 9, hashlib.sha256(b"synthetic").digest())
             self.assertEqual(
                 [call.args[2] for call in advance.call_args_list], ["uploading", "hold"]
             )
