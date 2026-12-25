@@ -49,10 +49,8 @@ class CleanupClaim:
 
 class CleanupWorker:
     def __init__(self, sessions, binding, storage: IdempotentStorage):
-        if not callable(sessions):
-            raise ValueError("A database session factory is required")
-        if binding is None or storage is None:
-            raise ValueError("Explicit namespace binding and storage adapter required")
+        if sessions is None or binding is None or storage is None:
+            raise ValueError("Explicit database sessions, namespace binding and storage adapter required")
         self.sessions = sessions
         self.binding = binding
         self.storage = storage
