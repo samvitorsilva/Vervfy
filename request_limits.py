@@ -1,5 +1,6 @@
 """Bound request bytes and concurrency before FastAPI parses upload bodies."""
 import asyncio
+import os
 from starlette.datastructures import Headers
 from starlette.exceptions import HTTPException
 from starlette.responses import JSONResponse
@@ -7,11 +8,16 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 
 class RequestSizeLimitMiddleware:
-    def __init__(self, app: ASGIApp, *, audio_bytes: int, image_bytes: int, overhead: int, upload_concurrency: int = 2):
+    def __init__(self, app: ASGIApp, *, audio_bytes: int, image_bytes: int, overhead: int, upload_concurrency: int | None = None):
         self.app = app
         self.audio_bytes = audio_bytes
         self.image_bytes = image_bytes
         self.overhead = overhead
+        if upload_concurrency is None:
+            try:
+                upload_concurrency = int(os.environ.get("VERVFY_UPLOAD_CONCURRENCY", "2"))
+            except ValueError as exc:
+                raise RuntimeError("VERVFY_UPLOAD_CONCURRENCY must be a positive integer") from exc
         if upload_concurrency < 1:
             raise ValueError("upload_concurrency must be positive")
         # This gate runs before Starlette/FastAPI parses multipart bodies. The
