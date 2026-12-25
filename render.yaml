@@ -23,6 +23,10 @@ services:
         value: "0"
       - key: VERVFY_UPLOAD_WORKER_ENABLED
         value: "0"
+      - key: VERVFY_UPLOAD_QUEUE_DURABLE
+        value: "0"
+      - key: VERVFY_UPLOAD_QUEUE_RECOVERY_READY
+        value: "0"
       - key: VERVFY_HTTPS_ONLY
         value: "1"
       # Supabase Storage is the active audio provider. B2 is retained but disabled
