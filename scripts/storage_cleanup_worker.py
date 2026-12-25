@@ -50,7 +50,9 @@ class CleanupClaim:
 class CleanupWorker:
     def __init__(self, sessions, binding, storage: IdempotentStorage):
         if sessions is None or binding is None or storage is None:
-            raise ValueError("Explicit database sessions, namespace binding and storage adapter required")
+            raise ValueError(
+                "Explicit database sessions, namespace binding and storage adapter required"
+            )
         self.sessions = sessions
         self.binding = binding
         self.storage = storage
@@ -71,8 +73,13 @@ class CleanupWorker:
         identity = session.execute(
             text("SELECT current_user, current_database()")
         ).one()
-        if identity.current_user != "storage_cleanup_worker":
-            raise RuntimeError("Cleanup requires the dedicated worker database role")
+        if (
+            identity.current_user != "storage_cleanup_worker"
+            or identity.current_database != "postgres"
+        ):
+            raise RuntimeError(
+                "Cleanup requires the dedicated worker role on the postgres database"
+            )
         if (
             self.binding.environment != "production"
             or os.environ.get("VERVFY_ENVIRONMENT", "").strip() != "production"
