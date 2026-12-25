@@ -3521,21 +3521,18 @@ def _queue_staged_upload(
                 created_at=time.time(),
             ))
             session.commit()
-        upload_queue.enqueue(job_id, user_id)
+        try:
+            upload_queue.enqueue(job_id, user_id)
+        except (redis.ConnectionError, redis.TimeoutError):
+            # PostgreSQL is the durable queue of record. A Redis hint failure
+            # must not invalidate an already committed job; recovery scans pending
+            # rows independently of Redis.
+            log.warning("Upload job remains pending for PostgreSQL recovery")
     except storage_lifecycle.RetainedStorageQuotaExceeded:
         raise HTTPException(status_code=413, detail="Retained storage quota reached") from None
     except Exception as exc:
-        try:
-            with tenant_session(user_id) as session:
-                job = session.get(UploadJob, job_id)
-                if job:
-                    job.status = "failed"
-                    job.error = "Upload could not be added to the processing queue."
-                    session.commit()
-        except Exception:
-            log.exception("could not mark staged upload as failed")
-        log.exception("could not queue upload")
-        raise HTTPException(status_code=503, detail="Upload queue is unavailable") from exc
+        log.exception("could not stage upload")
+        raise HTTPException(status_code=503, detail="Upload could not be staged") from exc
 
 
 def _upload_preflight(library: Library, path: str) -> tuple[str, int, int, bool]:
