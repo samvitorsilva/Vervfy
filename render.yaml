@@ -19,6 +19,8 @@ services:
         value: 3.12.7
       - key: VERVFY_ENVIRONMENT
         value: production
+      - key: VERVFY_ASYNC_UPLOADS
+        value: "0"
       - key: VERVFY_HTTPS_ONLY
         value: "1"
       # Supabase Storage is the active audio provider. B2 is retained but disabled
