@@ -40,13 +40,8 @@ def upgrade():
         ON TABLE vervfy_storage.upload_jobs_maintenance_gate
         FROM PUBLIC, app_runtime, storage_cleanup_worker
     """)
-    # SECURITY DEFINER maintenance functions execute as this owner; no app or
-    # worker role receives direct table access.
-    op.execute(f"""
-        GRANT SELECT, UPDATE
-        ON TABLE vervfy_storage.upload_jobs_maintenance_gate
-        TO {OWNER}
-    """)
+    # The table owner already has implicit table privileges; do not add an
+    # explicit ACL entry. SECURITY DEFINER functions execute as this owner.
 
 
 def downgrade():
