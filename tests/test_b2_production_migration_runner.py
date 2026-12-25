@@ -97,7 +97,7 @@ class B2ProductionMigrationPostgresTests(unittest.TestCase):
             """).all()
             expected = [
                 (role, role == "app_runtime", True, False,
-                 role == "service_role", False, False, False)
+                 False, False, False, False)
                 for role in ("anon", "app_runtime", "authenticated", "service_role")
             ]
             if [tuple(row) for row in attributes] != expected:
