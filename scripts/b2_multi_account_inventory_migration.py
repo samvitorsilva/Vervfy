@@ -29,11 +29,21 @@ FUNCTION = "vervfy_b2.inventory_matches(uuid[],bigint[],text[])"
 def validate_chain():
     script = ScriptDirectory.from_config(Config(str(core.ROOT / "alembic.ini")))
     chain = list(script.walk_revisions())
-    if (
-        script.get_heads() == ["0045_recording_upload_recovery"]
-        and chain
-        and chain[0].down_revision == TARGET
-    ):
+    later_revisions = {
+        "0056_managed_storage_cleanup_gate",
+        "0055_listening_duration",
+        "0054_b2_track_lookup_requires_live_track",
+        "0053_upload_job_worker",
+        "0052_upload_job_access",
+        "0051_supabase_upload_recon",
+        "0050_upload_retry_backoff",
+        "0049_upload_queue_reconciliation",
+        "0048_track_cover_cache_reader",
+        "0047_recording_claim_guards",
+        "0046_account_rls_remediation",
+        "0045_recording_upload_recovery",
+    }
+    while chain and chain[0].revision in later_revisions:
         chain = chain[1:]
     if len(chain) != 44 or chain[0].revision != TARGET:
         raise core.MigrationBlocked("Local history must end at reviewed 0044")
