@@ -50,6 +50,8 @@ class DisabledGateSession:
     def execute(self, statement, params=None):
         query = str(statement)
         self.queries.append(query)
+        if query.startswith("SET LOCAL"):
+            return None
         if "SELECT current_user" in query:
             return type(
                 "Result",
