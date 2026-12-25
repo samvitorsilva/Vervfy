@@ -39,30 +39,14 @@ B2_TABLES = ("objects", "egress", "track_objects", "artwork_objects")
 def validate_chain():
     script = ScriptDirectory.from_config(Config(str(core.ROOT / "alembic.ini")))
     chain = list(script.walk_revisions())
-    heads = script.get_heads()
-    if (
-        heads == ["0045_recording_upload_recovery"]
-        and chain
-        and chain[0].down_revision == "0044_b2_multi_account_inventory"
-    ):
-        chain = chain[1:]
-        heads = ["0044_b2_multi_account_inventory"]
-    if (
-        heads == ["0044_b2_multi_account_inventory"]
-        and chain
-        and chain[0].down_revision == "0043_read_track_artwork_holds"
-    ):
-        chain = chain[1:]
-        heads = ["0043_read_track_artwork_holds"]
-    if (
-        heads == ["0043_read_track_artwork_holds"]
-        and chain
-        and chain[0].down_revision == TARGET
-    ):
-        chain = chain[1:]
-        heads = [TARGET]
-    if heads != [TARGET] or len(chain) != 42:
-        raise core.MigrationBlocked("Local history must end at reviewed 0042")
+    revisions = [revision.revision for revision in chain]
+    if TARGET not in revisions:
+        raise core.MigrationBlocked("Reviewed 0042 migration is missing from local history")
+    # Validate the reviewed historical chain independently of later additive
+    # migrations; newer heads must not make this legacy runner reject the repo.
+    chain = chain[revisions.index(TARGET):]
+    if len(chain) != 42:
+        raise core.MigrationBlocked("Local history must include the reviewed 0042 chain")
     by_revision = {revision.revision: revision.down_revision for revision in chain}
     if by_revision.get(TARGET) != START or any(
         newer.down_revision != older.revision
