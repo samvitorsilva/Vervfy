@@ -34,7 +34,9 @@ def _adapter(monkeypatch, handler):
         )
 
     monkeypatch.setattr(storage_lifecycle, "_client", client)
-    return storage_lifecycle.SupabaseStorageDeletionAdapter(binding)
+    adapter = storage_lifecycle.SupabaseStorageDeletionAdapter(binding)
+    adapter._test_client_options = client_options
+    return adapter
 
 
 def test_deletes_only_exact_path_and_verifies_absence(monkeypatch):
@@ -58,8 +60,8 @@ def test_deletes_only_exact_path_and_verifies_absence(monkeypatch):
     adapter = _adapter(monkeypatch, handler)
     adapter.delete_if_present(PATH)
 
-    assert client_options[0]["verification_only"] is True
-    assert client_options[0]["timeout"] is not None
+    assert adapter._test_client_options[0]["verification_only"] is True
+    assert adapter._test_client_options[0]["timeout"] is not None
     assert [request.method for request in requests] == [
         "HEAD",
         "DELETE",
