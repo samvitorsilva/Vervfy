@@ -1,7 +1,7 @@
 """One-shot, lease-fenced managed Storage cleanup worker.
 
 The worker remains opt-in and requires a separately reviewed database grant and
-namespace activation. A claim is committed before provider I/O; completion/retry
+cleanup-gate activation. A claim is committed before provider I/O; completion/retry
 uses a fresh transaction and the claim token.
 """
 
@@ -209,6 +209,8 @@ class CleanupWorker:
 
 
 def main() -> None:
+    if not CleanupWorker._enabled():
+        raise RuntimeError("Physical storage cleanup is disabled")
     # Import configuration only after this script's repository path is available.
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     import storage_lifecycle
