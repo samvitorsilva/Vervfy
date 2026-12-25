@@ -1,6 +1,5 @@
 """Force RLS on the internal upload-job maintenance gate."""
 
-import sqlalchemy as sa
 from alembic import op
 
 revision = "0056_upload_maintenance_gate_rls"
