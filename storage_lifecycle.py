@@ -159,7 +159,7 @@ def _binding(user_id, path, *, legacy_read=False):
         return _validate(session, path, legacy_read=legacy_read)
 
 
-def _client(binding, *, verification_only=False):
+def _client(binding, *, verification_only=False, timeout=None):
     require_provider(binding.provider_id)
     try:
         if local_storage_selected():
@@ -181,7 +181,7 @@ def _client(binding, *, verification_only=False):
             **storage_auth_headers(key),
             "Accept-Encoding": "identity",
         },
-        timeout=httpx.Timeout(connect=5, read=10, write=10, pool=5),
+        timeout=timeout or httpx.Timeout(connect=5, read=10, write=10, pool=5),
         transport=audio_store._transport,
         follow_redirects=False,
     )
@@ -226,7 +226,10 @@ def _run(factory):
 @asynccontextmanager
 async def _cleanup_network(binding):
     """A cleanup request and its verification must fit inside the 60s SQL lease."""
-    client = _client(binding)
+    client = _client(
+        binding,
+        timeout=httpx.Timeout(connect=2, read=4, write=4, pool=2),
+    )
     try:
         async with asyncio.timeout(CLEANUP_NETWORK_DEADLINE_SECONDS):
             yield client
