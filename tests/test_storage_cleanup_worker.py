@@ -162,3 +162,66 @@ def test_stale_completion_lease_never_reports_success(monkeypatch):
     assert worker.run_once() is False
     assert storage.calls == [PATH]
     assert stale_session.committed and stale_session.closed
+
+
+
+def _set_database_urls(monkeypatch, worker_url):
+    monkeypatch.setenv("VERVFY_ENVIRONMENT", "production")
+    monkeypatch.setenv(
+        "DATABASE_URL",
+        "postgresql://app_runtime:app-secret@db.example:5432/postgres",
+    )
+    monkeypatch.setenv("VERVFY_STORAGE_CLEANUP_DATABASE_URL", worker_url)
+
+
+def test_cleanup_database_url_uses_dedicated_role_and_verified_tls(monkeypatch):
+    from scripts.storage_cleanup_worker import _cleanup_database_url
+
+    _set_database_urls(
+        monkeypatch,
+        "postgresql://storage_cleanup_worker:cleanup-secret@db.example:5432/postgres",
+    )
+
+    url = _cleanup_database_url()
+
+    assert url.drivername == "postgresql+psycopg"
+    assert url.username == "storage_cleanup_worker"
+    assert url.host == "db.example"
+    assert url.database == "postgres"
+    assert url.query["sslmode"] == "verify-full"
+    assert url.query["gssencmode"] == "disable"
+    assert url.query["connect_timeout"] == "5"
+
+
+@pytest.mark.parametrize(
+    "worker_url",
+    [
+        "postgresql://app_runtime:wrong-role@db.example:5432/postgres",
+        "postgresql://storage_cleanup_worker:wrong-host@other.example:5432/postgres",
+        "postgresql://storage_cleanup_worker:wrong-db@db.example:5432/other",
+    ],
+)
+def test_cleanup_database_url_rejects_wrong_role_or_database(monkeypatch, worker_url):
+    from scripts.storage_cleanup_worker import _cleanup_database_url
+
+    _set_database_urls(monkeypatch, worker_url)
+
+    with pytest.raises(RuntimeError, match="dedicated cleanup login"):
+        _cleanup_database_url()
+
+
+def test_cleanup_database_url_requires_its_own_environment_variable(monkeypatch):
+    from scripts.storage_cleanup_worker import _cleanup_database_url
+
+    monkeypatch.delenv("VERVFY_STORAGE_CLEANUP_DATABASE_URL", raising=False)
+    monkeypatch.setenv(
+        "VERVFY_UPLOAD_WORKER_DATABASE_URL",
+        "postgresql://storage_cleanup_worker:secret@db.example:5432/postgres",
+    )
+    monkeypatch.setenv(
+        "DATABASE_URL",
+        "postgresql://app_runtime:secret@db.example:5432/postgres",
+    )
+
+    with pytest.raises(RuntimeError, match="VERVFY_STORAGE_CLEANUP_DATABASE_URL"):
+        _cleanup_database_url()
