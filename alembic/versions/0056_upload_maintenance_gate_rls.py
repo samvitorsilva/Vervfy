@@ -45,7 +45,7 @@ def upgrade():
         FROM PUBLIC
     """)
     op.execute("""
-        DO $
+        DO $acl$
         DECLARE grantee_name name;
         BEGIN
             FOR grantee_name IN
