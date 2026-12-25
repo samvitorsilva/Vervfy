@@ -172,6 +172,10 @@ def upgrade():
         op.execute(f"REVOKE ALL ON FUNCTION {signature} FROM PUBLIC")
 
     op.execute(
+        "GRANT EXECUTE ON FUNCTION vervfy_storage.cleanup_gate_is_open() "
+        "TO vervfy_prod_migrator"
+    )
+    op.execute(
         "GRANT USAGE ON SCHEMA vervfy_storage TO storage_cleanup_worker"
     )
     op.execute("""
