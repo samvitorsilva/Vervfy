@@ -29,12 +29,12 @@ FUNCTION = "vervfy_b2.inventory_matches(uuid[],bigint[],text[])"
 def validate_chain():
     script = ScriptDirectory.from_config(Config(str(core.ROOT / "alembic.ini")))
     chain = list(script.walk_revisions())
-    if (
-        script.get_heads() == ["0045_recording_upload_recovery"]
-        and chain
-        and chain[0].down_revision == TARGET
-    ):
-        chain = chain[1:]
+    revisions = [revision.revision for revision in chain]
+    if TARGET not in revisions:
+        raise core.MigrationBlocked("Reviewed 0044 migration is missing from local history")
+    # Validate the reviewed historical chain independently of later additive
+    # migrations; newer heads must not make this legacy runner reject the repo.
+    chain = chain[revisions.index(TARGET):]
     if len(chain) != 44 or chain[0].revision != TARGET:
         raise core.MigrationBlocked("Local history must end at reviewed 0044")
     if chain[0].down_revision != START or any(
