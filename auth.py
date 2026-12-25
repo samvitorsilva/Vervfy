@@ -55,6 +55,10 @@ if count == 1 then redis.call('EXPIRE', KEYS[1], ARGV[1]) end
 return count
 """
 
+class RateLimitBackendUnavailable(RuntimeError):
+    """Shared rate-limit storage is unavailable; never silently fall back locally."""
+
+
 class RequestThrottle:
     """Fixed-window limiter with Redis sharing across workers and instances."""
 
@@ -72,13 +76,23 @@ class RequestThrottle:
                 socket_timeout=2.0,
             )
 
+    def check_backend(self) -> None:
+        """Verify the configured shared limiter is reachable without changing counters."""
+        if self._redis is None:
+            return
+        try:
+            if not self._redis.ping():
+                raise RateLimitBackendUnavailable("rate-limit backend unavailable")
+        except redis.RedisError:
+            raise RateLimitBackendUnavailable("rate-limit backend unavailable") from None
+
     def peek(self, key: str, window_seconds: int) -> int:
         now = time.time()
         if self._redis is not None:
             try:
                 return int(self._redis.get(f"vervfy:ratelimit:{key}") or 0)
             except redis.RedisError as exc:
-                raise RuntimeError("rate-limit backend unavailable") from exc
+                raise RateLimitBackendUnavailable("rate-limit backend unavailable") from None
 
         with self._lock:
             count, expires_at = self._local.get(key, (0, now))
