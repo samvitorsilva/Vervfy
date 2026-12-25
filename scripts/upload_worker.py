@@ -169,6 +169,18 @@ def _complete_artwork(
         return True
 
 
+def _log_claim(claim: upload_queue.UploadJobClaim) -> None:
+    # Lease and processing tokens are authorization capabilities; never log them.
+    log.info(
+        "Upload job claimed",
+        extra={
+            "event": "upload_job_claimed",
+            "job_id": claim.job_id,
+            "status": claim.status,
+        },
+    )
+
+
 def process(
     claim: upload_queue.UploadJobClaim,
     lease_guard: upload_queue.LeaseGuard | None = None,
@@ -460,11 +472,7 @@ def run(stop_event: Event) -> None:
                     exc_info=True,
                 )
 
-        log.info(
-            "processing PostgreSQL upload claim %s for job %s",
-            claim.lease_token,
-            claim.job_id,
-        )
+        _log_claim(claim)
         try:
             with upload_queue.keep_database_lease(claim) as lease_guard:
                 if message is None:
