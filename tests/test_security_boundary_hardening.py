@@ -152,3 +152,14 @@ def test_b2_artwork_upload_has_its_own_pre_parser_size_limit():
     assert middleware.limit_for(
         "/api/b2/objects/tracks/synthetic-track/audio"
     ) == 50 * 1024 * 1024 + 1024 * 1024
+
+
+def test_csrf_accepts_configured_referer_with_path_and_query(monkeypatch):
+    monkeypatch.setenv("FRONTEND_URL", "https://vervfy.com")
+    request = _request(
+        {
+            "Referer": "https://vervfy.com/library?search=ambient",
+            "X-CSRF-Token": "synthetic-valid-csrf",
+        }
+    )
+    auth.verify_api_csrf(request)
