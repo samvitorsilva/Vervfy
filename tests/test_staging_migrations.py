@@ -626,11 +626,12 @@ class StagingPostgresTests(unittest.TestCase):
                 command.upgrade(config, "0053_upload_job_worker")
                 command.upgrade(config, "0054_b2_track_lookup_requires_live_track")
                 command.upgrade(config, "0055_listening_duration")
+                command.upgrade(config, "0056_upload_maintenance_gate_rls")
             else:
                 if target == "0050_upload_retry_backoff":
                     command.upgrade(config, "0049_upload_queue_reconciliation")
                 command.upgrade(config, target)
-        if target in ("head", "0053_upload_job_worker", "0054_b2_track_lookup_requires_live_track", "0055_listening_duration"):
+        if target in ("head", "0053_upload_job_worker", "0054_b2_track_lookup_requires_live_track", "0055_listening_duration", "0056_upload_maintenance_gate_rls"):
             with cls.engine.begin() as connection:
                 connection.exec_driver_sql(
                     "SET LOCAL ROLE vervfy_storage_lifecycle_owner"
