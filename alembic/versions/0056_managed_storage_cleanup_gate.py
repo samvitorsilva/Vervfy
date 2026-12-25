@@ -229,7 +229,15 @@ def upgrade():
             has_function_privilege(
                 'storage_cleanup_worker',
                 'vervfy_storage.set_cleanup_enabled(boolean)','EXECUTE'
-            ) AS worker_activation
+            ) AS worker_activation,
+            has_function_privilege(
+                'storage_cleanup_worker',
+                'vervfy_storage.complete_cleanup(uuid,uuid)','EXECUTE'
+            ) AS worker_complete,
+            has_function_privilege(
+                'storage_cleanup_worker',
+                'vervfy_storage.retry_cleanup(uuid,uuid,text)','EXECUTE'
+            ) AS worker_retry
     """)).one()
     if (
         not access.worker_claim
@@ -239,6 +247,8 @@ def upgrade():
         or access.runtime_status
         or not access.migrator_activation
         or access.worker_activation
+        or not access.worker_complete
+        or not access.worker_retry
     ):
         raise RuntimeError("0056 cleanup function privileges are not least-privilege")
     if bind.execute(
