@@ -42,6 +42,10 @@ class FakeLibrary:
     def list_tracks(self):
         return [self.track]
 
+    def read_range(self, track_id: str, start: int, end: int) -> bytes:
+        data, _filename = self.audio_bytes(track_id)
+        return data[start : end + 1]
+
     def ensure_audio_storage(self, track_id: str) -> str:
         self.ensure_calls += 1
         self.info.storage_path = self.migration_path
