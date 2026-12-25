@@ -279,6 +279,7 @@ def validate_migration_chain(target_revision: str = TARGET_REVISION) -> None:
             UPLOAD_WORKER_ACCESS_TARGET_REVISION,
             TRACK_LOOKUP_TARGET_REVISION,
             "0055_listening_duration",
+            CLEANUP_GATE_TARGET_REVISION,
         ),
         UPLOAD_QUEUE_TARGET_REVISION: (
             UPLOAD_QUEUE_TARGET_REVISION,
@@ -288,6 +289,7 @@ def validate_migration_chain(target_revision: str = TARGET_REVISION) -> None:
             UPLOAD_WORKER_ACCESS_TARGET_REVISION,
             TRACK_LOOKUP_TARGET_REVISION,
             "0055_listening_duration",
+            CLEANUP_GATE_TARGET_REVISION,
         ),
         UPLOAD_RECOVERY_TARGET_REVISION: (
             UPLOAD_RECOVERY_TARGET_REVISION,
@@ -295,21 +297,25 @@ def validate_migration_chain(target_revision: str = TARGET_REVISION) -> None:
             UPLOAD_WORKER_ACCESS_TARGET_REVISION,
             TRACK_LOOKUP_TARGET_REVISION,
             "0055_listening_duration",
+            CLEANUP_GATE_TARGET_REVISION,
         ),
         UPLOAD_ACCESS_TARGET_REVISION: (
             UPLOAD_ACCESS_TARGET_REVISION,
             UPLOAD_WORKER_ACCESS_TARGET_REVISION,
             TRACK_LOOKUP_TARGET_REVISION,
             "0055_listening_duration",
+            CLEANUP_GATE_TARGET_REVISION,
         ),
         UPLOAD_WORKER_ACCESS_TARGET_REVISION: (
             UPLOAD_WORKER_ACCESS_TARGET_REVISION,
             TRACK_LOOKUP_TARGET_REVISION,
             "0055_listening_duration",
+            CLEANUP_GATE_TARGET_REVISION,
         ),
         TRACK_LOOKUP_TARGET_REVISION: (
             TRACK_LOOKUP_TARGET_REVISION,
             LISTENING_DURATION_TARGET_REVISION,
+            CLEANUP_GATE_TARGET_REVISION,
         ),
         LISTENING_DURATION_TARGET_REVISION: (
             LISTENING_DURATION_TARGET_REVISION,
