@@ -228,6 +228,7 @@ async def _cleanup_network(binding):
     """A cleanup request and its verification must fit inside the 60s SQL lease."""
     client = _client(
         binding,
+        verification_only=True,
         timeout=httpx.Timeout(connect=2, read=4, write=4, pool=2),
     )
     try:
