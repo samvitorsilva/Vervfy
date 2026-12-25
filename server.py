@@ -3523,11 +3523,11 @@ def _queue_staged_upload(
             session.commit()
         try:
             upload_queue.enqueue(job_id, user_id)
-        except (redis.ConnectionError, redis.TimeoutError):
+        except redis.RedisError:
             # PostgreSQL is the durable queue of record. A Redis hint failure
             # must not invalidate an already committed job; recovery scans pending
             # rows independently of Redis.
-            log.warning("Upload job remains pending for PostgreSQL recovery")
+            log.warning("Upload job remains pending; PostgreSQL will recover it")
     except storage_lifecycle.RetainedStorageQuotaExceeded:
         raise HTTPException(status_code=413, detail="Retained storage quota reached") from None
     except Exception as exc:
