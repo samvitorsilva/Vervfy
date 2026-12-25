@@ -77,6 +77,9 @@ class ProviderInterfaceTests(unittest.TestCase):
                 patch.object(lifecycle, "local_storage_selected", return_value=False),
                 patch.object(lifecycle, "require_storage_writes_enabled"),
                 patch.object(
+                    lifecycle, "_reuse_abandoned_reservation", return_value=None
+                ),
+                patch.object(
                     lifecycle, "_reserve", return_value=reservation
                 ) as reserve,
                 patch.object(lifecycle, "_advance") as advance,
@@ -154,7 +157,11 @@ class ProviderInterfaceTests(unittest.TestCase):
                 if scenario == "rejected":
                     with self.assertRaises(audio_store.StorageError):
                         asyncio.run(run())
-                    self.assertEqual(calls, ["GET", "POST", "GET"])
+                    self.assertEqual(
+                        calls,
+                        (["GET", "POST", "GET"] * lifecycle.TRANSFER_MAX_ATTEMPTS)
+                        + ["GET"],
+                    )
                 elif scenario == "existing":
                     asyncio.run(run())
                     self.assertEqual(calls, ["GET"])
@@ -219,8 +226,22 @@ class ProviderInterfaceTests(unittest.TestCase):
                             "a", "recording", reservation.lease_token
                         )
                         transition.assert_not_called()
-                    prepare.assert_called_once_with(
-                        "a", "recording", reservation.lease_token
+                    self.assertEqual(
+                        prepare.call_args_list,
+                        [
+                            unittest.mock.call(
+                                "a", "recording", reservation.lease_token
+                            )
+                        ]
+                        if not failed
+                        else [
+                            unittest.mock.call(
+                                "a", "recording", reservation.lease_token
+                            ),
+                            unittest.mock.call(
+                                "a", "recording", reservation.lease_token
+                            ),
+                        ],
                     )
 
 
@@ -287,7 +308,12 @@ class ProviderQuotaPostgresTests(unittest.TestCase):
             tuple(self.before_namespace),
         )
         obj = self.c.exec_driver_sql("SELECT * FROM vervfy_storage.objects").one()
-        self.assertEqual(tuple(obj)[:-1], tuple(self.before_object))
+        # Later migrations append provider/inventory metadata columns. Compare
+        # the original allocation columns without treating those additions as
+        # a mutation of the pre-existing object.
+        self.assertEqual(
+            tuple(obj)[: len(self.before_object)], tuple(self.before_object)
+        )
         self.assertEqual(obj.provider_id, "supabase")
         self.assertEqual(self.account_snapshot(self.c), self.before_accounts)
         self.assertFalse(
