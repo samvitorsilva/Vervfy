@@ -198,10 +198,17 @@ def test_upload_accounts_exact_size_before_io_and_holds_ambiguous_failure(
     source.write_bytes(b"synthetic")
     events = []
     reservation = storage_lifecycle.Reservation("id", "path", "token")
-    monkeypatch.setattr(storage_lifecycle, "local_storage_selected", lambda: False)
+    import audio_store
 
-    def reserve(user, kind, ext, size):
+    monkeypatch.setattr(storage_lifecycle, "local_storage_selected", lambda: False)
+    monkeypatch.setattr(audio_store, "require_supabase_storage_available", lambda: None)
+    monkeypatch.setattr(
+        storage_lifecycle, "_reuse_abandoned_reservation", lambda *args: None
+    )
+
+    def reserve(user, kind, ext, size, digest):
         assert (user, kind, ext, size) == ("audit", "staged-audio", "mp3", 9)
+        assert len(digest) == 32
         events.append("charged")
         return reservation
 
@@ -209,18 +216,23 @@ def test_upload_accounts_exact_size_before_io_and_holds_ambiguous_failure(
     monkeypatch.setattr(
         storage_lifecycle, "_advance", lambda u, r, state: events.append(state)
     )
-    monkeypatch.setattr(storage_lifecycle, "_binding", lambda *args: SimpleNamespace(provider_id="supabase"))
-
-    def transfer(factory):
-        assert events == ["charged", "uploading"]
-        raise TimeoutError("synthetic timeout")
-
-    monkeypatch.setattr(storage_lifecycle, "_run", transfer)
+    monkeypatch.setattr(
+        storage_lifecycle, "_binding", lambda *args: SimpleNamespace(provider_id="supabase")
+    )
+    monkeypatch.setattr(
+        storage_lifecycle, "get_provider",
+        lambda _: SimpleNamespace(upload_verified=lambda *args: (
+            events.append("provider-io"), (_ for _ in ()).throw(TimeoutError("synthetic timeout"))
+        )),
+    )
+    monkeypatch.setattr(
+        storage_lifecycle, "_reconcile_supabase_object", lambda *args: "unavailable"
+    )
     with pytest.raises(TimeoutError):
         storage_lifecycle.upload_file(
             "audit", "staged-audio", str(source), "audio/mpeg", "mp3"
         )
-    assert events == ["charged", "uploading", "hold"]
+    assert events == ["charged", "uploading", "provider-io", "hold"]
 
 
 def test_reservation_failure_prevents_storage_io(tmp_path, monkeypatch):
@@ -342,7 +354,13 @@ def test_actual_reservation_failure_never_reaches_provider(
     session.bind.dialect.name = "postgresql"
     session.__enter__.return_value = session
     monkeypatch.setattr(storage_lifecycle, "tenant_session", lambda _: session)
+    import audio_store
+
     monkeypatch.setattr(storage_lifecycle, "local_storage_selected", lambda: False)
+    monkeypatch.setattr(audio_store, "require_supabase_storage_available", lambda: None)
+    monkeypatch.setattr(
+        storage_lifecycle, "_reuse_abandoned_reservation", lambda *args: None
+    )
     monkeypatch.setattr(storage_lifecycle, "bound_transaction", lambda _: None)
     monkeypatch.setattr(storage_lifecycle, "_validate", lambda *a: None)
     monkeypatch.setattr(storage_lifecycle, "validate_local_session", lambda _: None)
