@@ -68,7 +68,7 @@ def upgrade():
                 );
             END LOOP;
         END
-        $
+        $acl$
     """)
     # The table owner already has implicit table privileges; do not add an
     # explicit ACL entry. SECURITY DEFINER functions execute as this owner.
