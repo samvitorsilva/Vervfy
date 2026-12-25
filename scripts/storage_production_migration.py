@@ -146,6 +146,11 @@ RECORDING_RECOVERY_REVISIONS = (
     ["0055_listening_duration"],
     ["0056_managed_storage_cleanup_gate"],
 )
+LATEST_STORAGE_REVISIONS = (
+    ["0054_b2_track_lookup_requires_live_track"],
+    ["0055_listening_duration"],
+    ["0056_managed_storage_cleanup_gate"],
+)
 UPLOAD_QUEUE_REVISIONS = (
     ["0049_upload_queue_reconciliation"],
     ["0050_upload_retry_backoff"],
@@ -929,7 +934,7 @@ def _check_storage_acl_inventory(
         ["0051_supabase_upload_recon"],
         ["0052_upload_job_access"],
         ["0053_upload_job_worker"],
-        ["0054_b2_track_lookup_requires_live_track"],
+        *LATEST_STORAGE_REVISIONS,
     ):
         replaced_function_access = connection.execute(
             text("""
@@ -982,7 +987,7 @@ def _check_storage_acl_inventory(
     if installed_revision in (
         ["0052_upload_job_access"],
         ["0053_upload_job_worker"],
-        ["0054_b2_track_lookup_requires_live_track"],
+        *LATEST_STORAGE_REVISIONS,
     ):
         try:
             verify_upload_job_processing_acl(
@@ -990,7 +995,7 @@ def _check_storage_acl_inventory(
                 worker_execute=installed_revision == ["0052_upload_job_access"],
             )
             verify_upload_job_role_memberships(connection)
-            if installed_revision in (["0053_upload_job_worker"], ["0054_b2_track_lookup_requires_live_track"]):
+            if installed_revision in (["0053_upload_job_worker"], *LATEST_STORAGE_REVISIONS):
                 connection.exec_driver_sql(
                     "SET LOCAL ROLE vervfy_storage_lifecycle_owner"
                 )
@@ -1008,7 +1013,7 @@ def _check_storage_acl_inventory(
     if installed_revision in (
         ["0052_upload_job_access"],
         ["0053_upload_job_worker"],
-        ["0054_b2_track_lookup_requires_live_track"],
+        *LATEST_STORAGE_REVISIONS,
     ):
         direct_access = connection.execute(
             text("""
@@ -1062,7 +1067,7 @@ def _check_storage_acl_inventory(
             """),
             {"signatures": list(UPLOAD_JOB_ACCESS_SIGNATURES)},
         ).mappings().all()
-        is_0053 = installed_revision in (["0053_upload_job_worker"], ["0054_b2_track_lookup_requires_live_track"])
+        is_0053 = installed_revision in (["0053_upload_job_worker"], *LATEST_STORAGE_REVISIONS)
         expected = {
             **{
                 "vervfy_storage." + signature: (True, False)
@@ -1130,7 +1135,7 @@ def _check_storage_acl_inventory(
         allowed.add((owner, "FUNCTION", "vervfy_storage.claim_recording(p_content text, p_title text, p_artist text, p_duration double precision)", "EXECUTE", False))
         for privilege in ("SELECT", "INSERT"):
             allowed.add((owner, "TABLE", "vervfy_storage.recording_claims", privilege, False))
-    if installed_revision in (["0053_upload_job_worker"], ["0054_b2_track_lookup_requires_live_track"]):
+    if installed_revision in (["0053_upload_job_worker"], *LATEST_STORAGE_REVISIONS):
         for privilege in (
             "DELETE",
             "INSERT",
@@ -1279,7 +1284,7 @@ def _check_storage_acl_inventory(
         ["0051_supabase_upload_recon"],
         ["0052_upload_job_access"],
         ["0053_upload_job_worker"],
-        ["0054_b2_track_lookup_requires_live_track"],
+        *LATEST_STORAGE_REVISIONS,
     ):
         for privilege in ("SELECT", "UPDATE"):
             allowed.add(
@@ -1294,7 +1299,7 @@ def _check_storage_acl_inventory(
     if installed_revision in (
         ["0052_upload_job_access"],
         ["0053_upload_job_worker"],
-        ["0054_b2_track_lookup_requires_live_track"],
+        *LATEST_STORAGE_REVISIONS,
     ):
         for column in ("filename", "track_id"):
             allowed.add(
@@ -1362,7 +1367,7 @@ def _check_storage_acl_inventory(
         ["0051_supabase_upload_recon"],
         ["0052_upload_job_access"],
         ["0053_upload_job_worker"],
-        ["0054_b2_track_lookup_requires_live_track"],
+        *LATEST_STORAGE_REVISIONS,
     ):
         lifecycle_functions += (
             "reserve_sized_upload_object(p_kind text, p_extension text, p_bytes bigint, p_sha256 text, p_limit bigint)",
@@ -1373,10 +1378,10 @@ def _check_storage_acl_inventory(
     if installed_revision in (
         ["0052_upload_job_access"],
         ["0053_upload_job_worker"],
-        ["0054_b2_track_lookup_requires_live_track"],
+        *LATEST_STORAGE_REVISIONS,
     ):
         lifecycle_functions += UPLOAD_JOB_API_FUNCTIONS + UPLOAD_JOB_WORKER_FUNCTIONS
-    if installed_revision in (["0053_upload_job_worker"], ["0054_b2_track_lookup_requires_live_track"]):
+    if installed_revision in (["0053_upload_job_worker"], *LATEST_STORAGE_REVISIONS):
         lifecycle_functions += (
             "assert_upload_jobs_available()",
             "guard_upload_jobs_write()",
@@ -1420,7 +1425,7 @@ def _check_storage_acl_inventory(
             allowed.add(
                 (worker, "FUNCTION", f"vervfy_storage.{signature}", "EXECUTE", False)
             )
-    if installed_revision in (["0053_upload_job_worker"], ["0054_b2_track_lookup_requires_live_track"]):
+    if installed_revision in (["0053_upload_job_worker"], *LATEST_STORAGE_REVISIONS):
         allowed.update(
             {
                 (owner, "FUNCTION", "vervfy_storage.assert_upload_jobs_available()", "EXECUTE", False),
@@ -1457,7 +1462,7 @@ def _check_storage_acl_inventory(
     if installed_revision in QUOTA_REVISIONS:
         for privilege in ("SELECT", "INSERT"):
             effective_allowed.add((owner, "vervfy_storage.recording_claims", privilege))
-    if installed_revision in (["0053_upload_job_worker"], ["0054_b2_track_lookup_requires_live_track"]):
+    if installed_revision in (["0053_upload_job_worker"], *LATEST_STORAGE_REVISIONS):
         for privilege in (
             "SELECT",
             "INSERT",
@@ -1605,7 +1610,7 @@ def _check_storage_acl_inventory(
         ["0051_supabase_upload_recon"],
         ["0052_upload_job_access"],
         ["0053_upload_job_worker"],
-        ["0054_b2_track_lookup_requires_live_track"],
+        *LATEST_STORAGE_REVISIONS,
     ):
         expected_columns.update(
             (owner, "public.upload_jobs.retry_not_before", privilege)
@@ -1614,7 +1619,7 @@ def _check_storage_acl_inventory(
     if installed_revision in (
         ["0052_upload_job_access"],
         ["0053_upload_job_worker"],
-        ["0054_b2_track_lookup_requires_live_track"],
+        *LATEST_STORAGE_REVISIONS,
     ):
         expected_columns.update(
             (owner, f"public.upload_jobs.{column}", "SELECT")
@@ -1792,13 +1797,13 @@ def _check_storage_acl_inventory(
     if installed_revision in (
         ["0052_upload_job_access"],
         ["0053_upload_job_worker"],
-        ["0054_b2_track_lookup_requires_live_track"],
+        *LATEST_STORAGE_REVISIONS,
     ):
         expected_function_access.update(
             ("app_runtime", "vervfy_storage." + signature)
             for signature in UPLOAD_JOB_API_FUNCTIONS + UPLOAD_JOB_WORKER_FUNCTIONS
         )
-    if installed_revision in (["0053_upload_job_worker"], ["0054_b2_track_lookup_requires_live_track"]):
+    if installed_revision in (["0053_upload_job_worker"], *LATEST_STORAGE_REVISIONS):
         expected_function_access.update(
             {
                 (owner, "vervfy_storage.assert_upload_jobs_available()"),
@@ -1811,7 +1816,7 @@ def _check_storage_acl_inventory(
         ["0051_supabase_upload_recon"],
         ["0052_upload_job_access"],
         ["0053_upload_job_worker"],
-        ["0054_b2_track_lookup_requires_live_track"],
+        *LATEST_STORAGE_REVISIONS,
     ):
         expected_function_access.update(
             ("app_runtime", "vervfy_storage." + signature)
@@ -2013,7 +2018,7 @@ def _check_storage_acl_inventory(
     if installed_revision in QUOTA_REVISIONS:
         expected_owned_functions.add("vervfy_storage.claim_recording(p_content text, p_title text, p_artist text, p_duration double precision)")
     expected_owned_relations = set()
-    if installed_revision in (["0053_upload_job_worker"], ["0054_b2_track_lookup_requires_live_track"]):
+    if installed_revision in (["0053_upload_job_worker"], *LATEST_STORAGE_REVISIONS):
         expected_owned_relations.add(
             "vervfy_storage.upload_jobs_maintenance_gate"
         )
