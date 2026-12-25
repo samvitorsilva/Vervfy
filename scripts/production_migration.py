@@ -1879,11 +1879,18 @@ def _verify_upload_maintenance_gate_rls(connection: Connection) -> None:
                    'vervfy_storage.upload_jobs_maintenance_gate',
                    'SELECT,INSERT,UPDATE,DELETE'
                ),
-               pg_catalog.has_table_privilege(
-                   'public',
-                   'vervfy_storage.upload_jobs_maintenance_gate',
-                   'SELECT,INSERT,UPDATE,DELETE'
-               )
+               COALESCE((
+                   SELECT bool_or(
+                       acl.grantee=0
+                       AND acl.privilege_type IN ('SELECT','INSERT','UPDATE','DELETE')
+                   )
+                   FROM pg_catalog.aclexplode(
+                       COALESCE(
+                           relation.relacl,
+                           pg_catalog.acldefault('r'::"char", relation.relowner)
+                       )
+                   ) AS acl
+               ),false)
         FROM pg_catalog.pg_class AS relation
         JOIN pg_catalog.pg_namespace AS namespace
           ON namespace.oid=relation.relnamespace
