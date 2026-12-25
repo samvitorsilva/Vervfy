@@ -1864,6 +1864,65 @@ def preflight(
     return None
 
 
+def _verify_upload_maintenance_gate_rls(connection: Connection) -> None:
+    state = connection.execute(text("""
+        SELECT relation.relrowsecurity,
+               relation.relforcerowsecurity,
+               pg_catalog.pg_get_userbyid(relation.relowner),
+               pg_catalog.has_table_privilege(
+                   'app_runtime',
+                   'vervfy_storage.upload_jobs_maintenance_gate',
+                   'SELECT,INSERT,UPDATE,DELETE'
+               ),
+               pg_catalog.has_table_privilege(
+                   'storage_cleanup_worker',
+                   'vervfy_storage.upload_jobs_maintenance_gate',
+                   'SELECT,INSERT,UPDATE,DELETE'
+               ),
+               pg_catalog.has_table_privilege(
+                   'public',
+                   'vervfy_storage.upload_jobs_maintenance_gate',
+                   'SELECT,INSERT,UPDATE,DELETE'
+               )
+        FROM pg_catalog.pg_class AS relation
+        JOIN pg_catalog.pg_namespace AS namespace
+          ON namespace.oid=relation.relnamespace
+        WHERE namespace.nspname='vervfy_storage'
+          AND relation.relname='upload_jobs_maintenance_gate'
+          AND relation.relkind='r'
+    """)).one_or_none()
+    expected = (
+        True, True, "vervfy_storage_lifecycle_owner", False, False, False,
+    )
+    if state is None or tuple(state) != expected:
+        raise MigrationBlocked(
+            "Upload-job maintenance gate must have forced RLS, owner-only "
+            "ownership, and no direct runtime/worker/public table grants"
+        )
+
+    policies = connection.execute(text("""
+        SELECT policy.policyname,
+               array_agg(role_name::text ORDER BY role_name::text),
+               policy.qual,
+               policy.with_check
+        FROM pg_catalog.pg_policies AS policy
+        CROSS JOIN LATERAL unnest(policy.roles) AS role_name
+        WHERE policy.schemaname='vervfy_storage'
+          AND policy.tablename='upload_jobs_maintenance_gate'
+        GROUP BY policy.policyname, policy.qual, policy.with_check
+    """)).all()
+    if len(policies) != 1 or tuple(policies[0]) != (
+        "upload_jobs_maintenance_gate_owner",
+        ["vervfy_storage_lifecycle_owner"],
+        "true",
+        "true",
+    ):
+        raise MigrationBlocked(
+            "Upload-job maintenance gate RLS policy differs from the exact "
+            "owner-only policy"
+        )
+
+
 def _engine(target: ProductionTarget):
     return create_engine(target.url, poolclass=NullPool, pool_pre_ping=True)
 
@@ -2085,6 +2144,8 @@ def run_upgrade(
                     )
                 elif target_revision == TRACK_LOOKUP_TARGET_REVISION:
                     _verify_b2_track_lookup_postflight(connection)
+                elif target_revision == MAINTENANCE_GATE_RLS_TARGET_REVISION:
+                    _verify_upload_maintenance_gate_rls(connection)
             if writer_gate_active:
                 connection.commit()
                 unlocked = connection.execute(
