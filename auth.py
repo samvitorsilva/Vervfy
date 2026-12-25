@@ -99,7 +99,7 @@ class RequestThrottle:
                     _INCREMENT_WINDOW_SCRIPT, 1, redis_key, window_seconds
                 ))
             except redis.RedisError as exc:
-                raise RuntimeError("rate-limit backend unavailable") from exc
+                raise RateLimitBackendUnavailable("rate-limit backend unavailable") from None
 
         with self._lock:
             count, expires_at = self._local.get(key, (0, now))
@@ -132,7 +132,7 @@ class RequestThrottle:
             try:
                 self._redis.delete(f"vervfy:ratelimit:{key}")
             except redis.RedisError as exc:
-                raise RuntimeError("rate-limit backend unavailable") from exc
+                raise RateLimitBackendUnavailable("rate-limit backend unavailable") from None
             return
         with self._lock:
             self._local.pop(key, None)
