@@ -24,7 +24,7 @@ def _adapter(monkeypatch, handler):
     )
     transport = httpx.MockTransport(handler)
 
-    def client(_binding, *, verification_only=False):
+    def client(_binding, *, verification_only=False, timeout=None):
         return httpx.AsyncClient(
             base_url=_binding.endpoint + "/storage/v1",
             transport=transport,
