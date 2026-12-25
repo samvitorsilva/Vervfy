@@ -250,9 +250,22 @@ async def _remote_object_absent(client, binding, path):
     response = await client.head(_url(binding, path))
     if response.status_code == 200:
         return False
-    # Match supabase-js StorageFileApi.exists(): 400 and 404 mean no object.
-    if response.status_code in {400, 404}:
+    if response.status_code == 404:
         return True
+    if response.status_code == 400:
+        # Supabase uses HTTP 400 for its structured not_found response, but
+        # other 400s (bad request, invalid object URL) must fail closed.
+        try:
+            payload = json.loads(await response.aread())
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            payload = {}
+        if (
+            isinstance(payload, dict)
+            and payload.get("statusCode") in {"404", 404}
+            and payload.get("error") == "not_found"
+        ):
+            return True
+        raise audio_store.StorageError("Storage absence verification failed")
     if _transient_provider_status(response.status_code):
         raise _RetryableProviderResponse("Temporary storage provider response")
     raise audio_store.StorageError("Storage absence verification failed")
