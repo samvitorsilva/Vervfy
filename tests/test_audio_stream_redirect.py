@@ -39,6 +39,12 @@ class FakeLibrary:
     def audio_info(self, track_id: str):
         return self.info if track_id == "track-id" else None
 
+    def read_range(self, track_id: str, start: int, end: int) -> bytes:
+        if track_id != "track-id":
+            raise FileNotFoundError(track_id)
+        data, _filename = self.audio_bytes(track_id)
+        return data[start : end + 1]
+
     def list_tracks(self):
         return [self.track]
 
