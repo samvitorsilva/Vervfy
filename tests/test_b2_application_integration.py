@@ -879,7 +879,7 @@ def test_normal_upload_and_seek_during_402(tmp_path, monkeypatch):
 
     engine = create_engine(f"sqlite:///{tmp_path}/library.db")
     Base.metadata.create_all(engine)
-    sessions = sessionmaker(engine)
+    sessions = sessionmaker(engine, info={"tenant_id": "a"})
     with sessions.begin() as db:
         db.add(User(id="a", username="a", username_key="a", password_hash="test", created_at=1))
     monkeypatch.setattr("library.tenant_session", lambda owner: sessions())
