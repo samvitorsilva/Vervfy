@@ -204,12 +204,13 @@ class CleanupWorker:
 def main() -> None:
     # Import configuration only after this script's repository path is available.
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-    import db
     import storage_lifecycle
+    import upload_queue
 
     binding = storage_lifecycle.configured_binding()
+    sessions = upload_queue.worker_session_factory()
     storage = storage_lifecycle.SupabaseStorageDeletionAdapter(binding)
-    worker = CleanupWorker(db.SessionLocal, binding, storage)
+    worker = CleanupWorker(sessions, binding, storage)
     processed = worker.run_once()
     log.info("Cleanup one-shot finished (processed=%s)", processed)
 
