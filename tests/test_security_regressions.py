@@ -151,7 +151,7 @@ class SessionStoreTests(unittest.TestCase):
     def test_logout_remains_idempotent_without_an_active_session(self) -> None:
         request = type("Request", (), {"session": {}, "headers": {}})()
         response = server.logout(request, "stale-token")
-        self.assertEqual(response.status_code, 303)
+        self.assertEqual(response.status_code, 204)
         self.assertEqual(request.session, {})
 
     def test_logout_all_bumps_session_version_and_clears_current_session(self) -> None:
