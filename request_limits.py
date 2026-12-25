@@ -8,10 +8,20 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 
 class RequestSizeLimitMiddleware:
-    def __init__(self, app: ASGIApp, *, audio_bytes: int, image_bytes: int, overhead: int, upload_concurrency: int | None = None):
+    def __init__(
+        self,
+        app: ASGIApp,
+        *,
+        audio_bytes: int,
+        image_bytes: int,
+        overhead: int,
+        artwork_bytes: int = 12 * 1024 * 1024,
+        upload_concurrency: int | None = None,
+    ):
         self.app = app
         self.audio_bytes = audio_bytes
         self.image_bytes = image_bytes
+        self.artwork_bytes = artwork_bytes
         self.overhead = overhead
         if upload_concurrency is None:
             try:
@@ -25,8 +35,14 @@ class RequestSizeLimitMiddleware:
         self.upload_semaphore = asyncio.Semaphore(upload_concurrency)
 
     def limit_for(self, path: str) -> int:
-        if path == "/api/library/upload" or path.startswith(
-            "/api/b2/objects/tracks/"
+        if (
+            path.startswith("/api/b2/objects/tracks/")
+            and path.endswith("/artwork")
+        ):
+            return self.artwork_bytes + self.overhead
+        if path == "/api/library/upload" or (
+            path.startswith("/api/b2/objects/tracks/")
+            and path.endswith("/audio")
         ):
             return self.audio_bytes + self.overhead
         if path in {"/api/account/photo", "/api/artists/photo"} or (
