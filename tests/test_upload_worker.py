@@ -66,11 +66,11 @@ class UploadWorkerCoverTests(unittest.TestCase):
             ),
             patch.object(upload_worker, "Library", return_value=library),
             patch.object(upload_worker, "_complete_artwork", return_value=True),
-            patch.object(upload_worker, "resolve_cover") as resolve_cover,
+            patch.object(upload_worker.audiodb_queue, "lookup_track_cover") as lookup_track_cover,
         ):
             self.assertTrue(upload_worker.process(claim, b2_adapter=b2_adapter))
 
-        resolve_cover.assert_not_called()
+        lookup_track_cover.assert_not_called()
         self.assertIs(
             library.add_upload_file.call_args.kwargs["b2_adapter"], b2_adapter
         )

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import os
 import signal
@@ -20,7 +19,7 @@ import upload_queue
 from artist_images import TheAudioDBQueue
 from auth import RequestThrottle
 from b2_storage import configured_adapter as configured_b2_adapter
-from cover_art import resolve_cover, uploaded_cover
+from cover_art import uploaded_cover
 from db import TrackRecord, User, tenant_session
 from library import Library, StaleUploadOperation
 from observability import configure_logging
