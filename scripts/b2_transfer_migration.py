@@ -39,28 +39,25 @@ B2_TABLES = ("objects", "egress", "track_objects", "artwork_objects")
 def validate_chain():
     script = ScriptDirectory.from_config(Config(str(core.ROOT / "alembic.ini")))
     chain = list(script.walk_revisions())
-    heads = script.get_heads()
-    if (
-        heads == ["0045_recording_upload_recovery"]
-        and chain
-        and chain[0].down_revision == "0044_b2_multi_account_inventory"
-    ):
+    later_revisions = {
+        "0056_managed_storage_cleanup_gate",
+        "0055_listening_duration",
+        "0054_b2_track_lookup_requires_live_track",
+        "0053_upload_job_worker",
+        "0052_upload_job_access",
+        "0051_supabase_upload_recon",
+        "0050_upload_retry_backoff",
+        "0049_upload_queue_reconciliation",
+        "0048_track_cover_cache_reader",
+        "0047_recording_claim_guards",
+        "0046_account_rls_remediation",
+        "0045_recording_upload_recovery",
+        "0044_b2_multi_account_inventory",
+        "0043_read_track_artwork_holds",
+    }
+    while chain and chain[0].revision in later_revisions:
         chain = chain[1:]
-        heads = ["0044_b2_multi_account_inventory"]
-    if (
-        heads == ["0044_b2_multi_account_inventory"]
-        and chain
-        and chain[0].down_revision == "0043_read_track_artwork_holds"
-    ):
-        chain = chain[1:]
-        heads = ["0043_read_track_artwork_holds"]
-    if (
-        heads == ["0043_read_track_artwork_holds"]
-        and chain
-        and chain[0].down_revision == TARGET
-    ):
-        chain = chain[1:]
-        heads = [TARGET]
+    heads = [chain[0].revision] if chain else []
     if heads != [TARGET] or len(chain) != 42:
         raise core.MigrationBlocked("Local history must end at reviewed 0042")
     by_revision = {revision.revision: revision.down_revision for revision in chain}
