@@ -432,6 +432,9 @@ class B2MockTests(unittest.TestCase):
     def test_external_worker_admission_authorizes_without_direct_egress_charge(self):
         object_id = self.uploaded()
         values = self.lease(object_id)
+        self.ledger.charges.clear()
+        self.ledger.charge_purposes.clear()
+        self.client.get_object.reset_mock()
         before_gets = self.client.get_object.call_count
 
         admission = self.adapter.authorize_external_content(
@@ -455,6 +458,7 @@ class B2MockTests(unittest.TestCase):
         values = self.lease(object_id)
         self.ledger.charges.clear()
         self.ledger.charge_purposes.clear()
+        self.client.get_object.reset_mock()
 
         with self.assertRaises(B2Error):
             self.adapter.authorize_external_content("another-account", object_id, **values)
@@ -480,6 +484,9 @@ class B2MockTests(unittest.TestCase):
     def test_external_worker_admission_rejects_offline_purpose(self):
         object_id = self.uploaded()
         values = self.lease(object_id, purpose="offline")
+        self.ledger.charges.clear()
+        self.ledger.charge_purposes.clear()
+        self.client.get_object.reset_mock()
 
         with self.assertRaises(B2Error):
             self.adapter.authorize_external_content(
