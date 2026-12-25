@@ -25,9 +25,9 @@ def upgrade():
     op.execute(f"REVOKE ALL ON SCHEMA {SCHEMA} FROM PUBLIC")
     op.execute(f"GRANT USAGE,CREATE ON SCHEMA {SCHEMA} TO {OWNER}")
     op.execute(f"GRANT USAGE ON SCHEMA {SCHEMA} TO {APP_RUNTIME}")
-    # The SECURITY DEFINER owner reads the shared cache; keep direct cache
-    # access unavailable to app_runtime and all exposed client roles.
-    op.execute(f"GRANT SELECT ON TABLE public.track_cover_cache TO {OWNER}")
+    # 0046 already grants this dedicated definer owner SELECT on the shared
+    # cache. Do not recreate that ACL here: its grantor is part of the reviewed
+    # privilege boundary.
     op.execute(f"SET LOCAL ROLE {OWNER}")
     op.execute(f"""
         CREATE FUNCTION {SCHEMA}.track_covers_for_keys(p_keys text[])
@@ -55,11 +55,11 @@ def upgrade():
         END
         $$;
     """)
-    op.execute("RESET ROLE")
-    op.execute(f"REVOKE CREATE ON SCHEMA {SCHEMA} FROM {OWNER}")
     exposed = ", ".join(EXPOSED_ROLES)
     op.execute(f"REVOKE ALL ON FUNCTION {SIGNATURE} FROM PUBLIC,{exposed}")
     op.execute(f"GRANT EXECUTE ON FUNCTION {SIGNATURE} TO {APP_RUNTIME}")
+    op.execute("RESET ROLE")
+    op.execute(f"REVOKE CREATE ON SCHEMA {SCHEMA} FROM {OWNER}")
 
     verification = bind.execute(sa.text("""
         SELECT
