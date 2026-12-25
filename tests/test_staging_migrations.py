@@ -3903,6 +3903,9 @@ class UploadMaintenanceGateRlsMigrationTests(unittest.TestCase):
             state = connection.execute(sa.text("""
                 SELECT relation.relrowsecurity, relation.relforcerowsecurity,
                        pg_catalog.pg_get_userbyid(relation.relowner),
+                       (SELECT role.rolsuper OR role.rolbypassrls
+                        FROM pg_catalog.pg_roles AS role
+                        WHERE role.rolname='vervfy_storage_lifecycle_owner'),
                        pg_catalog.has_table_privilege(
                            'app_runtime',
                            'vervfy_storage.upload_jobs_maintenance_gate',
@@ -3933,7 +3936,7 @@ class UploadMaintenanceGateRlsMigrationTests(unittest.TestCase):
             """)).one()
             self.assertEqual(tuple(state), (
                 True, True, "vervfy_storage_lifecycle_owner",
-                False, False, False,
+                False, False, False, False,
             ))
             policy = connection.execute(sa.text("""
                 SELECT roles.rolname, policy.qual, policy.with_check
