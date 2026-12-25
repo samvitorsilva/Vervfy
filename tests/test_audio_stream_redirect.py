@@ -182,6 +182,7 @@ class TrackAudioRedirectTests(unittest.TestCase):
     def test_trial_legacy_stream_never_migrates_even_with_writers_enabled(self) -> None:
         self.library.info.storage_path = None
         self.library.audio_bytes = lambda _id: (b"0123456789", "test.mp3")
+        self.library.read_range = MagicMock(side_effect=lambda _id, start, end: b"0123456789"[start : end + 1])
         with patch.dict(os.environ, {"VERVFY_ENVIRONMENT": "test", "VERVFY_AUDIO_SECURITY_HARDENING": "1", "VERVFY_STORAGE_WRITES_PAUSED": "0"}), patch.object(server.audio_store, "create_audio_lease") as signer:
             response = self.client.get("/api/tracks/track-id/stream", headers={"Range": "bytes=2-5"})
         self.assertEqual(response.status_code, 206)
