@@ -55,6 +55,14 @@ class UploadBoundaryTests(unittest.TestCase):
             os.environ.get("VERVFY_ASYNC_UPLOADS", "0").strip(), "1"
         )
 
+    def test_audio_upload_rejects_executable_double_extension(self):
+        with patch.object(server, "_queue_staged_upload") as queue:
+            response = self.client.post("/api/library/upload", files={
+                "file": ("song.php.mp3", b"not audio", "audio/mpeg"),
+            })
+        self.assertEqual(response.status_code, 400)
+        queue.assert_not_called()
+
     def test_lyrics_gate_requires_authentication(self):
         server.app.dependency_overrides.pop(server.require_api_user)
         self.assertEqual(self.client.get("/api/lyrics/authorize").status_code, 401)
