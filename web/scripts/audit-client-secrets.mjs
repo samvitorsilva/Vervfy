@@ -3,6 +3,7 @@ import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 
 const privilegedName = /(?:SECRET|SERVICE[_-]?(?:ROLE|KEY)|ADMIN[_-]?KEY|DATABASE_URL|REDIS_URL|PASSWORD|PRIVATE_KEY|AUDIODB_API_KEY)/i;
+const credentialPattern = /-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----|postgres(?:ql)?(?:\\+psycopg)?:\\/\\/[^\\s"']+:[^\\s"']+@|(?:sb_secret_[A-Za-z0-9_-]{16,}|sk_live_[A-Za-z0-9_-]{16,}|sk-proj-[A-Za-z0-9_-]{16,}|sk-ant-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|xox[baprs]-[A-Za-z0-9-]{20,}|AKIA[0-9A-Z]{16})/;
 const secrets = new Set(Object.entries(process.env)
   .filter(([key, value]) => privilegedName.test(key) && value && value.length >= 12)
   .map(([, value]) => value));
@@ -48,6 +49,12 @@ async function scan(directory) {
     }
   }
 }
-for (const directory of [".next/static", ".next/server/app", "public", "src"]) await scan(directory);
+for (const directory of [".next/static", ".next/server/app", "public", "src"]) {
+  try {
+    await scan(directory);
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+  }
+}
 console.log(JSON.stringify({ inspected, sourceMaps, environmentFiles, configuredPrivilegedValues: secrets.size, findings }, null, 2));
 if (findings.length) process.exitCode = 1;
