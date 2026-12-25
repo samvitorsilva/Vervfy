@@ -453,6 +453,8 @@ class B2MockTests(unittest.TestCase):
     def test_external_worker_admission_rejects_wrong_owner_without_charge(self):
         object_id = self.uploaded()
         values = self.lease(object_id)
+        self.ledger.charges.clear()
+        self.ledger.charge_purposes.clear()
 
         with self.assertRaises(B2Error):
             self.adapter.authorize_external_content("another-account", object_id, **values)
@@ -480,7 +482,9 @@ class B2MockTests(unittest.TestCase):
         values = self.lease(object_id, purpose="offline")
 
         with self.assertRaises(B2Error):
-            self.adapter.authorize_external_content("a", object_id, **values)
+            self.adapter.authorize_external_content(
+                "a", object_id, **values, range_header="bytes=0-3"
+            )
 
         self.assertEqual(self.ledger.charges, [])
         self.client.get_object.assert_not_called()
