@@ -15,14 +15,24 @@ Supabase object deletion. Browser offline cleanup follows API success.
 
 Physical production deletion remains disabled:
 
-- `scripts/storage_cleanup_worker.py` refuses to run; there is no authorized
-  production storage deleter.
-- Migration 0033 revokes `claim_next_cleanup()` execution from the runtime,
-  cleanup capability and worker roles. Do not restore those grants.
-- The immutable namespace has `physical_cleanup_enabled=false`, enforced by a
-  database constraint. Do not alter that constraint or binding.
-- `audio_store.delete`, `delete_quietly`, and nonempty `delete_many` refuse
-  physical deletion. Legacy and unverified objects remain held for review.
+- The one-shot `scripts/storage_cleanup_worker.py` and exact-path
+  `SupabaseStorageDeletionAdapter` are implemented in the working branch.
+  The worker defaults off and requires both explicit process opt-in and a
+  production namespace check.
+- Migration 0033 revoked `claim_next_cleanup()` from runtime, cleanup and
+  worker roles. The new 0056 migration restores that capability to
+  `storage_cleanup_worker` only; `app_runtime` and
+  `vervfy_storage_cleanup` remain unable to claim jobs.
+- Migration 0056 adds a separate `cleanup_gate`, created closed. The old
+  immutable namespace flag remains `physical_cleanup_enabled=false`; its
+  constraint and binding are not changed. Only `vervfy_prod_migrator` can
+  toggle the separate gate.
+- Migration 0056 has passed the isolated PostgreSQL migration and ACL tests,
+  but it has **not** been applied to production. The gate has not been opened,
+  the worker has not been deployed or run, and no production object has been
+  physically deleted.
+- `audio_store.delete`, `delete_quietly`, and nonempty `delete_many` remain
+  fail-closed. Legacy and unverified objects remain held for review.
 
 Cleanup obligations intentionally survive account-record deletion. Do not purge
 those obligations or mistake their presence for an incomplete account-row delete.
@@ -89,7 +99,7 @@ those obligations or mistake their presence for an incomplete account-row delete
    object paths using an appropriately authorized read-only database check.
    Expect pending or held obligations, not physical absence. Supabase objects
    may remain indefinitely while cleanup is disabled. Do not delete them,
-   restore claim grants, browse the bucket, or run a production cleanup worker.
+   manually restore claim grants, browse the bucket, or run a production cleanup worker.
    A profile photo is stored in the account row, not a Supabase object.
 6. In the isolated browser profile, inspect only the synthetic account's
    `offlineTracks` records. The test account's record must be gone and the
@@ -161,6 +171,6 @@ remote I/O, credentials and effective ACLs, monitoring, retained manual-review
 jobs, legacy ownership reconciliation, and a narrowly scoped synthetic canary.
 PostgreSQL concurrency/RLS tests must actually pass first. A remote provider
 cannot participate atomically in the database transaction; an expired request
-must not be treated as confirmed completion. Do not add a production adapter,
-change grants/constraints, migrate production, or enable a worker as part of this
-local rehearsal.
+must not be treated as confirmed completion. Do not deploy the adapter, apply
+migration 0056, open the cleanup gate, or run the production worker as part of
+this local rehearsal.

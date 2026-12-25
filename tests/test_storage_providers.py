@@ -77,6 +77,9 @@ class ProviderInterfaceTests(unittest.TestCase):
                 patch.object(lifecycle, "local_storage_selected", return_value=False),
                 patch.object(lifecycle, "require_storage_writes_enabled"),
                 patch.object(
+                    lifecycle, "_reuse_abandoned_reservation", return_value=None
+                ),
+                patch.object(
                     lifecycle, "_reserve", return_value=reservation
                 ) as reserve,
                 patch.object(lifecycle, "_advance") as advance,
@@ -90,7 +93,7 @@ class ProviderInterfaceTests(unittest.TestCase):
                     lifecycle.upload_file(
                         "a", "audio", source.name, "audio/mpeg", "mp3"
                     )
-            reserve.assert_called_once_with("a", "audio", "mp3", 9)
+            reserve.assert_called_once_with("a", "audio", "mp3", 9, hashlib.sha256(b"synthetic").digest())
             self.assertEqual(
                 [call.args[2] for call in advance.call_args_list], ["uploading", "hold"]
             )
@@ -154,7 +157,11 @@ class ProviderInterfaceTests(unittest.TestCase):
                 if scenario == "rejected":
                     with self.assertRaises(audio_store.StorageError):
                         asyncio.run(run())
-                    self.assertEqual(calls, ["GET", "POST", "GET"])
+                    self.assertEqual(
+                        calls,
+                        (["GET", "POST", "GET"] * lifecycle.TRANSFER_MAX_ATTEMPTS)
+                        + ["GET"],
+                    )
                 elif scenario == "existing":
                     asyncio.run(run())
                     self.assertEqual(calls, ["GET"])
@@ -219,8 +226,22 @@ class ProviderInterfaceTests(unittest.TestCase):
                             "a", "recording", reservation.lease_token
                         )
                         transition.assert_not_called()
-                    prepare.assert_called_once_with(
-                        "a", "recording", reservation.lease_token
+                    self.assertEqual(
+                        prepare.call_args_list,
+                        [
+                            unittest.mock.call(
+                                "a", "recording", reservation.lease_token
+                            )
+                        ]
+                        if not failed
+                        else [
+                            unittest.mock.call(
+                                "a", "recording", reservation.lease_token
+                            ),
+                            unittest.mock.call(
+                                "a", "recording", reservation.lease_token
+                            ),
+                        ],
                     )
 
 
@@ -287,7 +308,12 @@ class ProviderQuotaPostgresTests(unittest.TestCase):
             tuple(self.before_namespace),
         )
         obj = self.c.exec_driver_sql("SELECT * FROM vervfy_storage.objects").one()
-        self.assertEqual(tuple(obj)[:-1], tuple(self.before_object))
+        # Later migrations append provider/inventory metadata columns. Compare
+        # the original allocation columns without treating those additions as
+        # a mutation of the pre-existing object.
+        self.assertEqual(
+            tuple(obj)[: len(self.before_object)], tuple(self.before_object)
+        )
         self.assertEqual(obj.provider_id, "supabase")
         self.assertEqual(self.account_snapshot(self.c), self.before_accounts)
         self.assertFalse(
@@ -295,11 +321,29 @@ class ProviderQuotaPostgresTests(unittest.TestCase):
                 "SELECT physical_cleanup_enabled FROM vervfy_storage.namespaces"
             ).scalar_one()
         )
-        self.assertFalse(
+        self.assertTrue(
             self.c.exec_driver_sql(
                 "SELECT has_function_privilege('storage_cleanup_worker','vervfy_storage.claim_next_cleanup()','EXECUTE')"
             ).scalar_one()
         )
+        self.assertFalse(
+            self.c.exec_driver_sql(
+                "SELECT has_function_privilege('app_runtime','vervfy_storage.claim_next_cleanup()','EXECUTE')"
+            ).scalar_one()
+        )
+        self.assertFalse(
+            self.c.exec_driver_sql(
+                "SELECT has_function_privilege('vervfy_storage_cleanup','vervfy_storage.claim_next_cleanup()','EXECUTE')"
+            ).scalar_one()
+        )
+        with self.c.begin_nested():
+            self.c.exec_driver_sql("SET LOCAL ROLE vervfy_storage_lifecycle_owner")
+            self.assertFalse(
+                self.c.exec_driver_sql(
+                    "SELECT vervfy_storage.cleanup_gate_is_open()"
+                ).scalar_one()
+            )
+            self.c.exec_driver_sql("RESET ROLE")
         self.denied("UPDATE vervfy_storage.namespaces SET provider_id='supabase'")
         self.denied("UPDATE vervfy_storage.objects SET provider_id='b2'")
 

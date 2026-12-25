@@ -21,6 +21,12 @@ SPEC.loader.exec_module(RUNNER)
 OWNER = "vervfy_storage_lifecycle_owner"
 EXECUTOR = "vervfy_storage_cleanup"
 WORKER = "storage_cleanup_worker"
+CLEANUP_GATE_REVISION = "0056_managed_storage_cleanup_gate"
+CLEANUP_GATE_FUNCTIONS = (
+    "cleanup_gate_is_open()",
+    "cleanup_enabled(p_id uuid, p_environment text, p_endpoint text, p_bucket text)",
+    "set_cleanup_enabled(p_enabled boolean)",
+)
 
 OWNER_FUNCTIONS = (
     "guard_namespace()",
@@ -128,6 +134,23 @@ def inventory_connection(
         acl(OWNER, "FUNCTION", f"vervfy_storage.{signature}", "EXECUTE")
         for signature in OWNER_FUNCTIONS
     )
+    if revision == CLEANUP_GATE_REVISION:
+        rows.extend(
+            acl(OWNER, "FUNCTION", f"vervfy_storage.{signature}", "EXECUTE")
+            for signature in CLEANUP_GATE_FUNCTIONS
+        )
+        rows.extend(
+            acl(OWNER, "TABLE", "vervfy_storage.cleanup_gate", privilege)
+            for privilege in ("SELECT", "UPDATE")
+        )
+        rows.append(acl(WORKER, "SCHEMA", "vervfy_storage", "USAGE"))
+        rows.extend(
+            acl(WORKER, "FUNCTION", "vervfy_storage." + signature, "EXECUTE")
+            for signature in (
+                "claim_next_cleanup()",
+                "cleanup_enabled(p_id uuid, p_environment text, p_endpoint text, p_bucket text)",
+            )
+        )
     if has_revision(RUNNER.RECORDING_RECOVERY_REVISIONS):
         rows.append(
             acl(
@@ -161,8 +184,9 @@ def inventory_connection(
     rows.extend(
         acl(EXECUTOR, "FUNCTION", f"vervfy_storage.{signature}", "EXECUTE")
         for signature in EXECUTOR_FUNCTIONS
+        if not (revision == CLEANUP_GATE_REVISION and signature == "claim_next_cleanup()")
     )
-    if revision in ("0052_upload_job_access", "0053_upload_job_worker", "0054_b2_track_lookup_requires_live_track", "0055_listening_duration"):
+    if revision in ("0052_upload_job_access", "0053_upload_job_worker", "0054_b2_track_lookup_requires_live_track", "0055_listening_duration", "0056_managed_storage_cleanup_gate"):
         rows.extend(
             acl(OWNER, "FUNCTION", f"vervfy_storage.{signature}", "EXECUTE")
             for signature in (
@@ -202,6 +226,22 @@ def inventory_connection(
         )
         for signature in OWNER_FUNCTIONS
     ]
+    if revision == CLEANUP_GATE_REVISION:
+        ownership.extend(
+            SimpleNamespace(
+                role_name=OWNER,
+                object_type="FUNCTION",
+                object_name=f"vervfy_storage.{signature}",
+            )
+            for signature in CLEANUP_GATE_FUNCTIONS
+        )
+        ownership.append(
+            SimpleNamespace(
+                role_name=OWNER,
+                object_type="TABLE",
+                object_name="vervfy_storage.cleanup_gate",
+            )
+        )
     if has_revision(RUNNER.RECORDING_RECOVERY_REVISIONS):
         ownership.append(
             SimpleNamespace(
@@ -211,7 +251,7 @@ def inventory_connection(
             )
         )
     ownership.extend(extra_owner)
-    if revision in ("0053_upload_job_worker", "0054_b2_track_lookup_requires_live_track", "0055_listening_duration"):
+    if revision in ("0053_upload_job_worker", "0054_b2_track_lookup_requires_live_track", "0055_listening_duration", "0056_managed_storage_cleanup_gate"):
         ownership.append(
             SimpleNamespace(
                 role_name=OWNER,
@@ -345,6 +385,9 @@ def inventory_connection(
         "0051_supabase_upload_recon",
         "0052_upload_job_access",
         "0053_upload_job_worker",
+        "0054_b2_track_lookup_requires_live_track",
+        "0055_listening_duration",
+        CLEANUP_GATE_REVISION,
     ):
         reconciliation_access = MagicMock()
         reconciliation_rows = {
@@ -366,7 +409,7 @@ def inventory_connection(
             for signature, row in reconciliation_rows.items()
         ]
         calls[2:2] = [reconciliation_access]
-    if revision in ("0052_upload_job_access", "0053_upload_job_worker", "0054_b2_track_lookup_requires_live_track", "0055_listening_duration"):
+    if revision in ("0052_upload_job_access", "0053_upload_job_worker", "0054_b2_track_lookup_requires_live_track", "0055_listening_duration", "0056_managed_storage_cleanup_gate"):
         worker_execute = revision == "0052_upload_job_access"
         function_acl = MagicMock()
         function_acl.mappings.return_value.all.return_value = [
@@ -399,7 +442,7 @@ def inventory_connection(
         membership_paths = MagicMock()
         membership_paths.mappings.return_value.all.return_value = []
         security_calls = [function_acl, direct_memberships, membership_paths]
-        if revision in ("0053_upload_job_worker", "0054_b2_track_lookup_requires_live_track", "0055_listening_duration"):
+        if revision in ("0053_upload_job_worker", "0054_b2_track_lookup_requires_live_track", "0055_listening_duration", "0056_managed_storage_cleanup_gate"):
             gate_functions = MagicMock()
             gate_functions.mappings.return_value.all.return_value = [
                 {
@@ -450,7 +493,7 @@ def inventory_connection(
                 [gate_functions, trigger, gate_state, gate_table_acl]
             )
         calls[3:3] = security_calls
-    if revision in ("0052_upload_job_access", "0053_upload_job_worker", "0054_b2_track_lookup_requires_live_track", "0055_listening_duration"):
+    if revision in ("0052_upload_job_access", "0053_upload_job_worker", "0054_b2_track_lookup_requires_live_track", "0055_listening_duration", "0056_managed_storage_cleanup_gate"):
         direct_access = MagicMock()
         direct_access.one.return_value = SimpleNamespace(
             runtime_table_access=upload_job_direct_access[0],
@@ -498,7 +541,7 @@ def inventory_connection(
             3
             + (
                 4
-                if revision in ("0053_upload_job_worker", "0054_b2_track_lookup_requires_live_track", "0055_listening_duration")
+                if revision in ("0053_upload_job_worker", "0054_b2_track_lookup_requires_live_track", "0055_listening_duration", "0056_managed_storage_cleanup_gate")
                 else 0
             )
         )
@@ -511,18 +554,21 @@ def inventory_connection(
                 "0051_supabase_upload_recon",
                 "0052_upload_job_access",
                 "0053_upload_job_worker",
+                "0054_b2_track_lookup_requires_live_track",
+                "0055_listening_duration",
+                CLEANUP_GATE_REVISION,
             )
             else 0
         ) + (
             2
-            if revision in ("0052_upload_job_access", "0053_upload_job_worker", "0054_b2_track_lookup_requires_live_track", "0055_listening_duration")
+            if revision in ("0052_upload_job_access", "0053_upload_job_worker", "0054_b2_track_lookup_requires_live_track", "0055_listening_duration", "0056_managed_storage_cleanup_gate")
             else 0
         ) + (
             3
-            if revision in ("0052_upload_job_access", "0053_upload_job_worker", "0054_b2_track_lookup_requires_live_track", "0055_listening_duration")
+            if revision in ("0052_upload_job_access", "0053_upload_job_worker", "0054_b2_track_lookup_requires_live_track", "0055_listening_duration", "0056_managed_storage_cleanup_gate")
             else 0
         ) + (
-            4 if revision in ("0053_upload_job_worker", "0054_b2_track_lookup_requires_live_track", "0055_listening_duration") else 0
+            4 if revision in ("0053_upload_job_worker", "0054_b2_track_lookup_requires_live_track", "0055_listening_duration", "0056_managed_storage_cleanup_gate") else 0
         )
         calls[6 + offset : 6 + offset] = [
             runtime_functions,
@@ -546,6 +592,25 @@ def check(connection):
 class StorageAclInventoryTests(unittest.TestCase):
     def test_accepts_exact_reviewed_storage_acl_inventory(self):
         check(inventory_connection())
+
+    def test_accepts_0056_separately_gated_cleanup_worker_access(self):
+        check(inventory_connection(revision=CLEANUP_GATE_REVISION))
+
+    def test_0056_rejects_worker_access_to_cleanup_activation(self):
+        with self.assertRaisesRegex(RuntimeError, "Unexpected direct storage capability ACL"):
+            check(
+                inventory_connection(
+                    revision=CLEANUP_GATE_REVISION,
+                    extra_acl=(
+                        acl(
+                            WORKER,
+                            "FUNCTION",
+                            "vervfy_storage.set_cleanup_enabled(p_enabled boolean)",
+                            "EXECUTE",
+                        ),
+                    ),
+                )
+            )
 
     def test_accepts_0052_function_only_upload_job_access(self):
         check(inventory_connection(revision="0052_upload_job_access"))

@@ -17,6 +17,7 @@ import redis
 from redis.backoff import NoBackoff
 from redis.retry import Retry
 from sqlalchemy import create_engine, text
+from sqlalchemy.orm import sessionmaker
 from sqlalchemy.engine import URL, make_url
 from sqlalchemy.exc import ArgumentError
 
@@ -386,6 +387,16 @@ def _worker_database_engine():
         pool_timeout=5,
         hide_parameters=True,
         connect_args=connect_args,
+    )
+
+
+def worker_session_factory():
+    """Create sessions using the dedicated storage_cleanup_worker login."""
+    validate_worker_database_configuration()
+    return sessionmaker(
+        bind=_worker_database_engine(),
+        autoflush=False,
+        expire_on_commit=False,
     )
 
 

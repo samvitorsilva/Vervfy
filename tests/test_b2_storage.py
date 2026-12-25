@@ -433,6 +433,7 @@ class B2MockTests(unittest.TestCase):
         object_id = self.uploaded()
         values = self.lease(object_id)
         before_gets = self.client.get_object.call_count
+        before_charges = list(self.ledger.charges)
 
         admission = self.adapter.authorize_external_content(
             "a", object_id, **values, range_header="bytes=2-5"
@@ -446,19 +447,20 @@ class B2MockTests(unittest.TestCase):
         self.assertEqual(admission["range"], [2, 5])
         self.assertEqual(admission["content_length"], 4)
         self.assertEqual(admission["status"], 206)
-        self.assertEqual(self.ledger.charges, [])
-        self.assertEqual(self.ledger.charge_purposes, [])
+        self.assertEqual(self.ledger.charges, before_charges)
         self.assertEqual(self.client.get_object.call_count, before_gets)
 
     def test_external_worker_admission_rejects_wrong_owner_without_charge(self):
         object_id = self.uploaded()
         values = self.lease(object_id)
+        before_charges = list(self.ledger.charges)
+        before_gets = self.client.get_object.call_count
 
         with self.assertRaises(B2Error):
             self.adapter.authorize_external_content("another-account", object_id, **values)
 
-        self.assertEqual(self.ledger.charges, [])
-        self.client.get_object.assert_not_called()
+        self.assertEqual(self.ledger.charges, before_charges)
+        self.assertEqual(self.client.get_object.call_count, before_gets)
 
     def test_external_worker_admission_caps_ranges_before_fetch(self):
         data = b"x" * (MAX_PLAYBACK_RANGE_BYTES * 4)
@@ -475,15 +477,23 @@ class B2MockTests(unittest.TestCase):
         self.assertEqual(self.ledger.charges, [])
         self.client.get_object.assert_not_called()
 
-    def test_external_worker_admission_rejects_offline_purpose(self):
+    def test_external_worker_admission_allows_complete_offline_object_only(self):
         object_id = self.uploaded()
         values = self.lease(object_id, purpose="offline")
+        before_charges = list(self.ledger.charges)
+        before_gets = self.client.get_object.call_count
+
+        admission = self.adapter.authorize_external_content("a", object_id, **values)
+        self.assertEqual(admission["range"], None)
+        self.assertEqual(admission["status"], 200)
+        self.assertEqual(admission["content_length"], len(DATA))
 
         with self.assertRaises(B2Error):
-            self.adapter.authorize_external_content("a", object_id, **values)
-
-        self.assertEqual(self.ledger.charges, [])
-        self.client.get_object.assert_not_called()
+            self.adapter.authorize_external_content(
+                "a", object_id, **values, range_header="bytes=0-2"
+            )
+        self.assertEqual(self.ledger.charges, before_charges)
+        self.assertEqual(self.client.get_object.call_count, before_gets)
 
     def test_repeat_full_playback_uses_version_pinned_cache(self):
         object_id = self.uploaded()
@@ -566,7 +576,7 @@ class B2MockTests(unittest.TestCase):
             patch.object(server.session_store, "revoke") as revoke,
         ):
             response = server.logout(request)
-        self.assertEqual(response.status_code, 303)
+        self.assertEqual(response.status_code, 204)
         revoke.assert_called_once_with("logout-session")
         self.assertEqual(self.adapter._playback_cache_bytes, 0)
 

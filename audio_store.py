@@ -86,17 +86,31 @@ def _scrub(text: str) -> str:
 
 
 def _wrap_errors(fn):
-    """Network problems (bad URL, DNS, timeout...) surface as StorageError, not a bare 500."""
+    """Normalize provider errors and emit credential-safe operation telemetry."""
 
     @functools.wraps(fn)
     def inner(*args, **kwargs):
         try:
             return fn(*args, **kwargs)
         except StorageError as exc:
+            logging.getLogger("vervfy.audio_store").warning(
+                "Storage operation failed",
+                extra={
+                    "event": "storage_operation_failed",
+                    "operation": fn.__name__,
+                    "error_type": type(exc).__name__,
+                },
+            )
             raise type(exc)(_scrub(str(exc))[:300]) from None
         except (httpx.HTTPError, httpx.InvalidURL, ValueError, OSError) as exc:  # ValueError covers UnicodeError
-            # Exception chains are logged by callers: never retain raw network
-            # errors, which can include credentials, signed URLs or response data.
+            logging.getLogger("vervfy.audio_store").warning(
+                "Storage operation failed",
+                extra={
+                    "event": "storage_operation_failed",
+                    "operation": fn.__name__,
+                    "error_type": type(exc).__name__,
+                },
+            )
             raise StorageError(f"Storage request failed ({type(exc).__name__})") from None
 
     return inner

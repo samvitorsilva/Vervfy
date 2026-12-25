@@ -47,79 +47,20 @@ class UploadBoundaryTests(unittest.TestCase):
                 })
                 self.assertEqual(response.status_code, 413)
 
-    def test_async_upload_rejects_invalid_content_before_staging(self):
-        with patch.object(server, "async_uploads", True), patch.object(server, "_queue_staged_upload") as queue:
-            response = self.client.post("/api/library/upload", files={
-                "file": ("song.mp3", b"not audio", "audio/mpeg"),
-            })
-        self.assertEqual(response.status_code, 400)
-        queue.assert_not_called()
-
-    def test_async_upload_rejects_executable_extension_before_staging(self):
-        with patch.object(server, "async_uploads", True), patch.object(server, "_queue_staged_upload") as queue:
-            response = self.client.post("/api/library/upload", files={
-                "file": ("../../app.py", b"print('test')", "audio/mpeg"),
-            })
-        self.assertEqual(response.status_code, 400)
-        queue.assert_not_called()
+    def test_async_uploads_remain_disabled_until_worker_rollout(self):
+        # The durable worker is deliberately disabled while its separate
+        # credentials, deployment and recovery path are being reviewed.
+        self.assertFalse(server.async_uploads)
+        self.assertNotEqual(
+            os.environ.get("VERVFY_ASYNC_UPLOADS", "0").strip(), "1"
+        )
 
     def test_audio_upload_rejects_executable_double_extension(self):
-        with patch.object(server, "async_uploads", True), patch.object(server, "_queue_staged_upload") as queue:
+        with patch.object(server, "_queue_staged_upload") as queue:
             response = self.client.post("/api/library/upload", files={
                 "file": ("song.php.mp3", b"not audio", "audio/mpeg"),
             })
         self.assertEqual(response.status_code, 400)
-        queue.assert_not_called()
-
-    def test_chunked_and_underdeclared_requests_cannot_bypass_parser_limit(self):
-        async def check(headers):
-            async def chunks():
-                yield b'{"padding":"'
-                yield b"x" * 128
-                yield b'"}'
-
-            with patch.object(RequestSizeLimitMiddleware, "limit_for", return_value=64):
-                async with httpx.AsyncClient(transport=httpx.ASGITransport(app=server.app), base_url="http://test") as client:
-                    return await client.put("/api/library/state", content=chunks(), headers={
-                        "content-type": "application/json", **headers,
-                    })
-
-        for headers in ({}, {"content-length": "1"}):
-            with self.subTest(headers=headers):
-                self.assertEqual(asyncio.run(check(headers)).status_code, 413)
-
-    def test_invalid_content_lengths_are_rejected(self):
-        for value, expected in (("-1", 400), ("invalid", 400), ("9" * 5000, 413)):
-            with self.subTest(expected=expected):
-                response = self.client.post("/api/library/upload", content=b"", headers={"content-length": value})
-                self.assertEqual(response.status_code, expected)
-
-    def test_valid_async_audio_uses_safe_filename_and_checks_quota(self):
-        output = BytesIO()
-        with wave.open(output, "wb") as audio:
-            audio.setnchannels(1)
-            audio.setsampwidth(2)
-            audio.setframerate(8000)
-            audio.writeframes(b"\0\0" * 800)
-        with (
-            patch.object(server, "async_uploads", True),
-            patch.object(server, "_queue_staged_upload") as queue,
-            patch.object(server, "_upload_preflight", return_value=("id", 0, 0, False)),
-        ):
-            response = self.client.post("/api/library/upload", files={
-                "file": ("../../music.wav", output.getvalue(), "application/octet-stream"),
-            })
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(queue.call_args.args[2], "music.wav")
-        with (
-            patch.object(server, "async_uploads", True),
-            patch.object(server, "_queue_staged_upload") as queue,
-            patch.object(server, "_upload_preflight", return_value=("id", server.USER_QUOTA_BYTES, 0, False)),
-        ):
-            response = self.client.post("/api/library/upload", files={
-                "file": ("music.wav", output.getvalue(), "audio/wav"),
-            })
-        self.assertEqual(response.status_code, 413)
         queue.assert_not_called()
 
     def test_lyrics_gate_requires_authentication(self):

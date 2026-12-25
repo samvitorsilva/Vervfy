@@ -701,7 +701,7 @@ class B2ApplicationIntegrationTests(unittest.TestCase):
                 key: values[0]
                 for key, values in parse_qs(urlsplit(offline_lease["url"]).query).items()
             }
-            request.scope["headers"] = []
+            request = self.request(app, session)
             offline_admission = admission_route.endpoint(
                 object_id=str(object_id),
                 expires=int(offline_params["expires"]),
@@ -717,7 +717,8 @@ class B2ApplicationIntegrationTests(unittest.TestCase):
             self.assertEqual(offline_payload["content_length"], len(DATA))
             self.assertEqual(self.adapter.admissions[-1], ("a", len(DATA), "offline"))
 
-            request.scope["headers"] = [(b"range", b"bytes=0-3")]
+            partial_scope = dict(request.scope, headers=[(b"range", b"bytes=0-3")])
+            partial_request = Request(partial_scope)
             with self.assertRaises(HTTPException) as partial_offline:
                 admission_route.endpoint(
                     object_id=str(object_id),
@@ -725,7 +726,7 @@ class B2ApplicationIntegrationTests(unittest.TestCase):
                     purpose=offline_params["purpose"],
                     signature=offline_params["signature"],
                     session=offline_params["session"],
-                    request=request,
+                    request=partial_request,
                     user={"id": "a"},
                 )
             self.assertEqual(partial_offline.exception.status_code, 416)
@@ -742,7 +743,9 @@ class B2ApplicationIntegrationTests(unittest.TestCase):
                 user={"id": "a"},
             )
         self.assertEqual(revoked.exception.status_code, 403)
-        self.assertEqual(len(self.adapter.admissions), 1)
+        # Playback and complete-object offline admissions succeeded; the revoked
+        # follow-up must not add a third provider admission.
+        self.assertEqual(len(self.adapter.admissions), 2)
 
     def test_upload_quota_error_is_http_413_and_never_hidden_as_provider_failure(self):
         track_id = hashlib.sha256(DATA).hexdigest()
@@ -880,7 +883,15 @@ def test_normal_upload_and_seek_during_402(tmp_path, monkeypatch):
     sessions = sessionmaker(engine)
     with sessions.begin() as db:
         db.add(User(id="a", username="a", username_key="a", password_hash="test", created_at=1))
-    monkeypatch.setattr("library.tenant_session", lambda owner: sessions())
+    from contextlib import contextmanager
+
+    @contextmanager
+    def tenant_session(owner):
+        with sessions() as session:
+            session.info["tenant_id"] = owner
+            yield session
+
+    monkeypatch.setattr("library.tenant_session", tenant_session)
     monkeypatch.setenv("VERVFY_B2_ENABLED", "1")
     monkeypatch.setenv("VERVFY_B2_ACCOUNT_ALLOWLIST", "a")
     monkeypatch.setattr(server, "async_uploads", True)
@@ -890,6 +901,10 @@ def test_normal_upload_and_seek_during_402(tmp_path, monkeypatch):
     monkeypatch.setattr(server.audio_store, "enabled", lambda: True)
     monkeypatch.setattr(server, "_require_private_upload_storage", Mock(side_effect=server.audio_store.SupabaseStoragePaymentRequired("402")))
     monkeypatch.setattr("storage_lifecycle.retained_bytes", lambda owner: 0)
+    monkeypatch.setattr(
+        "storage_lifecycle.retained_bytes_for_session",
+        lambda owner, session: 0,
+    )
     monkeypatch.setattr(Library, "_read_metadata_path", lambda *args: ("Song","Artist","Album",1,make_placeholder_cover("Song"),False))
     adapter = SyntheticAdapter()
     digest = hashlib.sha256(DATA).hexdigest()

@@ -1,5 +1,6 @@
 """Synthetic regressions; these do not claim PostgreSQL RLS/concurrency proof."""
 
+import hashlib
 import os
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -200,11 +201,13 @@ def test_upload_accounts_exact_size_before_io_and_holds_ambiguous_failure(
     reservation = storage_lifecycle.Reservation("id", "path", "token")
     monkeypatch.setattr(storage_lifecycle, "local_storage_selected", lambda: False)
 
-    def reserve(user, kind, ext, size):
+    def reserve(user, kind, ext, size, digest):
         assert (user, kind, ext, size) == ("audit", "staged-audio", "mp3", 9)
+        assert digest == hashlib.sha256(b"synthetic").digest()
         events.append("charged")
         return reservation
 
+    monkeypatch.setattr(storage_lifecycle, "_reuse_abandoned_reservation", lambda *args: None)
     monkeypatch.setattr(storage_lifecycle, "_reserve", reserve)
     monkeypatch.setattr(
         storage_lifecycle, "_advance", lambda u, r, state: events.append(state)
@@ -342,6 +345,7 @@ def test_actual_reservation_failure_never_reaches_provider(
     session.bind.dialect.name = "postgresql"
     session.__enter__.return_value = session
     monkeypatch.setattr(storage_lifecycle, "tenant_session", lambda _: session)
+    monkeypatch.setattr(storage_lifecycle, "_reuse_abandoned_reservation", lambda *args: None)
     monkeypatch.setattr(storage_lifecycle, "local_storage_selected", lambda: False)
     monkeypatch.setattr(storage_lifecycle, "bound_transaction", lambda _: None)
     monkeypatch.setattr(storage_lifecycle, "_validate", lambda *a: None)

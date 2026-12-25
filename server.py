@@ -172,6 +172,22 @@ async def database_error_response(request: Request, exc: SQLAlchemyError):
     return JSONResponse({"detail": "Database temporarily unavailable"}, status_code=503)
 
 
+async def rate_limit_backend_error_response(
+    request: Request, exc: auth.RateLimitBackendUnavailable
+):
+    request_id = getattr(getattr(request, "state", None), "request_id", None)
+    return JSONResponse(
+        {"detail": "Rate-limit service temporarily unavailable", "request_id": request_id},
+        status_code=503,
+        headers={"Retry-After": "5", "Cache-Control": "no-store"},
+    )
+
+
+app.add_exception_handler(
+    auth.RateLimitBackendUnavailable, rate_limit_backend_error_response
+)
+
+
 def require_storage_writes_enabled() -> None:
     try:
         storage_lifecycle.require_storage_writes_enabled()
@@ -3521,21 +3537,18 @@ def _queue_staged_upload(
                 created_at=time.time(),
             ))
             session.commit()
-        upload_queue.enqueue(job_id, user_id)
+        try:
+            upload_queue.enqueue(job_id, user_id)
+        except redis.RedisError:
+            # PostgreSQL is the durable queue of record. A Redis hint failure
+            # must not invalidate an already committed job; recovery scans pending
+            # rows independently of Redis.
+            log.warning("Upload job remains pending; PostgreSQL will recover it")
     except storage_lifecycle.RetainedStorageQuotaExceeded:
         raise HTTPException(status_code=413, detail="Retained storage quota reached") from None
     except Exception as exc:
-        try:
-            with tenant_session(user_id) as session:
-                job = session.get(UploadJob, job_id)
-                if job:
-                    job.status = "failed"
-                    job.error = "Upload could not be added to the processing queue."
-                    session.commit()
-        except Exception:
-            log.exception("could not mark staged upload as failed")
-        log.exception("could not queue upload")
-        raise HTTPException(status_code=503, detail="Upload queue is unavailable") from exc
+        log.exception("could not stage upload")
+        raise HTTPException(status_code=503, detail="Upload could not be staged") from exc
 
 
 def _upload_preflight(library: Library, path: str) -> tuple[str, int, int, bool]:
@@ -4113,6 +4126,54 @@ def health(user=Depends(require_api_user)) -> dict:
 def healthz() -> Response:
     # Public, no auth, no database: only keeps the service awake.
     return Response(content="ok", media_type="text/plain", headers={"Cache-Control": "no-store"})
+
+
+@app.api_route("/readyz", methods=["GET", "HEAD"], include_in_schema=False)
+def readyz() -> Response:
+    """Readiness probe: verify database and production dependencies without exposing details."""
+    logger = logging.getLogger("vervfy")
+    try:
+        with engine.connect() as connection:
+            connection.exec_driver_sql("SELECT 1")
+    except Exception as exc:
+        logger.warning(
+            "Readiness check failed",
+            extra={
+                "event": "readiness_failed",
+                "component": "database",
+                "error_type": type(exc).__name__,
+            },
+        )
+        return JSONResponse({"ok": False}, status_code=503)
+
+    if is_production:
+        try:
+            request_throttle.check_backend()
+        except auth.RateLimitBackendUnavailable as exc:
+            logger.warning(
+                "Readiness check failed",
+                extra={
+                    "event": "readiness_failed",
+                    "component": "redis",
+                    "error_type": type(exc).__name__,
+                },
+            )
+            return JSONResponse({"ok": False}, status_code=503)
+
+        storage_status = getattr(app.state, "supabase_storage_status", "unverified")
+        if storage_status not in {"verified", "not_configured"}:
+            logger.warning(
+                "Readiness check failed",
+                extra={
+                    "event": "readiness_failed",
+                    "component": "storage",
+                    "storage_status": storage_status,
+                },
+            )
+            return JSONResponse({"ok": False}, status_code=503)
+
+    logger.info("Readiness check passed", extra={"event": "readiness_passed"})
+    return JSONResponse({"ok": True}, status_code=200)
 
 
 @app.get("/api/library/state")

@@ -44,6 +44,7 @@ def validate_b2_migration_chain() -> None:
         "0053_upload_job_worker",
         "0054_b2_track_lookup_requires_live_track",
         "0055_listening_duration",
+        "0056_managed_storage_cleanup_gate",
         "0052_upload_job_access",
         "0051_supabase_upload_recon",
         "0050_upload_retry_backoff",

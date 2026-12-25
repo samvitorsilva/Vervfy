@@ -78,10 +78,25 @@ class B2ProductionMigrationPostgresTests(unittest.TestCase):
             # These Data API roles exist in Supabase, but not in initdb.
             for role in ("anon", "authenticated", "service_role"):
                 bypass = "BYPASSRLS" if role == "service_role" else "NOBYPASSRLS"
-                connection.exec_driver_sql(
-                    f"CREATE ROLE {role} NOLOGIN INHERIT NOSUPERUSER "
-                    f"{bypass} NOCREATEDB NOCREATEROLE NOREPLICATION"
-                )
+                exists = connection.execute(
+                    sa.text(
+                        "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname=:role)"
+                    ),
+                    {"role": role},
+                ).scalar_one()
+                if not exists:
+                    connection.exec_driver_sql(
+                        f"CREATE ROLE {role} NOLOGIN INHERIT NOSUPERUSER "
+                        f"{bypass} NOCREATEDB NOCREATEROLE NOREPLICATION"
+                    )
+                else:
+                    # Another disposable migration fixture may have seeded the
+                    # shared role with different attributes; normalize only this
+                    # isolated PostgreSQL cluster before asserting the catalog.
+                    connection.exec_driver_sql(
+                        f"ALTER ROLE {role} NOLOGIN INHERIT NOSUPERUSER "
+                        f"{bypass} NOCREATEDB NOCREATEROLE NOREPLICATION"
+                    )
                 connection.exec_driver_sql(f"GRANT USAGE ON SCHEMA public TO {role}")
             attributes = connection.exec_driver_sql("""
                 SELECT rolname,rolcanlogin,rolinherit,rolsuper,rolbypassrls,
