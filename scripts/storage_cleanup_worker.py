@@ -1,10 +1,20 @@
-"""Cleanup worker disabled until physical Storage deletion is reviewed."""
+"""One-shot, lease-fenced managed Storage cleanup worker.
+
+The worker remains opt-in and requires a separately reviewed database grant and
+namespace activation. A claim is committed before provider I/O; completion/retry
+uses a fresh transaction and the claim token.
+"""
 
 from __future__ import annotations
 
 import logging
+import os
+import sys
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Protocol
+
+from sqlalchemy import text
 
 log = logging.getLogger("vervfy.storage_cleanup_worker")
 
@@ -27,7 +37,7 @@ class CleanupStorageFailure(RuntimeError):
 
 class IdempotentStorage(Protocol):
     def delete_if_present(self, path: str) -> None:
-        """Return only after absence is confirmed."""
+        """Return only after provider-side absence is independently confirmed."""
 
 
 @dataclass(frozen=True)
@@ -39,25 +49,164 @@ class CleanupClaim:
 
 class CleanupWorker:
     def __init__(self, sessions, binding, storage: IdempotentStorage):
-        if storage is None:
-            raise ValueError("An explicit cleanup storage adapter is required")
-
+        if not callable(sessions):
+            raise ValueError("A database session factory is required")
+        if binding is None or storage is None:
+            raise ValueError("Explicit namespace binding and storage adapter required")
         self.sessions = sessions
         self.binding = binding
         self.storage = storage
 
-    def run_once(self) -> bool:
-        raise RuntimeError(
-            "Physical storage cleanup is disabled; "
-            "no production Storage deleter is authorized"
+    @staticmethod
+    def _enabled() -> bool:
+        return os.environ.get("VERVFY_PHYSICAL_STORAGE_CLEANUP", "").strip() == "1"
+
+    def _assert_database_and_namespace(self, session) -> None:
+        if session.bind.dialect.name != "postgresql":
+            raise RuntimeError("Cleanup requires PostgreSQL")
+        identity = session.execute(
+            text("SELECT current_user, current_database()")
+        ).one()
+        if identity.current_user != "storage_cleanup_worker":
+            raise RuntimeError("Cleanup requires the dedicated worker database role")
+        if (
+            self.binding.environment != "production"
+            or os.environ.get("VERVFY_ENVIRONMENT", "").strip() != "production"
+        ):
+            raise RuntimeError("Cleanup is restricted to the bound production namespace")
+        namespace = session.execute(
+            text("""
+                SELECT namespace_id, environment, endpoint, bucket,
+                       physical_cleanup_enabled
+                FROM vervfy_storage.namespaces
+                WHERE id=1
+            """)
+        ).one_or_none()
+        expected = (
+            self.binding.namespace_id,
+            self.binding.environment,
+            self.binding.endpoint,
+            self.binding.bucket,
+            True,
         )
+        if namespace is None or tuple(namespace) != expected:
+            raise RuntimeError("Physical cleanup namespace is not explicitly enabled")
+
+    def _claim(self) -> CleanupClaim | None:
+        with self.sessions() as session:
+            self._assert_database_and_namespace(session)
+            row = session.execute(
+                text("""
+                    SELECT object_id, object_path, claim_token
+                    FROM vervfy_storage.claim_next_cleanup()
+                """)
+            ).one_or_none()
+            if row is None:
+                session.commit()
+                return None
+            claim = CleanupClaim(
+                object_id=str(row.object_id),
+                path=row.object_path,
+                token=str(row.claim_token),
+            )
+            # The boundary validates the exact namespace/path while the claim
+            # transaction is still open. Commit before any network operation.
+            from storage_namespace import ManagedStorageBoundary
+
+            ManagedStorageBoundary(session.connection(), self.binding).validate(
+                claim.path
+            )
+            session.commit()
+            return claim
+
+    @staticmethod
+    def _failure_code(error: Exception) -> str:
+        code = getattr(error, "code", None)
+        if code in FAILURE_CODES:
+            return code
+        if isinstance(error, TimeoutError) or "deadline" in str(error).lower():
+            return "storage_timeout"
+        return "storage_unknown"
+
+    def _record_failure(self, claim: CleanupClaim, code: str) -> bool:
+        with self.sessions() as session:
+            completed = session.execute(
+                text("""
+                    SELECT vervfy_storage.retry_cleanup(
+                        CAST(:object_id AS uuid), CAST(:claim_token AS uuid), :error_code
+                    )
+                """),
+                {
+                    "object_id": claim.object_id,
+                    "claim_token": claim.token,
+                    "error_code": code,
+                },
+            ).scalar_one()
+            session.commit()
+            return bool(completed)
+
+    def _record_success(self, claim: CleanupClaim) -> bool:
+        with self.sessions() as session:
+            completed = session.execute(
+                text("""
+                    SELECT vervfy_storage.complete_cleanup(
+                        CAST(:object_id AS uuid), CAST(:claim_token AS uuid)
+                    )
+                """),
+                {
+                    "object_id": claim.object_id,
+                    "claim_token": claim.token,
+                },
+            ).scalar_one()
+            session.commit()
+            return bool(completed)
+
+    def run_once(self) -> bool:
+        if not self._enabled():
+            raise RuntimeError(
+                "Physical storage cleanup is disabled; "
+                "set VERVFY_PHYSICAL_STORAGE_CLEANUP=1 only after reviewed activation"
+            )
+
+        claim = self._claim()
+        if claim is None:
+            return False
+
+        # No database session or row lock is held during provider network I/O.
+        try:
+            self.storage.delete_if_present(claim.path)
+        except Exception as exc:
+            code = self._failure_code(exc)
+            if not self._record_failure(claim, code):
+                log.warning(
+                    "Cleanup failure could not be recorded because its lease expired"
+                )
+                return False
+            log.warning("Managed Storage cleanup attempt deferred (%s)", code)
+            return True
+
+        if not self._record_success(claim):
+            # Provider absence is confirmed, but an expired/stale token must never
+            # complete another worker's lease. A later retry is idempotent.
+            log.warning(
+                "Storage object is absent but cleanup completion lease was stale"
+            )
+            return False
+        log.info("Managed Storage cleanup completed")
+        return True
 
 
 def main() -> None:
-    raise RuntimeError(
-        "Physical storage cleanup is disabled; "
-        "no production Storage deleter is available"
-    )
+    # Import configuration only after this script's repository path is available.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    import db
+    import storage_lifecycle
+
+    binding = storage_lifecycle.configured_binding()
+    storage = storage_lifecycle.SupabaseStorageDeletionAdapter(binding)
+    worker = CleanupWorker(db.SessionLocal, binding, storage)
+    processed = worker.run_once()
+    log.info("Cleanup one-shot finished (processed=%s)", processed)
 
 
 if __name__ == "__main__":
