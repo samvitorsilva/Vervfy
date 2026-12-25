@@ -1112,6 +1112,8 @@ def _check_storage_acl_inventory(
     for object_name in ("vervfy_storage", "public"):
         allowed.add((owner, "SCHEMA", object_name, "USAGE", False))
     allowed.add((executor, "SCHEMA", "vervfy_storage", "USAGE", False))
+    if installed_revision == ["0056_managed_storage_cleanup_gate"]:
+        allowed.add((worker, "SCHEMA", "vervfy_storage", "USAGE", False))
 
     for table, privileges in {
         "vervfy_storage.namespaces": ("SELECT",),
@@ -1121,6 +1123,9 @@ def _check_storage_acl_inventory(
         for privilege in privileges:
             allowed.add((owner, "TABLE", table, privilege, False))
 
+    if installed_revision == ["0056_managed_storage_cleanup_gate"]:
+        for privilege in ("SELECT", "UPDATE"):
+            allowed.add((owner, "TABLE", "vervfy_storage.cleanup_gate", privilege, False))
     if installed_revision in QUOTA_REVISIONS:
         allowed.add((owner, "FUNCTION", "vervfy_storage.claim_recording(p_content text, p_title text, p_artist text, p_duration double precision)", "EXECUTE", False))
         for privilege in ("SELECT", "INSERT"):
@@ -1326,6 +1331,12 @@ def _check_storage_acl_inventory(
         "complete_cleanup(p_object uuid, p_token uuid)",
         "retry_cleanup(p_object uuid, p_token uuid, p_error_code text)",
     )
+    if installed_revision == ["0056_managed_storage_cleanup_gate"]:
+        lifecycle_functions += (
+            "cleanup_gate_is_open()",
+            "cleanup_enabled(p_id uuid, p_environment text, p_endpoint text, p_bucket text)",
+            "set_cleanup_enabled(p_enabled boolean)",
+        )
     if quota_aware:
         lifecycle_functions += (
             "reserve_sized_object(p_kind text, p_extension text, p_bytes bigint, p_limit bigint)",
@@ -1378,12 +1389,23 @@ def _check_storage_acl_inventory(
 
     executor_functions = (
         "claim_cleanup(p_object uuid)",
-        "claim_next_cleanup()",
+        *(
+            ("claim_next_cleanup()",)
+            if installed_revision != ["0056_managed_storage_cleanup_gate"]
+            else ()
+        ),
         "complete_cleanup(p_object uuid, p_token uuid)",
         "retire_candidate(p_object uuid)",
         "retry_cleanup(p_object uuid, p_token uuid, p_error_code text)",
         "validate_namespace(p_id uuid, p_environment text, p_endpoint text, p_bucket text)",
     )
+    if installed_revision == ["0056_managed_storage_cleanup_gate"]:
+        allowed.update(
+            {
+                (worker, "FUNCTION", "vervfy_storage.claim_next_cleanup()", "EXECUTE", False),
+                (worker, "FUNCTION", "vervfy_storage.cleanup_enabled(p_id uuid, p_environment text, p_endpoint text, p_bucket text)", "EXECUTE", False),
+            }
+        )
     for signature in executor_functions:
         allowed.add(
             (executor, "FUNCTION", f"vervfy_storage.{signature}", "EXECUTE", False)
@@ -1456,6 +1478,11 @@ def _check_storage_acl_inventory(
         "vervfy_storage.namespaces": ("SELECT",),
         "vervfy_storage.objects": ("SELECT", "INSERT", "UPDATE"),
         "vervfy_storage.cleanup_jobs": ("SELECT", "INSERT", "UPDATE"),
+        **(
+            {"vervfy_storage.cleanup_gate": ("SELECT", "UPDATE")}
+            if installed_revision == ["0056_managed_storage_cleanup_gate"]
+            else {}
+        ),
         "public.users": ("SELECT",),
         "public.tracks": ("SELECT",),
         "public.artist_photos": ("SELECT",),
@@ -1668,6 +1695,13 @@ def _check_storage_acl_inventory(
         for role in (executor, worker)
         for signature in executor_functions
     }
+    if installed_revision == ["0056_managed_storage_cleanup_gate"]:
+        expected_function_access.update(
+            {
+                (worker, "vervfy_storage.claim_next_cleanup()"),
+                (worker, "vervfy_storage.cleanup_enabled(p_id uuid, p_environment text, p_endpoint text, p_bucket text)"),
+            }
+        )
     if b2_runtime_api:
         expected_function_access.update(
             (owner, "vervfy_b2." + signature)
