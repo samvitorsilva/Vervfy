@@ -16,6 +16,10 @@ def upgrade():
     if bind.dialect.name != "postgresql":
         return
 
+    # The table is owned by the lifecycle role, not the migration login.
+    # Perform DDL as that exact owner; this is the same guarded role boundary
+    # used when the table and its SECURITY DEFINER routines were created.
+    op.execute("SET LOCAL ROLE " + OWNER)
     op.execute(
         "ALTER TABLE vervfy_storage.upload_jobs_maintenance_gate "
         "ENABLE ROW LEVEL SECURITY"
@@ -42,6 +46,7 @@ def upgrade():
     """)
     # The table owner already has implicit table privileges; do not add an
     # explicit ACL entry. SECURITY DEFINER functions execute as this owner.
+    op.execute("RESET ROLE")
 
 
 def downgrade():
