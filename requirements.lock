@@ -21,9 +21,9 @@ anyio==4.14.2 \
     #   httpx2
     #   starlette
     #   watchfiles
-authlib==1.9.2 \
-    --hash=sha256:4a39f59fa7b94160859cc447514caf199e133b7ca64a351fb4065bf5006d5a40 \
-    --hash=sha256:83271024b7d3b9992f0d928abd87c5f6e89cfb5aaada294972b860aa807ddafc
+authlib==1.9.12 \
+    --hash=sha256:a280b16ca395aedf037c8e0137349f2302369a8f0b07b66cf184c9b10f7108e0 \
+    --hash=sha256:b963a6dec9d0412ec1566432083d2772c7b06e6fc617192043381a031386b44e
     # via -r requirements.txt
 bcrypt==5.0.0 \
     --hash=sha256:046ad6db88edb3c5ece4369af997938fb1c19d6a699b9c1b27b0db432faae4c4 \

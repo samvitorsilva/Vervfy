@@ -76,6 +76,8 @@ class ProviderInterfaceTests(unittest.TestCase):
             with (
                 patch.object(lifecycle, "local_storage_selected", return_value=False),
                 patch.object(lifecycle, "require_storage_writes_enabled"),
+                patch.object(audio_store, "require_supabase_storage_available"),
+                patch.object(lifecycle, "_reuse_abandoned_reservation", return_value=None),
                 patch.object(
                     lifecycle, "_reserve", return_value=reservation
                 ) as reserve,
@@ -90,7 +92,9 @@ class ProviderInterfaceTests(unittest.TestCase):
                     lifecycle.upload_file(
                         "a", "audio", source.name, "audio/mpeg", "mp3"
                     )
-            reserve.assert_called_once_with("a", "audio", "mp3", 9)
+            reserve.assert_called_once_with(
+                "a", "audio", "mp3", 9, hashlib.sha256(b"synthetic").digest()
+            )
             self.assertEqual(
                 [call.args[2] for call in advance.call_args_list], ["uploading", "hold"]
             )
@@ -154,7 +158,10 @@ class ProviderInterfaceTests(unittest.TestCase):
                 if scenario == "rejected":
                     with self.assertRaises(audio_store.StorageError):
                         asyncio.run(run())
-                    self.assertEqual(calls, ["GET", "POST", "GET"])
+                    self.assertEqual(
+                        calls,
+                        ["GET", "POST", "GET"] * 3 + ["GET"],
+                    )
                 elif scenario == "existing":
                     asyncio.run(run())
                     self.assertEqual(calls, ["GET"])
@@ -219,7 +226,10 @@ class ProviderInterfaceTests(unittest.TestCase):
                             "a", "recording", reservation.lease_token
                         )
                         transition.assert_not_called()
-                    prepare.assert_called_once_with(
+                    self.assertEqual(
+                        prepare.call_count, 2 if failed else 1
+                    )
+                    prepare.assert_called_with(
                         "a", "recording", reservation.lease_token
                     )
 
@@ -287,7 +297,7 @@ class ProviderQuotaPostgresTests(unittest.TestCase):
             tuple(self.before_namespace),
         )
         obj = self.c.exec_driver_sql("SELECT * FROM vervfy_storage.objects").one()
-        self.assertEqual(tuple(obj)[:-1], tuple(self.before_object))
+        self.assertEqual(tuple(obj)[: len(self.before_object)], tuple(self.before_object))
         self.assertEqual(obj.provider_id, "supabase")
         self.assertEqual(self.account_snapshot(self.c), self.before_accounts)
         self.assertFalse(

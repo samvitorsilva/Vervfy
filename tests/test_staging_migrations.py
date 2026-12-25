@@ -26,7 +26,7 @@ from alembic import command
 
 ROOT = Path(__file__).resolve().parents[1]
 HEAD = "0053_upload_job_worker"
-CHAIN_HEAD = "0055_listening_duration"
+CHAIN_HEAD = "0056_upload_maintenance_gate_rls"
 POSTGRES_TEST_PORT = 55432
 PRE_ACCOUNT_MIGRATION_HEAD = "0020_playlist_last_played"
 ACCOUNT_TABLES = {
@@ -56,7 +56,7 @@ class MigrationChainTests(unittest.TestCase):
         script = ScriptDirectory.from_config(Config(str(ROOT / "alembic.ini")))
         self.assertEqual(script.get_heads(), [CHAIN_HEAD])
         chain = list(script.walk_revisions())
-        self.assertEqual(len(chain), 55)
+        self.assertEqual(len(chain), 56)
         for newer, older in itertools.pairwise(chain):
             self.assertEqual(newer.down_revision, older.revision)
         self.assertIsNone(chain[-1].down_revision)
@@ -626,11 +626,12 @@ class StagingPostgresTests(unittest.TestCase):
                 command.upgrade(config, "0053_upload_job_worker")
                 command.upgrade(config, "0054_b2_track_lookup_requires_live_track")
                 command.upgrade(config, "0055_listening_duration")
+                command.upgrade(config, "0056_upload_maintenance_gate_rls")
             else:
                 if target == "0050_upload_retry_backoff":
                     command.upgrade(config, "0049_upload_queue_reconciliation")
                 command.upgrade(config, target)
-        if target in ("head", "0053_upload_job_worker", "0054_b2_track_lookup_requires_live_track", "0055_listening_duration"):
+        if target in ("head", "0053_upload_job_worker", "0054_b2_track_lookup_requires_live_track", "0055_listening_duration", "0056_upload_maintenance_gate_rls"):
             with cls.engine.begin() as connection:
                 connection.exec_driver_sql(
                     "SET LOCAL ROLE vervfy_storage_lifecycle_owner"
@@ -3867,6 +3868,97 @@ class ListeningDurationMigrationPostgresTests(unittest.TestCase):
             ).scalar_one()
 
         self.assertEqual(tuple(column), ("YES", "double precision"))
-        self.assertIn("listened_seconds >= 0", constraint)
-        self.assertIn("listened_seconds <= 86400", constraint)
+        # PostgreSQL versions differ in pg_get_constraintdef formatting;
+        # normalize its explicit numeric casts and grouping before assertions.
+        normalized_constraint = re.sub(
+            r"\\((\\d+)\\)::double precision", r"\\1", constraint
+        ).replace("(", "").replace(")", "")
+        self.assertIn("listened_seconds >= 0", normalized_constraint)
+        self.assertIn("listened_seconds <= 86400", normalized_constraint)
 
+
+
+class UploadMaintenanceGateRlsMigrationTests(unittest.TestCase):
+    migration_target = "0055_listening_duration"
+    account_snapshot = staticmethod(StagingPostgresTests.account_snapshot)
+
+    @classmethod
+    def setUpClass(cls):
+        StagingPostgresTests.setUpClass.__func__(cls)
+
+    def test_0056_forces_rls_and_limits_direct_table_access_to_owner(self):
+        with patch.dict(
+            os.environ,
+            {
+                "DATABASE_URL": self.migration_url,
+                "MIGRATION_DATABASE_URL": self.migration_url,
+            },
+        ):
+            command.upgrade(
+                Config(str(ROOT / "alembic.ini")),
+                "0056_upload_maintenance_gate_rls",
+            )
+
+        with self.engine.begin() as connection:
+            state = connection.execute(sa.text("""
+                SELECT relation.relrowsecurity, relation.relforcerowsecurity,
+                       pg_catalog.pg_get_userbyid(relation.relowner),
+                       (SELECT role.rolsuper OR role.rolbypassrls
+                        FROM pg_catalog.pg_roles AS role
+                        WHERE role.rolname='vervfy_storage_lifecycle_owner'),
+                       pg_catalog.has_table_privilege(
+                           'app_runtime',
+                           'vervfy_storage.upload_jobs_maintenance_gate',
+                           'SELECT,INSERT,UPDATE,DELETE'
+                       ),
+                       pg_catalog.has_table_privilege(
+                           'storage_cleanup_worker',
+                           'vervfy_storage.upload_jobs_maintenance_gate',
+                           'SELECT,INSERT,UPDATE,DELETE'
+                       ),
+                       NOT EXISTS (
+                           SELECT 1
+                           FROM pg_catalog.aclexplode(
+                               COALESCE(
+                                   relation.relacl,
+                                   pg_catalog.acldefault('r'::"char", relation.relowner)
+                               )
+                           ) AS acl
+                           WHERE acl.grantee <> relation.relowner
+                             AND acl.grantee <> 0
+                       )
+                FROM pg_catalog.pg_class AS relation
+                JOIN pg_catalog.pg_namespace AS namespace
+                  ON namespace.oid=relation.relnamespace
+                WHERE namespace.nspname='vervfy_storage'
+                  AND relation.relname='upload_jobs_maintenance_gate'
+            """)).one()
+            self.assertEqual(tuple(state), (
+                True, True, "vervfy_storage_lifecycle_owner",
+                False, False, False, True,
+            ))
+            policy = connection.execute(sa.text("""
+                SELECT roles.rolname, policy.qual, policy.with_check
+                FROM pg_catalog.pg_policies AS policy
+                CROSS JOIN LATERAL unnest(policy.roles) AS policy_role(role_name)
+                JOIN pg_catalog.pg_roles AS roles
+                  ON roles.rolname=policy_role.role_name
+                WHERE policy.schemaname='vervfy_storage'
+                  AND policy.tablename='upload_jobs_maintenance_gate'
+                  AND policy.policyname='upload_jobs_maintenance_gate_owner'
+            """)).one()
+            self.assertEqual(policy.rolname, "vervfy_storage_lifecycle_owner")
+            self.assertEqual(policy.qual, "true")
+            self.assertEqual(policy.with_check, "true")
+
+        # The SECURITY DEFINER maintenance API must remain usable by its owner.
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql(
+                "SET LOCAL ROLE vervfy_storage_lifecycle_owner"
+            )
+            connection.exec_driver_sql(
+                "SELECT vervfy_storage.set_upload_jobs_maintenance(false)"
+            )
+            connection.exec_driver_sql(
+                "SELECT vervfy_storage.set_upload_jobs_maintenance(true)"
+            )

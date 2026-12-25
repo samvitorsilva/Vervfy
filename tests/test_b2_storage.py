@@ -432,6 +432,9 @@ class B2MockTests(unittest.TestCase):
     def test_external_worker_admission_authorizes_without_direct_egress_charge(self):
         object_id = self.uploaded()
         values = self.lease(object_id)
+        self.ledger.charges.clear()
+        self.ledger.charge_purposes.clear()
+        self.client.get_object.reset_mock()
         before_gets = self.client.get_object.call_count
 
         admission = self.adapter.authorize_external_content(
@@ -453,6 +456,9 @@ class B2MockTests(unittest.TestCase):
     def test_external_worker_admission_rejects_wrong_owner_without_charge(self):
         object_id = self.uploaded()
         values = self.lease(object_id)
+        self.ledger.charges.clear()
+        self.ledger.charge_purposes.clear()
+        self.client.get_object.reset_mock()
 
         with self.assertRaises(B2Error):
             self.adapter.authorize_external_content("another-account", object_id, **values)
@@ -478,9 +484,14 @@ class B2MockTests(unittest.TestCase):
     def test_external_worker_admission_rejects_offline_purpose(self):
         object_id = self.uploaded()
         values = self.lease(object_id, purpose="offline")
+        self.ledger.charges.clear()
+        self.ledger.charge_purposes.clear()
+        self.client.get_object.reset_mock()
 
         with self.assertRaises(B2Error):
-            self.adapter.authorize_external_content("a", object_id, **values)
+            self.adapter.authorize_external_content(
+                "a", object_id, **values, range_header="bytes=0-3"
+            )
 
         self.assertEqual(self.ledger.charges, [])
         self.client.get_object.assert_not_called()
@@ -566,7 +577,7 @@ class B2MockTests(unittest.TestCase):
             patch.object(server.session_store, "revoke") as revoke,
         ):
             response = server.logout(request)
-        self.assertEqual(response.status_code, 303)
+        self.assertEqual(response.status_code, 204)
         revoke.assert_called_once_with("logout-session")
         self.assertEqual(self.adapter._playback_cache_bytes, 0)
 

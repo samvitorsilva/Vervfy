@@ -11,6 +11,7 @@ import secrets
 import threading
 import time
 import uuid
+from urllib.parse import urlsplit
 from hmac import compare_digest
 
 import bcrypt
@@ -54,6 +55,10 @@ if count == 1 then redis.call('EXPIRE', KEYS[1], ARGV[1]) end
 return count
 """
 
+class RateLimitBackendUnavailable(RuntimeError):
+    """Shared rate-limit storage is unavailable; never silently fall back locally."""
+
+
 class RequestThrottle:
     """Fixed-window limiter with Redis sharing across workers and instances."""
 
@@ -71,13 +76,23 @@ class RequestThrottle:
                 socket_timeout=2.0,
             )
 
+    def check_backend(self) -> None:
+        """Verify the configured shared limiter is reachable without changing counters."""
+        if self._redis is None:
+            return
+        try:
+            if not self._redis.ping():
+                raise RateLimitBackendUnavailable("rate-limit backend unavailable")
+        except redis.RedisError:
+            raise RateLimitBackendUnavailable("rate-limit backend unavailable") from None
+
     def peek(self, key: str, window_seconds: int) -> int:
         now = time.time()
         if self._redis is not None:
             try:
                 return int(self._redis.get(f"vervfy:ratelimit:{key}") or 0)
             except redis.RedisError as exc:
-                raise RuntimeError("rate-limit backend unavailable") from exc
+                raise RateLimitBackendUnavailable("rate-limit backend unavailable") from None
 
         with self._lock:
             count, expires_at = self._local.get(key, (0, now))
@@ -95,7 +110,7 @@ class RequestThrottle:
                     _INCREMENT_WINDOW_SCRIPT, 1, redis_key, window_seconds
                 ))
             except redis.RedisError as exc:
-                raise RuntimeError("rate-limit backend unavailable") from exc
+                raise RateLimitBackendUnavailable("rate-limit backend unavailable") from None
 
         with self._lock:
             count, expires_at = self._local.get(key, (0, now))
@@ -781,10 +796,50 @@ def verify_csrf(request: Request, submitted_token: str) -> None:
         raise HTTPException(status_code=403, detail="Invalid or expired form submission, please retry")
 
 
+def _csrf_origin(value: str, *, allow_path: bool = False) -> str | None:
+    try:
+        parsed = urlsplit(value)
+        if (
+            parsed.scheme not in {"http", "https"}
+            or not parsed.netloc
+            or parsed.username
+            or parsed.password
+            or (
+                not allow_path
+                and (parsed.path not in {"", "/"} or parsed.query or parsed.fragment)
+            )
+        ):
+            return None
+        return f"{parsed.scheme.lower()}://{parsed.netloc.lower()}"
+    except ValueError:
+        return None
+
+
+def _csrf_allowed_origins() -> frozenset[str]:
+    configured = [
+        os.environ.get("FRONTEND_URL", "http://localhost:8000"),
+        *os.environ.get("VERVFY_CSRF_ALLOWED_ORIGINS", "").split(","),
+    ]
+    return frozenset(
+        origin
+        for value in configured
+        if (origin := _csrf_origin(value.strip(), allow_path=True))
+    )
+
+
 def verify_api_csrf(request: Request) -> None:
-    """Same check as verify_csrf, but reads the token from a header
-    (X-CSRF-Token) instead of a form field — for JSON fetch() calls from
-    the SPA rather than <form> submissions."""
+    """Validate browser origin when supplied, then verify the synchronizer token.
+
+    Origin/Referer validation is defense in depth: the token remains mandatory
+    and SameSite cookies/CORS remain independently enforced.
+    """
+    origin = request.headers.get("origin")
+    referer = request.headers.get("referer")
+    supplied_origin = origin if origin is not None else referer
+    if supplied_origin is not None:
+        normalized = _csrf_origin(supplied_origin, allow_path=origin is None)
+        if normalized is None or normalized not in _csrf_allowed_origins():
+            raise HTTPException(status_code=403, detail="Cross-origin form submission rejected")
     verify_csrf(request, request.headers.get("x-csrf-token", ""))
 
 

@@ -646,6 +646,8 @@ class ProductionAuthorizationTests(unittest.TestCase):
                 "0052_upload_job_access",
                 "0053_upload_job_worker",
                 "0054_b2_track_lookup_requires_live_track",
+                "0055_listening_duration",
+                "0056_upload_maintenance_gate_rls",
             ),
         )
         with tempfile.TemporaryDirectory(prefix="vervfy-history-test-") as directory:
@@ -756,6 +758,32 @@ class ProductionAuthorizationTests(unittest.TestCase):
         self.assertEqual(
             args.authorize_production_migration,
             LISTENING_DURATION_TARGET_REVISION,
+        )
+
+    def test_0056_maintenance_gate_rls_is_authorized_after_0055(self):
+        from scripts.production_migration import (
+            MAINTENANCE_GATE_RLS_TARGET_REVISION,
+        )
+
+        self.assertEqual(
+            MAINTENANCE_GATE_RLS_TARGET_REVISION,
+            "0056_upload_maintenance_gate_rls",
+        )
+        validate_migration_chain(MAINTENANCE_GATE_RLS_TARGET_REVISION)
+        args = production_runner._parser().parse_args(
+            [
+                "upgrade",
+                "--confirm-project-ref",
+                PRODUCTION_PROJECT_REF,
+                "--authorize-production-migration",
+                MAINTENANCE_GATE_RLS_TARGET_REVISION,
+                "--authorization-expires-at",
+                "2099-01-01T00:00:00Z",
+            ]
+        )
+        self.assertEqual(
+            args.authorize_production_migration,
+            MAINTENANCE_GATE_RLS_TARGET_REVISION,
         )
 
     def test_authorization_accepts_only_the_exact_approved_target_revisions(self):

@@ -701,7 +701,7 @@ class B2ApplicationIntegrationTests(unittest.TestCase):
                 key: values[0]
                 for key, values in parse_qs(urlsplit(offline_lease["url"]).query).items()
             }
-            request.scope["headers"] = []
+            request = self.request(app, session)
             offline_admission = admission_route.endpoint(
                 object_id=str(object_id),
                 expires=int(offline_params["expires"]),
@@ -717,7 +717,8 @@ class B2ApplicationIntegrationTests(unittest.TestCase):
             self.assertEqual(offline_payload["content_length"], len(DATA))
             self.assertEqual(self.adapter.admissions[-1], ("a", len(DATA), "offline"))
 
-            request.scope["headers"] = [(b"range", b"bytes=0-3")]
+            partial_request = self.request(app, session)
+            partial_request.scope["headers"] = [(b"range", b"bytes=0-3")]
             with self.assertRaises(HTTPException) as partial_offline:
                 admission_route.endpoint(
                     object_id=str(object_id),
@@ -725,11 +726,12 @@ class B2ApplicationIntegrationTests(unittest.TestCase):
                     purpose=offline_params["purpose"],
                     signature=offline_params["signature"],
                     session=offline_params["session"],
-                    request=request,
+                    request=partial_request,
                     user={"id": "a"},
                 )
             self.assertEqual(partial_offline.exception.status_code, 416)
 
+        admissions_before_revoked_session = len(self.adapter.admissions)
         session["sid"] = "revoked-session"
         with self.assertRaises(HTTPException) as revoked:
             admission_route.endpoint(
@@ -742,7 +744,7 @@ class B2ApplicationIntegrationTests(unittest.TestCase):
                 user={"id": "a"},
             )
         self.assertEqual(revoked.exception.status_code, 403)
-        self.assertEqual(len(self.adapter.admissions), 1)
+        self.assertEqual(len(self.adapter.admissions), admissions_before_revoked_session)
 
     def test_upload_quota_error_is_http_413_and_never_hidden_as_provider_failure(self):
         track_id = hashlib.sha256(DATA).hexdigest()
@@ -877,13 +879,13 @@ def test_normal_upload_and_seek_during_402(tmp_path, monkeypatch):
 
     engine = create_engine(f"sqlite:///{tmp_path}/library.db")
     Base.metadata.create_all(engine)
-    sessions = sessionmaker(engine)
+    sessions = sessionmaker(engine, info={"tenant_id": "a"})
     with sessions.begin() as db:
         db.add(User(id="a", username="a", username_key="a", password_hash="test", created_at=1))
     monkeypatch.setattr("library.tenant_session", lambda owner: sessions())
     monkeypatch.setenv("VERVFY_B2_ENABLED", "1")
     monkeypatch.setenv("VERVFY_B2_ACCOUNT_ALLOWLIST", "a")
-    monkeypatch.setattr(server, "async_uploads", True)
+    monkeypatch.setattr(server, "async_uploads", False)
     async def run_inline(fn, *args, **kwargs):
         return fn(*args, **kwargs)
     monkeypatch.setattr(server, "run_in_threadpool", run_inline)

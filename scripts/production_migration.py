@@ -48,6 +48,7 @@ UPLOAD_WORKER_ACCESS_START_REVISION = "0052_upload_job_access"
 UPLOAD_WORKER_ACCESS_TARGET_REVISION = "0053_upload_job_worker"
 TRACK_LOOKUP_TARGET_REVISION = "0054_b2_track_lookup_requires_live_track"
 LISTENING_DURATION_TARGET_REVISION = "0055_listening_duration"
+MAINTENANCE_GATE_RLS_TARGET_REVISION = "0056_upload_maintenance_gate_rls"
 WRITER_DRAIN_TARGETS = (
     UPLOAD_QUEUE_TARGET_REVISION,
     UPLOAD_RECOVERY_TARGET_REVISION,
@@ -63,6 +64,7 @@ AUTHORIZATIONS = (
     UPLOAD_WORKER_ACCESS_TARGET_REVISION,
     TRACK_LOOKUP_TARGET_REVISION,
     LISTENING_DURATION_TARGET_REVISION,
+    MAINTENANCE_GATE_RLS_TARGET_REVISION,
 )
 AUTHORIZATION = TARGET_REVISION
 AUTHORIZATION_TTL = timedelta(minutes=15)
@@ -76,6 +78,7 @@ EXPECTED_MIGRATION_COUNTS = {
     UPLOAD_WORKER_ACCESS_TARGET_REVISION: 53,
     TRACK_LOOKUP_TARGET_REVISION: 54,
     LISTENING_DURATION_TARGET_REVISION: 55,
+    MAINTENANCE_GATE_RLS_TARGET_REVISION: 56,
 }
 STAGING_PROJECT_REF = "xgqvwqogdtktgfuubzwk"
 PRODUCTION_PROJECT_REF = "llxmskxxchpmeavorusj"
@@ -265,6 +268,7 @@ def validate_migration_chain(target_revision: str = TARGET_REVISION) -> None:
             UPLOAD_WORKER_ACCESS_TARGET_REVISION,
             TRACK_LOOKUP_TARGET_REVISION,
             "0055_listening_duration",
+            MAINTENANCE_GATE_RLS_TARGET_REVISION,
         ),
         FOLLOWUP_TARGET_REVISION: (
             FOLLOWUP_TARGET_REVISION,
@@ -275,6 +279,7 @@ def validate_migration_chain(target_revision: str = TARGET_REVISION) -> None:
             UPLOAD_WORKER_ACCESS_TARGET_REVISION,
             TRACK_LOOKUP_TARGET_REVISION,
             "0055_listening_duration",
+            MAINTENANCE_GATE_RLS_TARGET_REVISION,
         ),
         UPLOAD_QUEUE_TARGET_REVISION: (
             UPLOAD_QUEUE_TARGET_REVISION,
@@ -284,6 +289,7 @@ def validate_migration_chain(target_revision: str = TARGET_REVISION) -> None:
             UPLOAD_WORKER_ACCESS_TARGET_REVISION,
             TRACK_LOOKUP_TARGET_REVISION,
             "0055_listening_duration",
+            MAINTENANCE_GATE_RLS_TARGET_REVISION,
         ),
         UPLOAD_RECOVERY_TARGET_REVISION: (
             UPLOAD_RECOVERY_TARGET_REVISION,
@@ -291,23 +297,33 @@ def validate_migration_chain(target_revision: str = TARGET_REVISION) -> None:
             UPLOAD_WORKER_ACCESS_TARGET_REVISION,
             TRACK_LOOKUP_TARGET_REVISION,
             "0055_listening_duration",
+            MAINTENANCE_GATE_RLS_TARGET_REVISION,
         ),
         UPLOAD_ACCESS_TARGET_REVISION: (
             UPLOAD_ACCESS_TARGET_REVISION,
             UPLOAD_WORKER_ACCESS_TARGET_REVISION,
             TRACK_LOOKUP_TARGET_REVISION,
             "0055_listening_duration",
+            MAINTENANCE_GATE_RLS_TARGET_REVISION,
         ),
         UPLOAD_WORKER_ACCESS_TARGET_REVISION: (
             UPLOAD_WORKER_ACCESS_TARGET_REVISION,
             TRACK_LOOKUP_TARGET_REVISION,
             "0055_listening_duration",
+            MAINTENANCE_GATE_RLS_TARGET_REVISION,
         ),
         TRACK_LOOKUP_TARGET_REVISION: (
             TRACK_LOOKUP_TARGET_REVISION,
             LISTENING_DURATION_TARGET_REVISION,
+            MAINTENANCE_GATE_RLS_TARGET_REVISION,
         ),
-        LISTENING_DURATION_TARGET_REVISION: (LISTENING_DURATION_TARGET_REVISION,),
+        LISTENING_DURATION_TARGET_REVISION: (
+            LISTENING_DURATION_TARGET_REVISION,
+            MAINTENANCE_GATE_RLS_TARGET_REVISION,
+        ),
+        MAINTENANCE_GATE_RLS_TARGET_REVISION: (
+            MAINTENANCE_GATE_RLS_TARGET_REVISION,
+        ),
     }[target_revision]
     expected_count = EXPECTED_MIGRATION_COUNTS.get(repository_head)
     if (
@@ -337,6 +353,7 @@ def validate_migration_chain(target_revision: str = TARGET_REVISION) -> None:
         UPLOAD_WORKER_ACCESS_TARGET_REVISION: UPLOAD_WORKER_ACCESS_START_REVISION,
         TRACK_LOOKUP_TARGET_REVISION: UPLOAD_WORKER_ACCESS_TARGET_REVISION,
         LISTENING_DURATION_TARGET_REVISION: TRACK_LOOKUP_TARGET_REVISION,
+        MAINTENANCE_GATE_RLS_TARGET_REVISION: LISTENING_DURATION_TARGET_REVISION,
     }[target_revision]
     if target.down_revision != expected_parent:
         raise MigrationBlocked("Production migration target has an unexpected parent")
@@ -1786,6 +1803,7 @@ def preflight(
             UPLOAD_WORKER_ACCESS_TARGET_REVISION: UPLOAD_WORKER_ACCESS_START_REVISION,
             TRACK_LOOKUP_TARGET_REVISION: UPLOAD_WORKER_ACCESS_TARGET_REVISION,
             LISTENING_DURATION_TARGET_REVISION: TRACK_LOOKUP_TARGET_REVISION,
+            MAINTENANCE_GATE_RLS_TARGET_REVISION: LISTENING_DURATION_TARGET_REVISION,
         }[target_revision]
         if revision != [start_revision]:
             raise MigrationBlocked(
@@ -1808,6 +1826,7 @@ def preflight(
             UPLOAD_WORKER_ACCESS_TARGET_REVISION,
             TRACK_LOOKUP_TARGET_REVISION,
             LISTENING_DURATION_TARGET_REVISION,
+            MAINTENANCE_GATE_RLS_TARGET_REVISION,
         ):
             private_schema_owner = connection.execute(
                 text("""
@@ -1829,6 +1848,7 @@ def preflight(
                 UPLOAD_WORKER_ACCESS_TARGET_REVISION,
                 TRACK_LOOKUP_TARGET_REVISION,
                 LISTENING_DURATION_TARGET_REVISION,
+                MAINTENANCE_GATE_RLS_TARGET_REVISION,
             ):
                 _check_upload_queue_roles(connection)
                 _check_cover_cache_reader_acl(connection, current_user)
@@ -1842,6 +1862,74 @@ def preflight(
         if target_revision == UPLOAD_QUEUE_TARGET_REVISION:
             return _upload_job_inventory(connection)
     return None
+
+
+def _verify_upload_maintenance_gate_rls(connection: Connection) -> None:
+    state = connection.execute(text("""
+        SELECT relation.relrowsecurity,
+               relation.relforcerowsecurity,
+               pg_catalog.pg_get_userbyid(relation.relowner),
+               (SELECT role.rolsuper OR role.rolbypassrls
+                FROM pg_catalog.pg_roles AS role
+                WHERE role.rolname='vervfy_storage_lifecycle_owner'),
+               pg_catalog.has_table_privilege(
+                   'app_runtime',
+                   'vervfy_storage.upload_jobs_maintenance_gate',
+                   'SELECT,INSERT,UPDATE,DELETE'
+               ),
+               pg_catalog.has_table_privilege(
+                   'storage_cleanup_worker',
+                   'vervfy_storage.upload_jobs_maintenance_gate',
+                   'SELECT,INSERT,UPDATE,DELETE'
+               ),
+               NOT EXISTS (
+                   SELECT 1
+                   FROM pg_catalog.aclexplode(
+                       COALESCE(
+                           relation.relacl,
+                           pg_catalog.acldefault('r'::"char", relation.relowner)
+                       )
+                   ) AS acl
+                   WHERE acl.grantee <> relation.relowner
+                     AND acl.grantee <> 0
+               )
+        FROM pg_catalog.pg_class AS relation
+        JOIN pg_catalog.pg_namespace AS namespace
+          ON namespace.oid=relation.relnamespace
+        WHERE namespace.nspname='vervfy_storage'
+          AND relation.relname='upload_jobs_maintenance_gate'
+          AND relation.relkind='r'
+    """)).one_or_none()
+    expected = (
+        True, True, "vervfy_storage_lifecycle_owner", False, False, False, True,
+    )
+    if state is None or tuple(state) != expected:
+        raise MigrationBlocked(
+            "Upload-job maintenance gate must have forced RLS, owner-only "
+            "ownership, and no direct runtime/worker/public table grants"
+        )
+
+    policies = connection.execute(text("""
+        SELECT policy.policyname,
+               array_agg(policy_role.role_name::text ORDER BY policy_role.role_name::text),
+               policy.qual,
+               policy.with_check
+        FROM pg_catalog.pg_policies AS policy
+        CROSS JOIN LATERAL unnest(policy.roles) AS policy_role(role_name)
+        WHERE policy.schemaname='vervfy_storage'
+          AND policy.tablename='upload_jobs_maintenance_gate'
+        GROUP BY policy.policyname, policy.qual, policy.with_check
+    """)).all()
+    if len(policies) != 1 or tuple(policies[0]) != (
+        "upload_jobs_maintenance_gate_owner",
+        ["vervfy_storage_lifecycle_owner"],
+        "true",
+        "true",
+    ):
+        raise MigrationBlocked(
+            "Upload-job maintenance gate RLS policy differs from the exact "
+            "owner-only policy"
+        )
 
 
 def _engine(target: ProductionTarget):
@@ -2065,6 +2153,8 @@ def run_upgrade(
                     )
                 elif target_revision == TRACK_LOOKUP_TARGET_REVISION:
                     _verify_b2_track_lookup_postflight(connection)
+                elif target_revision == MAINTENANCE_GATE_RLS_TARGET_REVISION:
+                    _verify_upload_maintenance_gate_rls(connection)
             if writer_gate_active:
                 connection.commit()
                 unlocked = connection.execute(
@@ -2156,6 +2246,7 @@ def main(argv: list[str] | None = None) -> int:
                 UPLOAD_WORKER_ACCESS_TARGET_REVISION: UPLOAD_WORKER_ACCESS_START_REVISION,
                 TRACK_LOOKUP_TARGET_REVISION: UPLOAD_WORKER_ACCESS_TARGET_REVISION,
                 LISTENING_DURATION_TARGET_REVISION: TRACK_LOOKUP_TARGET_REVISION,
+                MAINTENANCE_GATE_RLS_TARGET_REVISION: LISTENING_DURATION_TARGET_REVISION,
             }[target_revision]
             print(
                 f"Read-only production preflight passed at "

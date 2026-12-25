@@ -40,7 +40,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, RedirectResponse, Response
 from PIL import Image, ImageOps, UnidentifiedImageError
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import selectinload
 from starlette.concurrency import run_in_threadpool
@@ -163,6 +163,19 @@ app = FastAPI(
     # absolute slash redirects from it or from unverified forwarding headers.
     redirect_slashes=False,
 )
+
+
+@app.exception_handler(auth.RateLimitBackendUnavailable)
+async def rate_limit_backend_error_response(request: Request, exc: auth.RateLimitBackendUnavailable):
+    logging.getLogger("vervfy").warning(
+        "Rate-limit backend unavailable",
+        extra={"event": "request_dependency_failed", "component": "redis", "error_type": type(exc).__name__},
+    )
+    return JSONResponse(
+        {"detail": "Service temporarily unavailable"},
+        status_code=503,
+        headers={"Retry-After": "5"},
+    )
 
 
 @app.exception_handler(SQLAlchemyError)
@@ -3521,7 +3534,15 @@ def _queue_staged_upload(
                 created_at=time.time(),
             ))
             session.commit()
-        upload_queue.enqueue(job_id, user_id)
+        try:
+            upload_queue.enqueue(job_id, user_id)
+        except Exception as exc:
+            # The upload job is already durable in Postgres. Redis is only a
+            # wake-up hint; the worker's database poll will recover this job.
+            log.warning(
+                "Upload wake-up publish failed; PostgreSQL will recover it (%s)",
+                type(exc).__name__,
+            )
     except storage_lifecycle.RetainedStorageQuotaExceeded:
         raise HTTPException(status_code=413, detail="Retained storage quota reached") from None
     except Exception as exc:
@@ -4115,6 +4136,30 @@ def healthz() -> Response:
     return Response(content="ok", media_type="text/plain", headers={"Cache-Control": "no-store"})
 
 
+@app.api_route("/readyz", methods=["GET", "HEAD"], include_in_schema=False)
+def readyz() -> Response:
+    """Readiness probe: fail closed on database, shared limiter, or storage degradation."""
+    logger = logging.getLogger("vervfy")
+    try:
+        with engine.connect() as connection:
+            connection.execute(text("SELECT 1"))
+    except SQLAlchemyError as exc:
+        logger.warning("Readiness check failed", extra={"event": "readiness_failed", "component": "database", "error_type": type(exc).__name__})
+        return Response(content='{"ok":false}', status_code=503, media_type="application/json", headers={"Cache-Control": "no-store"})
+    if is_production:
+        try:
+            request_throttle.check_backend()
+        except auth.RateLimitBackendUnavailable as exc:
+            logger.warning("Readiness check failed", extra={"event": "readiness_failed", "component": "redis", "error_type": type(exc).__name__})
+            return Response(content='{"ok":false}', status_code=503, media_type="application/json", headers={"Cache-Control": "no-store"})
+        storage_status = getattr(app.state, "supabase_storage_status", "verified")
+        if storage_status != "verified":
+            logger.warning("Readiness check failed", extra={"event": "readiness_failed", "component": "storage", "storage_status": storage_status})
+            return Response(content='{"ok":false}', status_code=503, media_type="application/json", headers={"Cache-Control": "no-store"})
+    logger.info("Readiness check passed", extra={"event": "readiness_passed"})
+    return Response(content='{"ok":true}', media_type="application/json", headers={"Cache-Control": "no-store"})
+
+
 @app.get("/api/library/state")
 def get_library_state(response: Response, user=Depends(require_api_user)) -> dict:
     """Server-backed favorites and playlists, shared across browsers/redeploys."""
@@ -4615,11 +4660,6 @@ async def upload_track(
     total_bytes = 0
     audio_path = None
     try:
-        adapter = _b2_audio_adapter(request, user["id"])
-        if adapter is None:
-            raise HTTPException(
-                status_code=503, detail="Backblaze B2 audio storage is unavailable"
-            )
         with tempfile.NamedTemporaryFile(
             suffix=suffix, delete=False
         ) as audio_file:
@@ -4635,7 +4675,14 @@ async def upload_track(
         if not total_bytes:
             raise HTTPException(status_code=400, detail="Empty upload")
         library = get_library(user["id"])
-        log.info("Library upload routed to B2")
+        if async_uploads:
+            # Validate actual media before any database lookup or durable
+            # staging; multipart MIME types and filenames are client-controlled.
+            metadata = await run_in_threadpool(
+                get_library(user["id"])._read_metadata_path, filename, audio_path
+            )
+            if not metadata:
+                raise HTTPException(status_code=400, detail="Could not read uploaded audio file")
         preflight_track_id, used_bytes, track_count, existing = await run_in_threadpool(
             _upload_preflight, library, audio_path
         )
@@ -4649,6 +4696,18 @@ async def upload_track(
                 status_code=413,
                 detail=f"Storage quota reached ({used_mb:.1f} MB of {quota_mb:.1f} MB used)",
             )
+        if async_uploads and not existing:
+            job_id = uuid.uuid4().hex
+            await run_in_threadpool(
+                _queue_staged_upload, job_id, user["id"], filename, audio_path
+            )
+            return {"id": preflight_track_id, "status": "processing", "uploadJobId": job_id}
+        adapter = _b2_audio_adapter(request, user["id"])
+        if adapter is None:
+            raise HTTPException(
+                status_code=503, detail="Backblaze B2 audio storage is unavailable"
+            )
+        log.info("Library upload routed to B2")
         try:
             track = await run_in_threadpool(
                 library.add_upload_file,
