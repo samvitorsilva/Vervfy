@@ -19,7 +19,7 @@ export default function Homepage({ localePrefix = "" }: { localePrefix?: string 
   const { language, t } = useLanguage();
   // Render the public landing page immediately. The browser still verifies
   // the session with /api/me before mounting the private library.
-  const [sessionStatus, setSessionStatus] = useState<SessionStatus>("anonymous");
+  const [sessionStatus, setSessionStatus] = useState<SessionStatus>("checking");
   const [sessionAttempt, setSessionAttempt] = useState(0);
 
   useEffect(() => {
