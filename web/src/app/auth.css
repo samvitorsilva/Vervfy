@@ -509,3 +509,52 @@
 /* Shared controls inherit the historical auth interaction colors. */
 .auth-page :is(a,button,input,select,textarea,[tabindex]):focus-visible{ outline-color:var(--cyan); }
 .auth-page .site-footer a:hover{ color:var(--cyan); }
+
+
+/* Search-focused explanatory content on the public homepage. */
+.homepage-search-content{
+  width:100%;
+  max-width:1120px;
+  margin:clamp(52px,8vw,104px) auto 0;
+  padding-top:clamp(28px,5vw,52px);
+  border-top:1px solid var(--home-line);
+  color:var(--home-text);
+  font-family:var(--home-ui-font);
+}
+.homepage-search-intro{max-width:760px;margin-bottom:36px}
+.homepage-search-content h2{
+  margin:0 0 14px;
+  font-family:var(--font-display);
+  font-size:clamp(1.65rem,3vw,2.35rem);
+  line-height:1.2;
+  letter-spacing:-.025em;
+}
+.homepage-search-content h3{
+  margin:0 0 10px;
+  color:var(--home-text);
+  font-size:1.05rem;
+  line-height:1.4;
+  font-weight:650;
+}
+.homepage-search-content p{
+  margin:0;
+  max-width:72ch;
+  color:var(--home-secondary);
+  font-size:.98rem;
+  line-height:1.75;
+}
+.homepage-search-grid{
+  display:grid;
+  grid-template-columns:repeat(2,minmax(0,1fr));
+  gap:28px 40px;
+}
+.homepage-search-grid > section{
+  padding-top:20px;
+  border-top:1px solid var(--home-line);
+}
+.homepage-search-faq{margin-top:44px}
+.homepage-search-faq h2{font-size:clamp(1.4rem,2.5vw,1.85rem)}
+@media(max-width:640px){
+  .homepage-search-grid{grid-template-columns:1fr;gap:22px}
+  .homepage-search-content{margin-top:44px}
+}
