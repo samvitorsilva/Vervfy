@@ -72,7 +72,7 @@ export default function AnalyticsConsent() {
 
   useEffect(() => {
     if (choice !== "accepted") return;
-    if (pathname === "/" && new URLSearchParams(window.location.search).has("vervfy_auth")) return;
+    if (new URLSearchParams(window.location.search).has("vervfy_auth")) return;
     const page = publicPage(pathname);
     if (page) capturePublicPageView(page, language);
   }, [choice, language, pathname]);
