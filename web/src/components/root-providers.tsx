@@ -1,10 +1,7 @@
 "use client";
 
 import * as React from "react";
-import { useEffect, useRef, type ComponentType, type ReactNode } from "react";
-import { usePlayerStore } from "@/store/player-store";
-import { installPlaybackController } from "@/lib/playback-controller";
-import LiquidGlass from "@/components/liquid-glass";
+import { useEffect, type ComponentType, type ReactNode } from "react";
 import ServiceWorkerRegistration from "@/components/service-worker-registration";
 import LaunchScreen from "@/components/launch-screen";
 import { LanguageProvider, type Language } from "@/lib/i18n";
@@ -22,29 +19,6 @@ export default function RootProviders({
   initialLanguage: Language;
   fixedLanguage?: boolean;
 }) {
-  const audioRef = useRef<HTMLAudioElement>(null);
-  const standbyAudioRef = useRef<HTMLAudioElement>(null);
-  const setAudioElement = usePlayerStore((store) => store.setAudioElement);
-
-  useEffect(() => {
-    const audioElement = audioRef.current;
-    const standbyAudioElement = standbyAudioRef.current;
-    if (!audioElement || !standbyAudioElement) return;
-    try {
-      const saved = window.localStorage.getItem("vervfy:crossfade");
-      const value: unknown = saved ? JSON.parse(saved) : null;
-      if (value && typeof value === "object" && "enabled" in value && typeof value.enabled === "boolean" && "seconds" in value && typeof value.seconds === "number") {
-        usePlayerStore.getState().setCrossfade(value.enabled, value.seconds);
-      }
-    } catch { /* Keep the default playback preference. */ }
-    setAudioElement(audioElement);
-    const disposePlaybackController = installPlaybackController(audioElement, standbyAudioElement);
-    return () => {
-      disposePlaybackController();
-      setAudioElement(null);
-    };
-  }, [setAudioElement]);
-
   useEffect(() => {
     let openTimer: ReturnType<typeof setTimeout> | undefined;
     let resetTimer: ReturnType<typeof setTimeout> | undefined;
@@ -75,11 +49,8 @@ export default function RootProviders({
     <LanguageProvider initialLanguage={initialLanguage} fixedLanguage={fixedLanguage}>
       <ServiceWorkerRegistration />
       <LaunchScreen />
-      <LiquidGlass />
       <PageTransition name="page">{children}</PageTransition>
       <AnalyticsConsent />
-      <audio ref={audioRef} crossOrigin="anonymous" preload="metadata" playsInline hidden />
-      <audio ref={standbyAudioRef} crossOrigin="anonymous" preload="none" playsInline hidden />
     </LanguageProvider>
   );
 }
