@@ -66,7 +66,17 @@ export function capturePublicPageView(page: PublicPage, language: string): void 
     keepalive: true,
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
-  }).catch(() => {
-    // Analytics is non-essential; failures must never affect the app.
-  });
+  })
+    .then((response) => {
+      if (!response.ok) {
+        console.warn("[Vervfy analytics] PostHog rejected an event:", response.status);
+      }
+    })
+    .catch((error: unknown) => {
+      // Report only the delivery failure; never log the event payload or visitor ID.
+      console.warn(
+        "[Vervfy analytics] Could not reach PostHog:",
+        error instanceof Error ? error.name : "UnknownError",
+      );
+    });
 }
