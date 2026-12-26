@@ -3,7 +3,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useSyncExternalStore, type ReactNode } from "react";
 import { featuresContent } from "@/lib/features-content";
 import { homepageSeo } from "@/lib/homepage-seo";
-import { usePathname } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { languageFromLocale, type Language } from "@/lib/language";
 
 export type { Language } from "@/lib/language";
@@ -1535,14 +1535,17 @@ function updateLanguage(language: Language): void {
 export function LanguageProvider({
   children,
   initialLanguage,
+  fixedLanguage = false,
 }: {
   children: ReactNode;
   initialLanguage: Language;
+  fixedLanguage?: boolean;
 }) {
   const pathname = usePathname();
+  const router = useRouter();
   const getLanguage = useCallback(
-    () => currentLanguage(initialLanguage),
-    [initialLanguage],
+    () => fixedLanguage ? initialLanguage : currentLanguage(initialLanguage),
+    [fixedLanguage, initialLanguage],
   );
   const getServerLanguage = useCallback(() => initialLanguage, [initialLanguage]);
   const language = useSyncExternalStore(
@@ -1559,8 +1562,14 @@ export function LanguageProvider({
     }
     document.cookie = `vervfy-language=${next}; Path=/; Max-Age=31536000; SameSite=Lax${window.location.protocol === "https:" ? "; Secure" : ""}`;
     document.documentElement.lang = next;
+    if (fixedLanguage) {
+      const basePath = pathname.replace(/^\\/(?:pt|fr|es)(?=\\/|$)/, "") || "/";
+      const prefix = next === "en" ? "" : next === "pt-BR" ? "/pt" : `/${next}`;
+      router.push(`${prefix}${basePath === "/" ? "" : basePath}` || "/");
+      return;
+    }
     updateLanguage(next);
-  }, []);
+  }, [fixedLanguage, pathname, router]);
 
   const t = useCallback(
     (text: string) => {
@@ -1587,12 +1596,13 @@ export function LanguageProvider({
 
   useEffect(() => {
     document.documentElement.lang = language;
+    const contentPath = pathname.replace(/^\\/(?:pt|fr|es)(?=\\/|$)/, "") || "/";
     const [title, description] =
-      pageMetadata[pathname] ?? ["Page not found", "The requested Vervfy page could not be found."];
-    const translatedTitle = pathname === "/" ? homepageSeo[language].title : `${pathname === "/features" ? featuresContent[language].title : t(title)} | Vervfy`;
-    const translatedDescription = pathname === "/" ? homepageSeo[language].description : pathname === "/features" ? featuresContent[language].description : t(description);
+      pageMetadata[contentPath] ?? ["Page not found", "The requested Vervfy page could not be found."];
+    const translatedTitle = contentPath === "/" ? homepageSeo[language].title : `${contentPath === "/features" ? featuresContent[language].title : t(title)} | Vervfy`;
+    const translatedDescription = contentPath === "/" ? homepageSeo[language].description : contentPath === "/features" ? featuresContent[language].description : t(description);
     const applyMetadata = () => {
-      if (pathname === "/" || pathname === "/features") {
+      if (contentPath === "/" || contentPath === "/features") {
         for (const selector of ['meta[property="og:description"]', 'meta[name="twitter:description"]']) {
           const element = document.querySelector(selector);
           if (element?.getAttribute("content") !== translatedDescription) element?.setAttribute("content", translatedDescription);
