@@ -43,11 +43,16 @@ export function websiteMetadata(title: string, description: string, path: string
     height: 630,
     alt: "Vervfy",
   };
+  const contentPath = path.replace(/^\\/(?:pt|fr|es)(?=\\/|$)/, "") || "/";
+  const hasLocalizedLandingPages = contentPath === "/" || contentPath === "/features";
   return {
     title,
     description,
     metadataBase: siteUrl,
-    alternates: { canonical: url.href, languages: localizedLanguageAlternates(path) },
+    alternates: {
+      canonical: url.href,
+      ...(hasLocalizedLandingPages ? { languages: localizedLanguageAlternates(path) } : {}),
+    },
     robots: { index, follow: true },
     openGraph: { type: "website", siteName: "Vervfy", title, description, url, images: [image] },
     twitter: { card: "summary_large_image", title, description, images: [image] },
