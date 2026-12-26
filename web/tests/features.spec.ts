@@ -24,13 +24,25 @@ for (const language of SUPPORTED_LANGUAGES) {
     await expect(page.locator('link[rel="canonical"]')).toHaveAttribute("href", canonical);
     await expect(page.locator('meta[property="og:url"]')).toHaveAttribute("content", canonical);
     await expect(page.locator('meta[name="robots"]')).toHaveAttribute("content", "index, follow");
-    await expect(page.locator("main h2")).toHaveCount(7);
+    await expect(page.locator("main h2")).toHaveCount(content.sections.length);
     for (const [heading, body] of content.sections) {
       await expect(page.getByRole("heading", { level: 2, name: heading, exact: true })).toBeVisible();
       await expect(page.getByText(body, { exact: true })).toBeVisible();
     }
     await expect(page.locator('main a[href="/"]').first()).toBeVisible();
-    await expect(page.locator('script[type="application/ld+json"]')).toHaveCount(0);
+    const scripts = page.locator('script[type="application/ld+json"]');
+    await expect(scripts).toHaveCount(1);
+    const data = JSON.parse((await scripts.textContent())!);
+    expect(data["@context"]).toBe("https://schema.org");
+    const website = data["@graph"].find((entity: { "@type": string }) => entity["@type"] === "WebSite");
+    const webpage = data["@graph"].find((entity: { "@type": string }) => entity["@type"] === "WebPage");
+    const application = data["@graph"].find((entity: { "@type": string }) => entity["@type"] === "SoftwareApplication");
+    expect(website["@id"]).toBe(new URL("/#website", canonical).href);
+    expect(webpage["@id"]).toBe(`${canonical}#webpage`);
+    expect(webpage.about["@id"]).toBe(new URL("/#software", canonical).href);
+    expect(application["@id"]).toBe(new URL("/#software", canonical).href);
+    expect(application.inLanguage).toBe(language);
+    expect(application.featureList).toEqual(content.sections.map(([heading]) => heading));
     await context.close();
   });
 }
