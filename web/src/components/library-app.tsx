@@ -1,5 +1,6 @@
 "use client";
 
+import LiquidGlass from "@/components/liquid-glass";
 import { palette } from "@/lib/design-tokens";
 
 import { createContext, Fragment, memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -3512,7 +3513,8 @@ export default function LibraryApp() {
 
   return (
     <ArtworkAccountContext.Provider value={profile?.id ?? null}>
-    <div id="app">
+      <LiquidGlass />
+      <div id="app">
       {!loading && profile && listeningSummary?.accountId === profile.id && listeningSummary.monthlyRecord ? <MonthlyRecordPopup key={`${profile.id}:${listeningSummary.monthlyRecord.monthStart}`} accountId={profile.id} record={listeningSummary.monthlyRecord} onViewRecap={() => setView("recap")} /> : null}
       <div className="shell" onDragEnter={(event) => {
         if (Array.from(event.dataTransfer.types).includes("Files")) setIsDraggingFiles(true);

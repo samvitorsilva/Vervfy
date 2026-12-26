@@ -424,7 +424,14 @@ async def add_security_headers(request: Request, call_next):
     )
     response.headers.setdefault("Content-Security-Policy", CSP)
     if request.method == "GET" and request.url.path.startswith("/api/"):
-        response.headers["Cache-Control"] = "private, no-store"
+        # Cover URLs carry ?v=<media_version>, so successful cover responses
+        # keep the private cache policy chosen by the route.
+        is_cover = (
+            path.startswith("/api/tracks/") and path.endswith("/cover")
+            and response.status_code == 200
+        )
+        if not (is_cover and "cache-control" in response.headers):
+            response.headers["Cache-Control"] = "private, no-store"
     if https_only:
         response.headers.setdefault("Strict-Transport-Security", "max-age=15552000")
     return response

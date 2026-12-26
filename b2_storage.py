@@ -45,6 +45,7 @@ AUDIO_TYPES = {
 ARTWORK_TYPE = "image/webp"
 MAX_ARTWORK_OBJECT = 8 * 1024 * 1024
 CACHE_CONTROL = "private, no-store, max-age=0, must-revalidate"
+ARTWORK_CACHE_CONTROL = "private, max-age=86400"
 B2_PLAYBACK_LEASE_TTL = 900
 B2_OFFLINE_LEASE_TTL = 60
 
@@ -1006,7 +1007,7 @@ class B2StorageAdapter:
         return data, {
             "Content-Type": ARTWORK_TYPE,
             "Content-Length": str(len(data)),
-            "Cache-Control": CACHE_CONTROL,
+            "Cache-Control": ARTWORK_CACHE_CONTROL,
             "X-Content-Type-Options": "nosniff",
         }
 

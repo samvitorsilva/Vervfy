@@ -2856,7 +2856,7 @@ button:focus-visible{
     .playlist-hero,
     .empty
   ),
-  .landing-copy > :is(h1, .homepage-tagline, .homepage-description, .homepage-actions),
+  .landing-copy > :is(.homepage-tagline, .homepage-description, .homepage-actions),
   .homepage-details ul > li,
   .auth-card > :is(.auth-brand, .auth-title, .auth-sub, .auth-provider, form, .auth-footer),
   .credits-card > :is(h1, .credits-intro, .legal-updated, .legal-draft, .credits-source)
