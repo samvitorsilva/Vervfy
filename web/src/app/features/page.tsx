@@ -6,8 +6,10 @@ import { siteUrl, websiteMetadata } from "@/lib/site-metadata";
 import "./features.css";
 
 async function getPageLanguage() {
-  return languageFromLocale((await cookies()).get("vervfy-language")?.value) ??
-    languageFromAcceptLanguage((await headers()).get("accept-language"));
+  const requestHeaders = await headers();
+  return languageFromLocale(requestHeaders.get("x-vervfy-route-language")) ??
+    languageFromLocale((await cookies()).get("vervfy-language")?.value) ??
+    languageFromAcceptLanguage(requestHeaders.get("accept-language"));
 }
 
 export async function generateMetadata() {
