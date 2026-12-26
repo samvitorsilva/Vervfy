@@ -43,7 +43,7 @@ export function websiteMetadata(title: string, description: string, path: string
     height: 630,
     alt: "Vervfy",
   };
-  const contentPath = path.replace(/^\\/(?:pt|fr|es)(?=\\/|$)/, "") || "/";
+  const contentPath = path.replace(/^\/(?:pt|fr|es)(?=\/|$)/, "") || "/";
   const hasLocalizedLandingPages = contentPath === "/" || contentPath === "/features";
   return {
     title,
