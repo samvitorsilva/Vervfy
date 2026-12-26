@@ -32,7 +32,7 @@ for (const language of SUPPORTED_LANGUAGES) {
     expect(data["@graph"]).toHaveLength(2);
     const websites = data["@graph"].filter((entity: { "@type": string }) => entity["@type"] === "WebSite");
     const apps = data["@graph"].filter((entity: { "@type": string }) => entity["@type"] === "SoftwareApplication");
-    expect(websites).toEqual([{ "@type": "WebSite", "@id": `${canonicalHome}#website`, name: "Vervfy", url: canonicalHome }]);
+    expect(websites).toEqual([{ "@type": "WebSite", "@id": `${canonicalHome}#website`, name: "Vervfy", url: canonicalHome, inLanguage: language }]);
     expect(apps).toHaveLength(1);
     const schema = apps[0];
     expect(schema["@id"]).toBe(`${canonicalHome}#software`);
