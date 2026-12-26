@@ -29,11 +29,13 @@ metadata before changing production DNS.
 
 Create a new Worker connected to `samvitorsilva/Vervfy`:
 
+- Worker name: `vervfy-web` (must match `web/wrangler.jsonc`)
 - Root directory: `web`
 - Production branch: `main`
 - Build command: `npm ci && npm run cf:build`
 - Deploy command:
   `npx --yes --package=@opennextjs/cloudflare@1.21.2 --package=wrangler@4.177.0 opennextjs-cloudflare deploy`
+- Preview command: `npx --yes --package=wrangler@4.177.0 wrangler preview`
 
 Configure these as build-time variables and make the non-secret runtime
 variables available to the Worker:
