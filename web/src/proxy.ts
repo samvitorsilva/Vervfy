@@ -38,7 +38,7 @@ export function proxy(request: NextRequest) {
   // Locale URLs are authoritative. Normalize case so /PT and /pt resolve identically.
   if (localeMatch && localeMatch[1] !== locale) {
     const canonicalUrl = request.nextUrl.clone();
-    canonicalUrl.pathname = pathname.replace(/^\/(pt|fr|es)(?=\/|$)/i, \`/\${locale}\`);
+    canonicalUrl.pathname = pathname.replace(/^\/(pt|fr|es)(?=\/|$)/i, "/" + locale);
     return NextResponse.redirect(canonicalUrl, 308);
   }
 
