@@ -30,6 +30,7 @@ export default async function HomePage() {
         "@id": new URL("/#website", siteUrl).href,
         name: "Vervfy",
         url: new URL("/", siteUrl).href,
+        inLanguage: language,
       },
       {
         "@type": "SoftwareApplication",
