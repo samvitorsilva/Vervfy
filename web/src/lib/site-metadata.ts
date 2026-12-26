@@ -23,7 +23,7 @@ if (
 }
 
 export function localizedLanguageAlternates(path: string): Record<string, string> {
-  const match = path.match(/^\\/(pt|fr|es)(?=\\/|$)(.*)$/);
+  const match = path.match(/^\/(pt|fr|es)(?=\/|$)(.*)$/);
   const contentPath = match ? match[2] || "/" : path;
   const localized = (prefix: string) => `${prefix}${contentPath === "/" ? "" : contentPath}` || "/";
   return {
