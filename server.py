@@ -399,7 +399,32 @@ async def add_security_headers(request: Request, call_next):
                     status_code=429,
                     headers={"Retry-After": "900", "Cache-Control": "no-store"},
                 )
-    response = await call_next(request)
+    request_id = uuid.uuid4().hex
+    started_at = time.monotonic()
+    try:
+        response = await call_next(request)
+    except Exception as exc:
+        route = getattr(request.scope.get("route"), "path", "unmatched")
+        logging.getLogger("vervfy.access").exception(
+            "http_request request_id=%s method=%s route=%s status=500 duration_ms=%d error_type=%s",
+            request_id,
+            request.method,
+            route,
+            round((time.monotonic() - started_at) * 1000),
+            type(exc).__name__,
+        )
+        raise
+    route = getattr(request.scope.get("route"), "path", "unmatched")
+    duration_ms = round((time.monotonic() - started_at) * 1000)
+    response.headers["X-Request-ID"] = request_id
+    logging.getLogger("vervfy.access").info(
+        "http_request request_id=%s method=%s route=%s status=%d duration_ms=%d",
+        request_id,
+        request.method,
+        route,
+        response.status_code,
+        duration_ms,
+    )
     if path.startswith("/api/account/passkeys/") or path in {
         "/api/account/email",
         "/api/account/password",
