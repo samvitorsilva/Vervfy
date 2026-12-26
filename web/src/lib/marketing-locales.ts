@@ -10,7 +10,7 @@ const localeLanguages: Record<MarketingLocale, Language> = {
 };
 
 export function languageForMarketingLocale(locale: string): Language | null {
-  return locale in localeLanguages
+  return Object.hasOwn(localeLanguages, locale)
     ? localeLanguages[locale as MarketingLocale]
     : null;
 }
