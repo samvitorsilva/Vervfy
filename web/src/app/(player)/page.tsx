@@ -33,6 +33,7 @@ export default async function HomePage() {
       },
       {
         "@type": "SoftwareApplication",
+        "@id": new URL("/#software", siteUrl).href,
         name: "Vervfy",
         url: new URL("/", siteUrl).href,
         applicationCategory: "MultimediaApplication",
