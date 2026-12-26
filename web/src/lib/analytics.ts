@@ -46,7 +46,7 @@ export function capturePublicPageView(page: PublicPage, language: string): void 
   const distinctId = getAnonymousId();
   if (!distinctId) return;
 
-  const payload = {
+  const payload = JSON.stringify({
     api_key: PROJECT_KEY,
     event: "public_page_view",
     distinct_id: distinctId,
@@ -56,27 +56,26 @@ export function capturePublicPageView(page: PublicPage, language: string): void 
       page,
       language,
     },
-  };
+  });
 
+  // Beacon uses a CORS-safelisted text/plain body and doesn't need to read
+  // PostHog's response, avoiding the JSON preflight that broke browser fetch.
+  if (navigator.sendBeacon?.(CAPTURE_URL, payload)) return;
+
+  // Fallback for browsers where Beacon is unavailable or its queue is full.
+  // no-cors + a string body keeps this a simple request without preflight.
   void fetch(CAPTURE_URL, {
     method: "POST",
-    mode: "cors",
+    mode: "no-cors",
     credentials: "omit",
     referrerPolicy: "no-referrer",
     keepalive: true,
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-  })
-    .then((response) => {
-      if (!response.ok) {
-        console.warn("[Vervfy analytics] PostHog rejected an event:", response.status);
-      }
-    })
-    .catch((error: unknown) => {
-      // Report only the delivery failure; never log the event payload or visitor ID.
-      console.warn(
-        "[Vervfy analytics] Could not reach PostHog:",
-        error instanceof Error ? error.name : "UnknownError",
-      );
-    });
+    body: payload,
+  }).catch((error: unknown) => {
+    // Report only the delivery failure; never log the event payload or visitor ID.
+    console.warn(
+      "[Vervfy analytics] Could not queue PostHog event:",
+      error instanceof Error ? error.name : "UnknownError",
+    );
+  });
 }
