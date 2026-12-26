@@ -15,9 +15,11 @@ const PageTransition = (React as typeof React & { ViewTransition: ComponentType<
 export default function RootProviders({
   children,
   initialLanguage,
+  fixedLanguage = false,
 }: {
   children: ReactNode;
   initialLanguage: Language;
+  fixedLanguage?: boolean;
 }) {
   const audioRef = useRef<HTMLAudioElement>(null);
   const standbyAudioRef = useRef<HTMLAudioElement>(null);
@@ -69,7 +71,7 @@ export default function RootProviders({
   }, []);
 
   return (
-    <LanguageProvider initialLanguage={initialLanguage}>
+    <LanguageProvider initialLanguage={initialLanguage} fixedLanguage={fixedLanguage}>
       <ServiceWorkerRegistration />
       <LaunchScreen />
       <LiquidGlass />
