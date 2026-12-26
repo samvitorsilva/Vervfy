@@ -13,7 +13,7 @@ import { useLanguage } from "@/lib/i18n";
 
 type SessionStatus = "checking" | "anonymous" | "authenticated" | "error";
 
-export default function Homepage() {
+export default function Homepage({ localePrefix = "" }: { localePrefix?: string }) {
   const { language, t } = useLanguage();
   // Render the public landing page immediately. The browser still verifies
   // the session with /api/me before mounting the private library.
@@ -73,7 +73,7 @@ export default function Homepage() {
     <div className="homepage-page">
       <div className="homepage-content">
         <header className="homepage-header">
-          <Link className="homepage-brand" href="/" aria-label={t("Vervfy")}>
+          <Link className="homepage-brand" href={localePrefix ? `${localePrefix}/` : "/"} aria-label={t("Vervfy")}>
             <Image src="/gemini-svg.svg" alt="" width={32} height={32} />
             <span>Vervfy</span>
           </Link>
@@ -91,7 +91,7 @@ export default function Homepage() {
               <p className="homepage-description">
                 {t("Your personal web music player. Upload your own MP3s, organize playlists and favorites, and listen online or download songs for offline playback.")}
               </p>
-              <p><Link className="homepage-secondary-cta" href="/features">{featuresContent[language].link} →</Link></p>
+              <p><Link className="homepage-secondary-cta" href={`${localePrefix}/features`}>{featuresContent[language].link} →</Link></p>
               <div className="homepage-actions">
                 <Link className="homepage-cta" href="/register">{t("Create account")}</Link>
                 <Link className="homepage-secondary-cta" href="/login">{t("Log in")}</Link>
