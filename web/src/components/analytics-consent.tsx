@@ -1,9 +1,10 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { usePathname } from "next/navigation";
 import { useLanguage } from "@/lib/i18n";
 import {
+  captureAccountEvent,
   capturePublicPageView,
   getAnalyticsConsent,
   saveAnalyticsConsent,
@@ -13,7 +14,7 @@ import {
 const copy = {
   en: {
     title: "Your privacy choices",
-    body: "Allow anonymous product analytics to help improve Vervfy. We only measure public-page categories. No account or music-library details are sent.",
+    body: "Allow privacy-preserving analytics to improve Vervfy. We measure public-page categories and successful sign-ups and logins using a pseudonymous account identifier. No usernames, emails, or music-library details are sent.",
     accept: "Allow analytics",
     reject: "No thanks",
     manage: "Privacy choices",
@@ -21,7 +22,7 @@ const copy = {
   },
   "pt-BR": {
     title: "Suas opções de privacidade",
-    body: "Permita análises anônimas do produto para ajudar a melhorar a Vervfy. Medimos apenas categorias de páginas públicas. Nenhum dado da conta ou da biblioteca musical é enviado.",
+    body: "Permita análises de produto que preservam a privacidade. Medimos categorias de páginas públicas e cadastros e logins bem-sucedidos com um identificador pseudônimo. Não enviamos nomes de usuário, e-mails ou dados da biblioteca musical.",
     accept: "Permitir análises",
     reject: "Não, obrigado",
     manage: "Opções de privacidade",
@@ -29,7 +30,7 @@ const copy = {
   },
   fr: {
     title: "Vos choix de confidentialité",
-    body: "Autorisez des analyses anonymes du produit pour contribuer à améliorer Vervfy. Nous mesurons uniquement les catégories de pages publiques. Aucune donnée du compte ou de la bibliothèque musicale n’est envoyée.",
+    body: "Autorisez des analyses du produit respectueuses de la vie privée. Nous mesurons les catégories de pages publiques ainsi que les inscriptions et connexions réussies à l’aide d’un identifiant pseudonyme. Aucun nom d’utilisateur, e-mail ni contenu de bibliothèque musicale n’est envoyé.",
     accept: "Autoriser l’analyse",
     reject: "Non merci",
     manage: "Choix de confidentialité",
@@ -37,7 +38,7 @@ const copy = {
   },
   es: {
     title: "Tus opciones de privacidad",
-    body: "Permite analítica anónima del producto para ayudar a mejorar Vervfy. Solo medimos categorías de páginas públicas. No se envían datos de la cuenta ni de la biblioteca musical.",
+    body: "Permite analítica del producto que protege la privacidad. Medimos categorías de páginas públicas y registros e inicios de sesión correctos mediante un identificador seudónimo. No enviamos nombres de usuario, correos electrónicos ni datos de la biblioteca musical.",
     accept: "Permitir analítica",
     reject: "No, gracias",
     manage: "Opciones de privacidad",
@@ -60,6 +61,7 @@ export default function AnalyticsConsent() {
   const { language } = useLanguage();
   const [choice, setChoice] = useState<"accepted" | "rejected" | null>(null);
   const [open, setOpen] = useState(false);
+  const handledAuthMarker = useRef<string | null>(null);
   const labels = copy[language] ?? copy.en;
 
   useEffect(() => {
@@ -70,8 +72,47 @@ export default function AnalyticsConsent() {
 
   useEffect(() => {
     if (choice !== "accepted") return;
+    if (pathname === "/" && new URLSearchParams(window.location.search).has("vervfy_auth")) return;
     const page = publicPage(pathname);
     if (page) capturePublicPageView(page, language);
+  }, [choice, language, pathname]);
+
+  useEffect(() => {
+    if (choice === null) return;
+    const url = new URL(window.location.href);
+    const marker = url.searchParams.get("vervfy_auth");
+    if (marker !== "signup" && marker !== "login") return;
+    if (handledAuthMarker.current === marker) return;
+    handledAuthMarker.current = marker;
+
+    const clearMarker = () => {
+      const current = new URL(window.location.href);
+      current.searchParams.delete("vervfy_auth");
+      window.history.replaceState(window.history.state, "", current.pathname + current.search + current.hash);
+    };
+
+    if (choice === "rejected") {
+      clearMarker();
+      return;
+    }
+
+    void fetch("/api/me", { credentials: "same-origin", cache: "no-store" })
+      .then(async (response) => {
+        if (!response.ok) throw new Error("Session verification failed");
+        return response.json() as Promise<{ id?: unknown }>;
+      })
+      .then(async (account) => {
+        if (typeof account.id !== "string") throw new Error("Account identifier unavailable");
+        await captureAccountEvent(
+          marker === "signup" ? "account_signed_up" : "account_logged_in",
+          account.id,
+          language,
+        );
+        clearMarker();
+      })
+      .catch(() => {
+        handledAuthMarker.current = null;
+      });
   }, [choice, language, pathname]);
 
   const choose = (next: "accepted" | "rejected") => {
