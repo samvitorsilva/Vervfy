@@ -22,6 +22,19 @@ if (
   throw new Error("SITE_URL must be the public HTTPS frontend origin without credentials or a path.");
 }
 
+export function localizedLanguageAlternates(path: string): Record<string, string> {
+  const match = path.match(/^\\/(pt|fr|es)(?=\\/|$)(.*)$/);
+  const contentPath = match ? match[2] || "/" : path;
+  const localized = (prefix: string) => `${prefix}${contentPath === "/" ? "" : contentPath}` || "/";
+  return {
+    en: new URL(localized(""), siteUrl).href,
+    "pt-BR": new URL(localized("/pt"), siteUrl).href,
+    fr: new URL(localized("/fr"), siteUrl).href,
+    es: new URL(localized("/es"), siteUrl).href,
+    "x-default": new URL(localized(""), siteUrl).href,
+  };
+}
+
 export function websiteMetadata(title: string, description: string, path: string, index = true): Metadata {
   const url = new URL(path, siteUrl);
   const image = {
@@ -34,7 +47,7 @@ export function websiteMetadata(title: string, description: string, path: string
     title,
     description,
     metadataBase: siteUrl,
-    alternates: { canonical: url.href },
+    alternates: { canonical: url.href, languages: localizedLanguageAlternates(path) },
     robots: { index, follow: true },
     openGraph: { type: "website", siteName: "Vervfy", title, description, url, images: [image] },
     twitter: { card: "summary_large_image", title, description, images: [image] },
