@@ -20,7 +20,7 @@ export const metadata: Metadata = {
     default: "Vervfy",
     template: "%s | Vervfy",
   },
-  description: "Listen to and organize your personal music library with Vervfy.",
+  description: "With Vervfy, play your own MP3s online or download them for offline listening. Manage playlists and favorites, with lyrics and artist information when available.",
   verification: {
     google: "TJcjdYvCNgGT5pSgac4QQfkP-KAybFGY3BR9WfLPVvc",
   },
