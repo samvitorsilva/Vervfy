@@ -1,7 +1,6 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import Homepage from "@/components/homepage";
-import { LanguageProvider } from "@/lib/i18n";
 import { homepageFeatures, homepageSeo } from "@/lib/homepage-seo";
 import { MARKETING_LOCALES, languageForMarketingLocale } from "@/lib/marketing-locales";
 import { siteUrl, websiteMetadata } from "@/lib/site-metadata";
@@ -55,7 +54,7 @@ export default async function LocalizedHomePage({ params }: Props) {
   };
 
   return (
-    <LanguageProvider initialLanguage={language} fixedLanguage>
+    <>
       <script
         type="application/ld+json"
         dangerouslySetInnerHTML={{
@@ -63,6 +62,6 @@ export default async function LocalizedHomePage({ params }: Props) {
         }}
       />
       <Homepage localePrefix={`/${locale}`} />
-    </LanguageProvider>
+    </>
   );
 }
