@@ -36,6 +36,58 @@ function getAnonymousId(): string | null {
   }
 }
 
+export type AccountEvent = "account_signed_up" | "account_logged_in";
+
+export async function captureAccountEvent(
+  event: AccountEvent,
+  accountId: string,
+  language: string,
+): Promise<void> {
+  if (
+    typeof window === "undefined" ||
+    !PROJECT_KEY ||
+    getAnalyticsConsent() !== "accepted" ||
+    !accountId
+  ) return;
+
+  // A one-way digest lets PostHog count the same account across devices without
+  // receiving Vervfy's internal account ID or any profile fields.
+  try {
+    const digest = await window.crypto.subtle.digest(
+      "SHA-256",
+      new TextEncoder().encode("vervfy-account:" + accountId),
+    );
+    const distinctId = "vervfy-account-" + Array.from(new Uint8Array(digest), (byte) =>
+      byte.toString(16).padStart(2, "0"),
+    ).join("");
+    const payload = JSON.stringify({
+      api_key: PROJECT_KEY,
+      event,
+      distinct_id: distinctId,
+      properties: {
+        $process_person_profile: false,
+        app: "vervfy",
+        language,
+      },
+    });
+
+    if (navigator.sendBeacon?.(CAPTURE_URL, payload)) return;
+    await fetch(CAPTURE_URL, {
+      method: "POST",
+      mode: "no-cors",
+      credentials: "omit",
+      referrerPolicy: "no-referrer",
+      keepalive: true,
+      body: payload,
+    });
+  } catch (error) {
+    console.warn(
+      "[Vervfy analytics] Could not queue account event:",
+      error instanceof Error ? error.name : "UnknownError",
+    );
+  }
+}
+
 export function capturePublicPageView(page: PublicPage, language: string): void {
   if (
     typeof window === "undefined" ||
