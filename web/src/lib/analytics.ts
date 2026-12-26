@@ -42,13 +42,13 @@ export async function captureAccountEvent(
   event: AccountEvent,
   accountId: string,
   language: string,
-): Promise<void> {
+): Promise<boolean> {
   if (
     typeof window === "undefined" ||
     !PROJECT_KEY ||
     getAnalyticsConsent() !== "accepted" ||
     !accountId
-  ) return;
+  ) return false;
 
   // A one-way digest lets PostHog count the same account across devices without
   // receiving Vervfy's internal account ID or any profile fields.
@@ -71,7 +71,7 @@ export async function captureAccountEvent(
       },
     });
 
-    if (navigator.sendBeacon?.(CAPTURE_URL, payload)) return;
+    if (navigator.sendBeacon?.(CAPTURE_URL, payload)) return true;
     await fetch(CAPTURE_URL, {
       method: "POST",
       mode: "no-cors",
@@ -80,11 +80,13 @@ export async function captureAccountEvent(
       keepalive: true,
       body: payload,
     });
+    return true;
   } catch (error) {
     console.warn(
       "[Vervfy analytics] Could not queue account event:",
       error instanceof Error ? error.name : "UnknownError",
     );
+    return false;
   }
 }
 
