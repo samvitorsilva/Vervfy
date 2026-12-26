@@ -1904,7 +1904,7 @@ def login_submit(
     request.session["user_id"] = row["id"]
     request.session["sv"] = row["session_version"]
     request.session["sid"] = session_id
-    return RedirectResponse("/", status_code=303)
+    return RedirectResponse("/?vervfy_auth=login", status_code=303)
 
 
 def _google_oauth_unavailable() -> JSONResponse:
@@ -2234,7 +2234,7 @@ def google_account_onboarding(
     request.session["user_id"] = user["id"]
     request.session["sv"] = user["session_version"]
     request.session["sid"] = session_id
-    response = RedirectResponse("/", status_code=303)
+    response = RedirectResponse("/?vervfy_auth=signup", status_code=303)
     response.headers["Cache-Control"] = "no-store"
     response.headers["Referrer-Policy"] = "no-referrer"
     _clear_google_browser_cookie(response, config)
@@ -2328,7 +2328,7 @@ async def google_oauth_callback(request: Request) -> Response:
             request.session["user_id"] = user["id"]
             request.session["sv"] = user["session_version"]
             request.session["sid"] = session_id
-            response = RedirectResponse("/", status_code=303)
+            response = RedirectResponse("/?vervfy_auth=login", status_code=303)
             response.headers["Cache-Control"] = "no-store"
             response.headers["Referrer-Policy"] = "no-referrer"
             _clear_google_browser_cookie(response, config)
@@ -2499,7 +2499,7 @@ def register_submit(
     request.session["user_id"] = new_user["id"]
     request.session["sv"] = 0
     request.session["sid"] = session_id
-    return RedirectResponse("/", status_code=303)
+    return RedirectResponse("/?vervfy_auth=signup", status_code=303)
 
 
 @app.post("/logout")
