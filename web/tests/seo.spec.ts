@@ -48,6 +48,39 @@ for (const language of SUPPORTED_LANGUAGES) {
   });
 }
 
+
+test("localized marketing URLs render server-side with matching hreflang alternates", async ({ browser }) => {
+  const locales = [
+    { prefix: "/pt", language: "pt-BR" as const },
+    { prefix: "/fr", language: "fr" as const },
+    { prefix: "/es", language: "es" as const },
+  ];
+  const expectedAlternates = {
+    en: new URL("/", canonicalHome).href,
+    "pt-BR": new URL("/pt", canonicalHome).href,
+    fr: new URL("/fr", canonicalHome).href,
+    es: new URL("/es", canonicalHome).href,
+    "x-default": new URL("/", canonicalHome).href,
+  };
+  const context = await browser.newContext({ javaScriptEnabled: false });
+  const page = await context.newPage();
+  for (const { prefix, language } of locales) {
+    await page.goto(prefix, { waitUntil: "domcontentloaded" });
+    await expect(page.locator("html")).toHaveAttribute("lang", language);
+    await expect(page.locator("h1")).toHaveText(headings[language]);
+    await expect(page).toHaveTitle(homepageSeo[language].title);
+    await expect(page.locator('link[rel="canonical"]')).toHaveAttribute("href", new URL(prefix, canonicalHome).href);
+    for (const [hreflang, href] of Object.entries(expectedAlternates)) {
+      await expect(page.locator(`link[rel="alternate"][hreflang="${hreflang}"]`)).toHaveAttribute("href", href);
+    }
+    await page.goto(`${prefix}/features`, { waitUntil: "domcontentloaded" });
+    await expect(page.locator("html")).toHaveAttribute("lang", language);
+    await expect(page.locator("h1")).toContainText(language === "pt-BR" ? "player de música pessoal" : language === "fr" ? "lecteur de musique personnel" : "reproductor de música personal");
+    await expect(page.locator('link[rel="canonical"]')).toHaveAttribute("href", new URL(`${prefix}/features`, canonicalHome).href);
+  }
+  await context.close();
+});
+
 test("language switching preserves consistent homepage metadata", async ({ page }) => {
   await page.route("**/api/me", route => route.fulfill({ status: 401, body: "{}" }));
   await page.goto("/", { waitUntil: "domcontentloaded" });
@@ -64,7 +97,7 @@ test("language switching preserves consistent homepage metadata", async ({ page 
 test("only public pages appear in the sitemap and auth pages remain noindex", async ({ request }) => {
   const xml = await (await request.get("/sitemap.xml")).text();
   const urls = [...xml.matchAll(/<loc>(.*?)<\/loc>/g)].map(match => new URL(match[1]));
-  expect(urls.map(url => url.pathname)).toEqual(["/", "/privacy", "/terms", "/credits", "/features"]);
+  expect(urls.map(url => url.pathname)).toEqual(["/", "/features", "/pt", "/pt/features", "/fr", "/fr/features", "/es", "/es/features", "/privacy", "/terms", "/credits"]);
   const robots = await (await request.get("/robots.txt")).text();
   expect(robots).toContain(`Sitemap: ${urls[0].origin}/sitemap.xml`);
   for (const path of ["/login", "/register", "/forgot-password", "/reset-password"]) {
@@ -78,7 +111,7 @@ test("public page canonicals match the configured origin and sitemap", async ({ 
   const urls = [...xml.matchAll(/<loc>(.*?)<\/loc>/g)].map(match => match[1]);
   const context = await browser.newContext({ javaScriptEnabled: false });
   const page = await context.newPage();
-  for (const path of ["/", "/privacy", "/terms", "/credits", "/features"]) {
+  for (const path of ["/", "/features", "/pt", "/pt/features", "/fr", "/fr/features", "/es", "/es/features", "/privacy", "/terms", "/credits"]) {
     const expected = new URL(path, canonicalHome).href;
     expect(urls).toContain(expected);
     const response = await page.goto(path, { waitUntil: "domcontentloaded" });
