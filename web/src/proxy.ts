@@ -36,7 +36,6 @@ export function proxy(request: NextRequest) {
   const pathname = request.nextUrl.pathname;
   const locale = pathname.match(/^\/(pt|fr|es)(?=\/|$)/)?.[1];
   if (locale) requestHeaders.set("x-vervfy-route-language", locale === "pt" ? "pt-BR" : locale);
-  else if (pathname === "/" || pathname === "/features") requestHeaders.set("x-vervfy-route-language", "en");
   requestHeaders.set("x-nonce", nonce);
   requestHeaders.set("Content-Security-Policy", csp);
 
