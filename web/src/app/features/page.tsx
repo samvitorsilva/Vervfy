@@ -37,12 +37,12 @@ export default async function FeaturesRoute() {
         "name": title,
         "description": description,
         "isPartOf": { "@id": new URL("/#website", siteUrl).href },
-        "about": { "@id": `${pageUrl}#software` },
+        "about": { "@id": new URL("/#software", siteUrl).href },
         "inLanguage": language
       },
       {
         "@type": "SoftwareApplication",
-        "@id": `${pageUrl}#software`,
+        "@id": new URL("/#software", siteUrl).href,
         "name": "Vervfy",
         "url": siteUrl.href,
         "description": description,
