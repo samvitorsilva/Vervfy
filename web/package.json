@@ -10,10 +10,7 @@
     "test:e2e": "playwright test",
     "test:artwork-cache": "node --experimental-strip-types --test tests/private-artwork-cache.test.mjs",
     "test:e2e:google-auth": "PLAYWRIGHT_USE_PRODUCTION_SERVER=1 playwright test tests/google-auth.spec.ts",
-    "test:i18n": "node --test tests/toast-translations.test.mjs",
-    "cf:build": "npx --yes --package=@opennextjs/cloudflare@1.21.2 --package=wrangler@4.177.0 opennextjs-cloudflare build",
-    "cf:preview": "npm run cf:build && npx --yes --package=@opennextjs/cloudflare@1.21.2 --package=wrangler@4.177.0 opennextjs-cloudflare preview",
-    "cf:deploy": "npm run cf:build && npx --yes --package=@opennextjs/cloudflare@1.21.2 --package=wrangler@4.177.0 opennextjs-cloudflare deploy"
+    "test:i18n": "node --test tests/toast-translations.test.mjs"
   },
   "dependencies": {
     "@zxcvbn-ts/core": "^4.3.0",
