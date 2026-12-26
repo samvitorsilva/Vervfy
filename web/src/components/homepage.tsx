@@ -73,7 +73,7 @@ export default function Homepage({ localePrefix = "" }: { localePrefix?: string 
     <div className="homepage-page">
       <div className="homepage-content">
         <header className="homepage-header">
-          <Link className="homepage-brand" href={localePrefix ? `${localePrefix}/` : "/"} aria-label={t("Vervfy")}>
+          <Link className="homepage-brand" href={localePrefix || "/"} aria-label={t("Vervfy")}>
             <Image src="/gemini-svg.svg" alt="" width={32} height={32} />
             <span>Vervfy</span>
           </Link>
