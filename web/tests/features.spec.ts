@@ -47,6 +47,31 @@ for (const language of SUPPORTED_LANGUAGES) {
   });
 }
 
+
+test("localized feature pages use their own URL, language, and canonical", async ({ browser }) => {
+  const locales = [
+    { prefix: "/pt", language: "pt-BR" as const },
+    { prefix: "/fr", language: "fr" as const },
+    { prefix: "/es", language: "es" as const },
+  ];
+  const context = await browser.newContext({ javaScriptEnabled: false });
+  const page = await context.newPage();
+  for (const { prefix, language } of locales) {
+    const response = await page.goto(`${prefix}/features`, { waitUntil: "domcontentloaded" });
+    expect(response?.status()).toBe(200);
+    await expect(page.locator("html")).toHaveAttribute("lang", language);
+    await expect(page.locator("h1")).toHaveText(featuresContent[language].heading);
+    await expect(page).toHaveTitle(`${featuresContent[language].title} | Vervfy`);
+    await expect(page.locator('link[rel="canonical"]')).toHaveAttribute("href", new URL(`${prefix}/features`, canonical).href);
+    await expect(page.locator(`main a[href="${prefix}"]`).first()).toBeVisible();
+    const data = JSON.parse((await page.locator('script[type="application/ld+json"]').textContent())!);
+    const webpage = data["@graph"].find((entity: { "@type": string }) => entity["@type"] === "WebPage");
+    expect(webpage.inLanguage).toBe(language);
+    expect(webpage.url).toBe(new URL(`${prefix}/features`, canonical).href);
+  }
+  await context.close();
+});
+
 test("features metadata and content stay localized when switching languages", async ({ page }) => {
   let accountRequests = 0;
   await page.route("**/api/**", route => {
