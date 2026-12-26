@@ -6,6 +6,7 @@ import { lazy, Suspense, useEffect, useState } from "react";
 
 // Keep the large private player out of the public landing-page bundle.
 const LibraryApp = lazy(() => import("@/components/library-app"));
+const PlayerRuntime = lazy(() => import("@/components/player-runtime"));
 import { LibraryLoadingScreen } from "@/components/page-loading";
 import SiteFooter from "@/components/site-footer";
 import { featuresContent } from "@/lib/features-content";
@@ -65,6 +66,7 @@ export default function Homepage({ localePrefix = "" }: { localePrefix?: string 
   if (sessionStatus === "authenticated") {
     return (
       <Suspense fallback={<LibraryLoadingScreen />}>
+        <PlayerRuntime />
         <LibraryApp />
       </Suspense>
     );
