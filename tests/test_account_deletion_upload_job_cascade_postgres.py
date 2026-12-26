@@ -1,11 +1,13 @@
 """PostgreSQL regression for account deletion and upload-job FK cascade."""
 
+import unittest
+
 import sqlalchemy as sa
 
 from tests.test_staging_migrations import StagingPostgresTests
 
 
-class AccountDeletionUploadJobCascadePostgresTests:
+class TestAccountDeletionUploadJobCascadePostgres(unittest.TestCase):
     migration_target = "head"
     account_snapshot = staticmethod(StagingPostgresTests.account_snapshot)
 
