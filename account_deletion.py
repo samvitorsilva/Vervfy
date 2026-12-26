@@ -1,4 +1,4 @@
-"Shared account-row deletion transaction used by self-service and admin CLI."""
+"""Shared account-row deletion transaction used by self-service and admin CLI."""
 
 from __future__ import annotations
 
