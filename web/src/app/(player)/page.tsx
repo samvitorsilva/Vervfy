@@ -7,8 +7,10 @@ import { homepageFeatures, homepageSeo } from "@/lib/homepage-seo";
 import { languageFromAcceptLanguage, languageFromLocale } from "@/lib/language";
 
 async function homepageLanguage() {
-  return languageFromLocale((await cookies()).get("vervfy-language")?.value) ??
-    languageFromAcceptLanguage((await headers()).get("accept-language"));
+  const requestHeaders = await headers();
+  return languageFromLocale(requestHeaders.get("x-vervfy-route-language")) ??
+    languageFromLocale((await cookies()).get("vervfy-language")?.value) ??
+    languageFromAcceptLanguage(requestHeaders.get("accept-language"));
 }
 
 export async function generateMetadata(): Promise<Metadata> {
