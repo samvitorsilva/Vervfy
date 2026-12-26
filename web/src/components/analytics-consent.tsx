@@ -81,7 +81,10 @@ export default function AnalyticsConsent() {
     if (choice === null) return;
     const url = new URL(window.location.href);
     const marker = url.searchParams.get("vervfy_auth");
-    if (marker !== "signup" && marker !== "login") return;
+    if (marker !== "signup" && marker !== "login") {
+      handledAuthMarker.current = null;
+      return;
+    }
     if (handledAuthMarker.current === marker) return;
     handledAuthMarker.current = marker;
 
