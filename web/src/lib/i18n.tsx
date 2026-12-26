@@ -1563,7 +1563,7 @@ export function LanguageProvider({
     document.cookie = `vervfy-language=${next}; Path=/; Max-Age=31536000; SameSite=Lax${window.location.protocol === "https:" ? "; Secure" : ""}`;
     document.documentElement.lang = next;
     if (fixedLanguage) {
-      const basePath = pathname.replace(/^\\/(?:pt|fr|es)(?=\\/|$)/, "") || "/";
+      const basePath = pathname.replace(/^\/(?:pt|fr|es)(?=\/|$)/, "") || "/";
       const prefix = next === "en" ? "" : next === "pt-BR" ? "/pt" : `/${next}`;
       router.push(`${prefix}${basePath === "/" ? "" : basePath}` || "/");
       return;
@@ -1596,7 +1596,7 @@ export function LanguageProvider({
 
   useEffect(() => {
     document.documentElement.lang = language;
-    const contentPath = pathname.replace(/^\\/(?:pt|fr|es)(?=\\/|$)/, "") || "/";
+    const contentPath = pathname.replace(/^\/(?:pt|fr|es)(?=\/|$)/, "") || "/";
     const [title, description] =
       pageMetadata[contentPath] ?? ["Page not found", "The requested Vervfy page could not be found."];
     const translatedTitle = contentPath === "/" ? homepageSeo[language].title : `${contentPath === "/features" ? featuresContent[language].title : t(title)} | Vervfy`;
