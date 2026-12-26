@@ -108,7 +108,7 @@ export default function AuthForm({ mode }: { mode: AuthMode }) {
         body: JSON.stringify({ username: username.trim() }),
       });
       if (response.status === 303 || response.type === "opaqueredirect") {
-        window.location.assign("/");
+        window.location.assign("/?vervfy_auth=signup");
         return;
       }
       const result = (await response.json().catch(() => null)) as {
@@ -155,7 +155,7 @@ export default function AuthForm({ mode }: { mode: AuthMode }) {
       });
 
       if (response.status === 303 || response.type === "opaqueredirect") {
-        window.location.assign("/");
+        window.location.assign(isLogin ? "/?vervfy_auth=login" : "/?vervfy_auth=signup");
         return;
       }
 
