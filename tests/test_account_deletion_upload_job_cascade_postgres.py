@@ -37,7 +37,7 @@ class TestAccountDeletionUploadJobCascadePostgres(unittest.TestCase):
                     INSERT INTO public.upload_jobs(
                         id, user_id, filename, storage_path, created_at, status
                     ) VALUES (:job, :user, 'cascade.mp3',
-                              'cascade/test.mp3', 1, 'pending')
+                              NULL, 1, 'pending')
                 """),
                 {"job": job_id, "user": user_id},
             )
