@@ -117,11 +117,12 @@ export default function AnalyticsConsent() {
         if (typeof account.id !== "string" || !account.id) {
           throw new Error("account_identifier_unavailable");
         }
-        await captureAccountEvent(
+        const queued = await captureAccountEvent(
           marker === "signup" ? "account_signed_up" : "account_logged_in",
           account.id,
           language,
         );
+        if (!queued) throw new Error("account_event_not_queued");
         if (cancelled) return;
         handledAuthMarker.current = marker;
         clearMarker();
