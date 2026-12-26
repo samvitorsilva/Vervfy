@@ -31,10 +31,19 @@ export function proxy(request: NextRequest) {
     "worker-src 'self' blob:",
     "manifest-src 'self'",
   ].join("; ");
+  const pathname = request.nextUrl.pathname;
+  const localeMatch = pathname.match(/^\\/(pt|fr|es)(?=\\/|$)/i);
+  const locale = localeMatch?.[1]?.toLowerCase();
+
+  // Locale URLs are authoritative. Normalize case so /PT and /pt resolve identically.
+  if (localeMatch && localeMatch[1] !== locale) {
+    const canonicalUrl = request.nextUrl.clone();
+    canonicalUrl.pathname = pathname.replace(/^\\/(pt|fr|es)(?=\\/|$)/i, `/${locale}`);
+    return NextResponse.redirect(canonicalUrl, 308);
+  }
+
   const requestHeaders = new Headers(request.headers);
   requestHeaders.delete("x-vervfy-route-language");
-  const pathname = request.nextUrl.pathname;
-  const locale = pathname.match(/^\/(pt|fr|es)(?=\/|$)/)?.[1];
   if (locale) requestHeaders.set("x-vervfy-route-language", locale === "pt" ? "pt-BR" : locale);
   requestHeaders.set("x-nonce", nonce);
   requestHeaders.set("Content-Security-Policy", csp);
