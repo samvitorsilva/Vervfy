@@ -50,8 +50,8 @@ export const viewport: Viewport = {
 export default async function RootLayout({ children }: { children: ReactNode }) {
   const cookieStore = await cookies();
   const requestHeaders = await headers();
-  const language =
-    languageFromLocale(requestHeaders.get("x-vervfy-route-language")) ??
+  const routeLanguage = languageFromLocale(requestHeaders.get("x-vervfy-route-language"));
+  const language = routeLanguage ??
     languageFromLocale(cookieStore.get("vervfy-language")?.value) ??
     languageFromAcceptLanguage(requestHeaders.get("accept-language"));
   const nonce = requestHeaders.get("x-nonce") ?? undefined;
@@ -87,7 +87,7 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
           <div className="field-blob field-blob-a" />
           <div className="field-blob field-blob-b" />
         </div>
-        <RootProviders initialLanguage={language}>{children}</RootProviders>
+        <RootProviders initialLanguage={language} fixedLanguage={Boolean(routeLanguage)}>{children}</RootProviders>
       </body>
     </html>
   );
