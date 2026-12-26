@@ -32,13 +32,13 @@ export function proxy(request: NextRequest) {
     "manifest-src 'self'",
   ].join("; ");
   const pathname = request.nextUrl.pathname;
-  const localeMatch = pathname.match(/^\\/(pt|fr|es)(?=\\/|$)/i);
+  const localeMatch = pathname.match(/^\/(pt|fr|es)(?=\/|$)/i);
   const locale = localeMatch?.[1]?.toLowerCase();
 
   // Locale URLs are authoritative. Normalize case so /PT and /pt resolve identically.
   if (localeMatch && localeMatch[1] !== locale) {
     const canonicalUrl = request.nextUrl.clone();
-    canonicalUrl.pathname = pathname.replace(/^\\/(pt|fr|es)(?=\\/|$)/i, `/${locale}`);
+    canonicalUrl.pathname = pathname.replace(/^\/(pt|fr|es)(?=\/|$)/i, \`/\${locale}\`);
     return NextResponse.redirect(canonicalUrl, 308);
   }
 
