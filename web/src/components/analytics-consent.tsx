@@ -86,7 +86,6 @@ export default function AnalyticsConsent() {
       return;
     }
     if (handledAuthMarker.current === marker) return;
-    handledAuthMarker.current = marker;
 
     const clearMarker = () => {
       const current = new URL(window.location.href);
@@ -96,26 +95,53 @@ export default function AnalyticsConsent() {
 
     if (choice === "rejected") {
       clearMarker();
+      handledAuthMarker.current = marker;
       return;
     }
 
-    void fetch("/api/me", { credentials: "same-origin", cache: "no-store" })
-      .then(async (response) => {
-        if (!response.ok) throw new Error("Session verification failed");
-        return response.json() as Promise<{ id?: unknown }>;
-      })
-      .then(async (account) => {
-        if (typeof account.id !== "string") throw new Error("Account identifier unavailable");
+    let cancelled = false;
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    let attempts = 0;
+    const retryDelays = [1000, 2000, 4000, 8000, 15000];
+
+    const verifyAndCapture = async () => {
+      try {
+        const response = await fetch("/api/me", {
+          credentials: "same-origin",
+          cache: "no-store",
+        });
+        if (!response.ok) {
+          throw new Error(`session_http_${response.status}`);
+        }
+        const account = (await response.json()) as { id?: unknown };
+        if (typeof account.id !== "string" || !account.id) {
+          throw new Error("account_identifier_unavailable");
+        }
         await captureAccountEvent(
           marker === "signup" ? "account_signed_up" : "account_logged_in",
           account.id,
           language,
         );
+        if (cancelled) return;
+        handledAuthMarker.current = marker;
         clearMarker();
-      })
-      .catch(() => {
-        handledAuthMarker.current = null;
-      });
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : "unknown_error";
+        console.warn("[Vervfy analytics] Account event verification failed:", reason);
+        if (cancelled) return;
+        if (attempts >= retryDelays.length) return;
+        const delay = retryDelays[attempts++];
+        retryTimer = setTimeout(() => {
+          if (!cancelled) void verifyAndCapture();
+        }, delay);
+      }
+    };
+
+    void verifyAndCapture();
+    return () => {
+      cancelled = true;
+      if (retryTimer !== undefined) clearTimeout(retryTimer);
+    };
   }, [choice, language, pathname]);
 
   const choose = (next: "accepted" | "rejected") => {
