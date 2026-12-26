@@ -10,6 +10,7 @@ import { LibraryLoadingScreen } from "@/components/page-loading";
 import SiteFooter from "@/components/site-footer";
 import { featuresContent } from "@/lib/features-content";
 import { useLanguage } from "@/lib/i18n";
+import HomepageSearchContent from "@/components/homepage-search-content";
 
 type SessionStatus = "checking" | "anonymous" | "authenticated" | "error";
 
@@ -129,6 +130,8 @@ export default function Homepage({ localePrefix = "" }: { localePrefix?: string 
               </ul>
             </aside>
           </section>
+
+          <HomepageSearchContent language={language} />
 
           <p className="homepage-privacy">
             {t("Each account has its own separate music library.")}{" "}
