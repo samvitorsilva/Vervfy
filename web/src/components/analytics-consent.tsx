@@ -60,6 +60,7 @@ export default function AnalyticsConsent() {
   const pathname = usePathname();
   const { language } = useLanguage();
   const [choice, setChoice] = useState<"accepted" | "rejected" | null>(null);
+  const [consentLoaded, setConsentLoaded] = useState(false);
   const [open, setOpen] = useState(false);
   const handledAuthMarker = useRef<string | null>(null);
   const labels = copy[language] ?? copy.en;
@@ -67,6 +68,7 @@ export default function AnalyticsConsent() {
   useEffect(() => {
     const savedChoice = getAnalyticsConsent();
     setChoice(savedChoice);
+    setConsentLoaded(true);
     if (savedChoice === null) setOpen(true);
   }, []);
 
@@ -153,14 +155,16 @@ export default function AnalyticsConsent() {
 
   return (
     <>
-      <button
-        type="button"
-        className="analytics-privacy-trigger"
-        onClick={() => setOpen(true)}
-        aria-haspopup="dialog"
-      >
-        {labels.manage}
-      </button>
+      {consentLoaded && choice === null && (
+        <button
+          type="button"
+          className="analytics-privacy-trigger"
+          onClick={() => setOpen(true)}
+          aria-haspopup="dialog"
+        >
+          {labels.manage}
+        </button>
+      )}
       {open && (
         <div className="analytics-consent-backdrop">
           <section
