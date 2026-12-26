@@ -60,6 +60,7 @@ from account_deletion import delete_account_records as _delete_account_records
 from b2_routes import account_enabled as b2_account_enabled
 from b2_routes import build_router as build_b2_router
 from b2_routes import issue_track_lease as issue_b2_track_lease
+from b2_routes import offline_enabled as b2_offline_enabled
 from b2_storage import B2ArtworkConflict, B2Error, B2QuotaError, B2UploadNotStarted
 from b2_storage import configured_adapter as configured_b2_adapter
 from runtime_environment import runtime_environment
@@ -5300,6 +5301,13 @@ def update_track_metadata(
 def track_playback_lease(
     track_id: str, request: Request, user=Depends(require_api_user), purpose: str = "playback"
 ) -> Response:
+    # Enforce the requested capability before provider lookup. An unmapped B2
+    # track may use the legacy provider for normal playback, but that fallback
+    # must never bypass the global offline-access switch.
+    if purpose not in ("playback", "offline"):
+        raise HTTPException(status_code=404, detail="Invalid lease purpose")
+    if purpose == "offline" and not b2_offline_enabled():
+        raise HTTPException(status_code=404, detail="Offline access is disabled")
     if not (audio_security.enabled(user["id"]) or b2_account_enabled(user["id"])):
         raise HTTPException(status_code=404, detail="Not found")
     library = get_library(user["id"])
