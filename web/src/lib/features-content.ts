@@ -13,7 +13,7 @@ export const featuresContent: Record<Language, FeaturesContent> = {
   en: {
     title: "Personal music player with lyrics and artist insights",
     description: "Vervfy is a polished personal music player for your own collection. Upload music, organize playlists and favorites, follow available lyrics, explore artist insights and save tracks for offline listening.",
-    heading: "Your music deserves a better listening space.",
+    heading: "A personal music player built around your own collection.",
     intro: "Vervfy is a premium-feeling personal music player, ready to use from the moment you arrive. Bring your own audio collection into a considered web experience built around listening, discovery and the details that make each track yours.",
     link: "Explore Vervfy features",
     sections: [
@@ -30,7 +30,7 @@ export const featuresContent: Record<Language, FeaturesContent> = {
   "pt-BR": {
     title: "Player de música pessoal com letras e informações sobre artistas",
     description: "O Vervfy é um player de música pessoal, com uma experiência refinada para sua própria coleção. Envie músicas, organize playlists e favoritos, acompanhe letras disponíveis, conheça artistas e salve faixas para ouvir offline.",
-    heading: "Sua música merece uma experiência à altura.",
+    heading: "Um player de música pessoal feito para sua própria coleção.",
     intro: "O Vervfy é um player de música pessoal com uma experiência premium desde o primeiro acesso. Traga sua coleção de áudio para um ambiente web cuidadosamente projetado para ouvir, descobrir e aproveitar os detalhes de cada faixa.",
     link: "Explore os recursos do Vervfy",
     sections: [
@@ -47,7 +47,7 @@ export const featuresContent: Record<Language, FeaturesContent> = {
   fr: {
     title: "Lecteur de musique personnel avec paroles et infos sur les artistes",
     description: "Vervfy est un lecteur de musique personnel soigné pour votre propre collection. Importez votre musique, organisez vos playlists et favoris, consultez les paroles disponibles, découvrez les artistes et enregistrez des morceaux hors ligne.",
-    heading: "Votre musique mérite un bel espace d’écoute.",
+    heading: "Un lecteur de musique personnel conçu pour votre propre collection.",
     intro: "Vervfy est un lecteur de musique personnel à l’expérience soignée et premium dès la première visite. Retrouvez votre collection audio dans un espace web conçu avec attention pour l’écoute, la découverte et les détails qui rendent chaque morceau unique.",
     link: "Découvrir les fonctionnalités de Vervfy",
     sections: [
@@ -64,7 +64,7 @@ export const featuresContent: Record<Language, FeaturesContent> = {
   es: {
     title: "Reproductor de música personal con letras e información de artistas",
     description: "Vervfy es un reproductor de música personal y cuidado para tu propia colección. Sube música, organiza listas y favoritos, consulta letras disponibles, descubre artistas y guarda canciones para escucharlas sin conexión.",
-    heading: "Tu música merece un espacio de escucha mejor.",
+    heading: "Un reproductor de música personal diseñado para tu propia colección.",
     intro: "Vervfy es un reproductor de música personal con una experiencia cuidada y premium desde el primer momento. Reúne tu colección de audio en un espacio web diseñado para escuchar, descubrir y disfrutar los detalles que hacen tuya cada canción.",
     link: "Explora las funciones de Vervfy",
     sections: [
