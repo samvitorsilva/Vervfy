@@ -8,7 +8,7 @@ export function proxy(request: NextRequest) {
       ? new URL(process.env.BACKEND_URL).origin
       : null;
   const mediaSources = ["'self'", "blob:", "https://*.supabase.co"];
-  const connectSources = ["'self'", "https://*.supabase.co"];
+  const connectSources = ["'self'", "https://*.supabase.co", "https://eu.i.posthog.com"];
   if (process.env.NODE_ENV === "production") {
     connectSources.push("wss://vervfy.onrender.com");
   }

@@ -8,6 +8,7 @@ import LiquidGlass from "@/components/liquid-glass";
 import ServiceWorkerRegistration from "@/components/service-worker-registration";
 import LaunchScreen from "@/components/launch-screen";
 import { LanguageProvider, type Language } from "@/lib/i18n";
+import AnalyticsConsent from "@/components/analytics-consent";
 
 // React 19.3 ships this stable component; the installed React 19 type package lags it.
 const PageTransition = (React as typeof React & { ViewTransition: ComponentType<{ children: ReactNode; name: string }> }).ViewTransition;
@@ -76,6 +77,7 @@ export default function RootProviders({
       <LaunchScreen />
       <LiquidGlass />
       <PageTransition name="page">{children}</PageTransition>
+      <AnalyticsConsent />
       <audio ref={audioRef} crossOrigin="anonymous" preload="metadata" playsInline hidden />
       <audio ref={standbyAudioRef} crossOrigin="anonymous" preload="none" playsInline hidden />
     </LanguageProvider>

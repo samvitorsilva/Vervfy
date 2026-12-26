@@ -4,7 +4,7 @@ import LegalDocument from "@/components/legal-document";
 import { useLanguage } from "@/lib/i18n";
 
 export default function PrivacyPolicyContent() {
-  const { t } = useLanguage();
+  const { t, language } = useLanguage();
 
   return (
     <LegalDocument title="Privacy Policy">
@@ -44,7 +44,13 @@ export default function PrivacyPolicyContent() {
           {t("Optional LRCLIB lookups send track and artist search terms and, where supplied, album or duration metadata or a search query from the app server to LRCLIB. Cover and artist lookups may send track and artist names to MusicBrainz, artist, title, or album metadata to TheAudioDB, or artist names to Wikipedia; some run automatically while resolving artwork or a profile. MusicBrainz and Cover Art Archive also receive server requests to resolve cover art. Uploaded audio files are not sent to these lookup providers. Shared result caches may retain normalized names, provider IDs, URLs, statuses, and timestamps without an account ID. The browser may load images directly from TheAudioDB or Cover Art Archive and fonts from Google Fonts; those providers can receive your IP address and ordinary browser request information.")}
         </p>
         <p>
-          {t("Vervfy does not currently configure its own advertising or analytics services. Hosting and service-provider logs may still record technical request data; their retention periods have not been independently verified.")}
+          {language === "pt-BR"
+            ? "Se você permitir nas opções de privacidade, a Vervfy envia ao PostHog EU Cloud eventos limitados de análise de produto, começando por categorias de páginas públicas. Esses eventos usam um identificador aleatório do navegador e não são associados à sua conta. Não enviamos nomes de usuário, e-mails, IDs de conta, títulos de músicas, nomes de arquivos, letras ou conteúdo da biblioteca. A captura automática de interações, mapas de calor e gravações de sessão ficam desativados. Nenhum evento de análise é enviado antes da sua escolha. O PostHog pode processar dados técnicos da conexão, como endereço IP, ao receber solicitações; os prazos de retenção do provedor não foram verificados."
+            : language === "fr"
+              ? "Si vous l’autorisez dans les choix de confidentialité, Vervfy envoie à PostHog EU Cloud des événements limités d’analyse du produit, en commençant par des catégories de pages publiques. Ces événements utilisent un identifiant aléatoire du navigateur et ne sont pas associés à votre compte. Nous n’envoyons pas les noms d’utilisateur, adresses e-mail, identifiants de compte, titres de morceaux, noms de fichiers, paroles ni contenu de la bibliothèque. La capture automatique des interactions, les cartes thermiques et les enregistrements de session restent désactivés. Aucun événement analytique n’est envoyé avant votre choix. PostHog peut traiter des données techniques de connexion, comme l’adresse IP, lors de la réception des requêtes ; les durées de conservation du fournisseur n’ont pas été vérifiées."
+              : language === "es"
+                ? "Si lo permites en las opciones de privacidad, Vervfy envía a PostHog EU Cloud eventos limitados de analítica del producto, empezando por categorías de páginas públicas. Estos eventos utilizan un identificador aleatorio del navegador y no se vinculan a tu cuenta. No enviamos nombres de usuario, correos electrónicos, identificadores de cuenta, títulos de canciones, nombres de archivos, letras ni contenido de la biblioteca. La captura automática de interacciones, los mapas de calor y las grabaciones de sesiones permanecen desactivados. No se envía ningún evento analítico antes de tu elección. PostHog puede procesar datos técnicos de conexión, como la dirección IP, al recibir solicitudes; no se han verificado los periodos de conservación del proveedor."
+                : "If you allow it in Privacy choices, Vervfy sends limited product-analytics events to PostHog EU Cloud, starting with public-page categories. These events use a random browser identifier and are not linked to your account. We do not send usernames, email addresses, account IDs, track titles, filenames, lyrics, or private library content. Automatic interaction capture, heatmaps, and session recordings remain disabled. No analytics events are sent before you make a choice. PostHog may process technical connection data, such as IP address, when receiving requests; the provider’s retention periods have not been verified."}
         </p>
       </section>
 
@@ -55,6 +61,15 @@ export default function PrivacyPolicyContent() {
         </p>
         <p>
           {t("Tracks downloaded for offline listening, with optional covers and saved lyrics, are stored in this browser's IndexedDB without automatic expiry. They remain until removed or browser data is cleared. Account deletion attempts to remove this account's offline copies from the browser where deletion was requested; offline copies on other devices are not reachable through that request.")}
+        </p>
+        <p>
+          {language === "pt-BR"
+            ? "Sua escolha de análise e um identificador aleatório do navegador são armazenados localmente. Você pode alterar ou retirar sua escolha a qualquer momento pelo controle Opções de privacidade."
+            : language === "fr"
+              ? "Votre choix concernant l’analyse et un identifiant aléatoire du navigateur sont stockés localement. Vous pouvez modifier ou retirer votre choix à tout moment avec le contrôle Choix de confidentialité."
+              : language === "es"
+                ? "Tu elección de analítica y un identificador aleatorio del navegador se almacenan localmente. Puedes cambiar o retirar tu elección en cualquier momento mediante el control Opciones de privacidad."
+                : "Your analytics choice and a random browser identifier are stored locally. You can change or withdraw your choice at any time using the Privacy choices control."}
         </p>
         <p>
           {t("Account API responses, including profile photos and track covers, use private, no-store cache headers. The service worker does not cache account API responses.")}
