@@ -51,6 +51,7 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
   const cookieStore = await cookies();
   const requestHeaders = await headers();
   const language =
+    languageFromLocale(requestHeaders.get("x-vervfy-route-language")) ??
     languageFromLocale(cookieStore.get("vervfy-language")?.value) ??
     languageFromAcceptLanguage(requestHeaders.get("accept-language"));
   const nonce = requestHeaders.get("x-nonce") ?? undefined;
