@@ -18,11 +18,6 @@
 /.next/
 /out/
 
-# Cloudflare Workers / OpenNext
-/.open-next/
-/.wrangler/
-cloudflare-env.d.ts
-
 # production
 /build
 
