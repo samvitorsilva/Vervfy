@@ -4,10 +4,10 @@ import { SUPPORTED_LANGUAGES } from "../src/lib/language";
 
 const canonicalHome = new URL("/", process.env.SEO_EXPECTED_SITE_URL ?? process.env.PLAYWRIGHT_BASE_URL ?? "http://127.0.0.1:3100").href;
 const headings = {
-  en: "Vervfy — your personal music library, accessible from anywhere.",
-  "pt-BR": "Vervfy — sua biblioteca pessoal de música, acessível de qualquer lugar.",
-  fr: "Vervfy — votre bibliothèque musicale personnelle, accessible partout.",
-  es: "Vervfy — tu biblioteca personal de música, accesible desde cualquier lugar.",
+  en: "Your personal cloud music player for your own MP3 collection.",
+  "pt-BR": "Seu player de música pessoal na nuvem para sua própria coleção de MP3.",
+  fr: "Votre lecteur de musique personnel dans le cloud pour votre propre collection de MP3.",
+  es: "Tu reproductor de música personal en la nube para tu propia colección de MP3.",
 };
 
 for (const language of SUPPORTED_LANGUAGES) {
@@ -35,6 +35,7 @@ for (const language of SUPPORTED_LANGUAGES) {
     expect(websites).toEqual([{ "@type": "WebSite", "@id": `${canonicalHome}#website`, name: "Vervfy", url: canonicalHome }]);
     expect(apps).toHaveLength(1);
     const schema = apps[0];
+    expect(schema["@id"]).toBe(`${canonicalHome}#software`);
     expect(schema.name).toBe("Vervfy");
     expect(schema.url).toBe(canonicalHome);
     expect(schema).not.toHaveProperty("aggregateRating");
