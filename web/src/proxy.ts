@@ -32,6 +32,9 @@ export function proxy(request: NextRequest) {
     "manifest-src 'self'",
   ].join("; ");
   const requestHeaders = new Headers(request.headers);
+  requestHeaders.delete("x-vervfy-route-language");
+  const locale = request.nextUrl.pathname.match(/^\/(pt|fr|es)(?=\/|$)/)?.[1];
+  if (locale) requestHeaders.set("x-vervfy-route-language", locale === "pt" ? "pt-BR" : locale);
   requestHeaders.set("x-nonce", nonce);
   requestHeaders.set("Content-Security-Policy", csp);
 
