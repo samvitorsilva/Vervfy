@@ -71,20 +71,26 @@ export async function captureAccountEvent(
       },
     });
 
-    if (navigator.sendBeacon?.(CAPTURE_URL, payload)) return true;
-    await fetch(CAPTURE_URL, {
+    // Use a CORS-safelisted text/plain request so the browser can read PostHog's
+    // actual acknowledgement without a JSON preflight. A queued Beacon is not
+    // proof of ingestion, so account markers are cleared only after this succeeds.
+    const response = await fetch(CAPTURE_URL, {
       method: "POST",
-      mode: "no-cors",
+      mode: "cors",
       credentials: "omit",
       referrerPolicy: "no-referrer",
       keepalive: true,
+      headers: { "Content-Type": "text/plain;charset=UTF-8" },
       body: payload,
     });
+    if (!response.ok) throw new Error(`posthog_http_${response.status}`);
+    const result = await response.json().catch(() => null) as { status?: unknown } | null;
+    if (result?.status !== "Ok") throw new Error("posthog_rejected_event");
     return true;
   } catch (error) {
     console.warn(
-      "[Vervfy analytics] Could not queue account event:",
-      error instanceof Error ? error.name : "UnknownError",
+      "[Vervfy analytics] Account event delivery failed:",
+      error instanceof Error ? error.message : "UnknownError",
     );
     return false;
   }
