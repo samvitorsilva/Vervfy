@@ -1,4 +1,4 @@
-const CONSENT_KEY = "vervfy:analytics-consent";
+const CONSENT_KEY = "vervfy:analytics-consent:v2";
 const DISTINCT_ID_KEY = "vervfy:analytics-id";
 const PROJECT_KEY = process.env.NEXT_PUBLIC_POSTHOG_KEY;
 const CAPTURE_URL = "https://eu.i.posthog.com/i/v0/e/";
