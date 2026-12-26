@@ -1,4 +1,4 @@
-"""Shared account-row deletion transaction used by self-service and admin CLI."""
+"Shared account-row deletion transaction used by self-service and admin CLI."""
 
 from __future__ import annotations
 
@@ -14,7 +14,6 @@ from db import (
     ProviderIdentity,
     TrackListen,
     TrackRecord,
-    UploadJob,
     User,
     tenant_session,
 )
@@ -52,9 +51,10 @@ def delete_account_records(
         session.query(TrackRecord).filter_by(user_id=user_id).delete(
             synchronize_session=False
         )
-        session.query(UploadJob).filter_by(user_id=user_id).delete(
-            synchronize_session=False
-        )
+        # upload_jobs.user_id has an ON DELETE CASCADE foreign key. Let
+        # PostgreSQL remove those child rows when User is deleted: app_runtime
+        # intentionally has no direct upload_jobs DELETE privilege, and the
+        # existing upload_jobs trigger still enforces its maintenance gate.
         session.query(Playlist).filter_by(user_id=user_id).delete(
             synchronize_session=False
         )
