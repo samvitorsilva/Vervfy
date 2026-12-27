@@ -132,6 +132,33 @@ def test_success_commits_claim_before_exact_storage_delete(monkeypatch):
     assert any("complete_cleanup" in query for query in complete_session.queries)
 
 
+
+def test_cleanup_auth_is_prepared_before_claiming_a_lease(monkeypatch):
+    claim_session = FakeSession("claim")
+    complete_session = FakeSession("complete")
+    sessions = SessionFactory(claim_session, complete_session)
+
+    class PreparedStorage(RecordingStorage):
+        def __init__(self, claim_session, sessions):
+            super().__init__(claim_session)
+            self.sessions = sessions
+            self.prepared = False
+
+        def prepare(self):
+            assert self.sessions.used == []
+            self.prepared = True
+
+        def delete_if_present(self, path):
+            assert self.prepared
+            super().delete_if_present(path)
+
+    storage = PreparedStorage(claim_session, sessions)
+    worker = configured_worker(monkeypatch, sessions, storage)
+
+    assert worker.run_once() is True
+    assert storage.prepared is True
+    assert storage.calls == [PATH]
+
 def test_provider_failure_is_recorded_with_fenced_retry(monkeypatch):
     claim_session = FakeSession("claim")
     retry_session = FakeSession("retry")
