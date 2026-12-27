@@ -336,6 +336,7 @@ def upgrade():
             WHERE o.owner=OLD.id
             ON CONFLICT(request_id,object_id) DO NOTHING;
 
+            PERFORM vervfy_b2.refresh_account_deletion_request(deletion_request_id);
             RETURN OLD;
         END
         $$

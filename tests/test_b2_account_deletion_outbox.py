@@ -368,7 +368,7 @@ class B2AccountDeletionOutboxPostgresTests(unittest.TestCase):
                 WHERE owner='a'
             """)
         ).one()
-        self.assertEqual(request.status, "pending")
+        self.assertEqual(request.status, "held")
         items = self.connection.execute(
             sa.text("""
                 SELECT object_id,object_key,provider_version_id,source_state,status

@@ -818,13 +818,22 @@ export default function AccountSettings({
         confirmation: String(formData.get("confirmation") ?? ""),
       });
       clearCachedLyrics();
-      await clearPrivateArtworkCache({ strict: true });
+      let localCleanupFailed = false;
+      try {
+        await clearPrivateArtworkCache({ strict: true });
+      } catch (reason) {
+        console.error("Could not clear private artwork after account deletion.", reason);
+        localCleanupFailed = true;
+      }
       try {
         await clearOfflineTracks(accountId);
       } catch (reason) {
         console.error("Could not clear offline downloads after account deletion.", reason);
+        localCleanupFailed = true;
+      }
+      if (localCleanupFailed) {
         window.alert(
-          t("Your account was deleted, but offline downloads could not be removed from this browser. Clear this site's browser storage manually."),
+          t("Your account was deleted, but some cached files could not be removed from this browser. Clear this site's browser storage manually."),
         );
       }
       window.location.assign("/login?account_deleted=1");
