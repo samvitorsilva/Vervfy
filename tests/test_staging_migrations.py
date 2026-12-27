@@ -26,7 +26,7 @@ from alembic import command
 
 ROOT = Path(__file__).resolve().parents[1]
 HEAD = "0053_upload_job_worker"
-CHAIN_HEAD = "0056_managed_storage_cleanup_gate"
+CHAIN_HEAD = "0057_b2_account_deletion_outbox"
 POSTGRES_TEST_PORT = 55432
 PRE_ACCOUNT_MIGRATION_HEAD = "0020_playlist_last_played"
 ACCOUNT_TABLES = {
@@ -56,7 +56,7 @@ class MigrationChainTests(unittest.TestCase):
         script = ScriptDirectory.from_config(Config(str(ROOT / "alembic.ini")))
         self.assertEqual(script.get_heads(), [CHAIN_HEAD])
         chain = list(script.walk_revisions())
-        self.assertEqual(len(chain), 56)
+        self.assertEqual(len(chain), 57)
         for newer, older in itertools.pairwise(chain):
             self.assertEqual(newer.down_revision, older.revision)
         self.assertIsNone(chain[-1].down_revision)
