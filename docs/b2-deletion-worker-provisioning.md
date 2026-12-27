@@ -44,7 +44,10 @@ restricted lifecycle role, and grants only:
   `vervfy_storage_lifecycle_owner`, needed to create its SECURITY DEFINER
   routines;
 - `DELETE` on `vervfy_storage.recording_claims` to that same owner role,
-  needed for tenant-bound claim cleanup.
+  needed for tenant-bound claim cleanup;
+- temporary `USAGE` on `vervfy_storage` and `TRIGGER` on
+  `vervfy_storage.objects` to `vervfy_prod_migrator`, needed to attach the
+  account-owner insert guard without changing table ownership.
 
 Then run the Alembic 0057 migration using the direct migration login. The
 migration fails closed if either prerequisite is missing. Immediately after
