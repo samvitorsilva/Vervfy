@@ -209,7 +209,7 @@ def upgrade():
                 (source_state='ready' AND provider_version_id IS NOT NULL
                  AND length(provider_version_id) BETWEEN 1 AND 1024
                  AND provider_version_id<>'null'
-                 AND status IN ('pending','leased','deleting','verifying','retry','done'))
+                 AND status IN ('pending','leased','deleting','verifying','retry','done','held'))
             ),
             CHECK(
                 (status IN ('leased','deleting','verifying')
