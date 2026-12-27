@@ -34,6 +34,11 @@ physical-deletion gates closed throughout:
    `scripts/postflight_0058_storage_cleanup.sql` as `supabase_admin` to
    revoke both temporary CREATE grants and the temporary SET ROLE membership.
 
+If 0058 fails and Alembic remains at exact revision 0057, inspect the failure
+and use `scripts/rollback_preflight_0058_storage_cleanup.sql` to remove only
+the temporary grants before retrying. Never use that rollback after 0058
+commits.
+
 Do not target 0058 directly from 0056 or combine the Supabase SQL migration
 with an Alembic upgrade. Migration authorization does not authorize worker
 activation or object deletion.
@@ -73,8 +78,10 @@ grants, and verifies the lifecycle owner's narrow table `DELETE` privilege
 remains.
 
 Both SQL scripts are transactional and abort on a revision or privilege
-mismatch. Do not run the preflight on a database other than the intended
-production project, and do not run the postflight unless 0057 has committed.
+mismatch. If 0057 fails and Alembic remains at exact revision 0056, inspect the
+failure and use `scripts/rollback_preflight_0057_storage_lifecycle.sql` to
+remove only the temporary grants before retrying. Never use that rollback
+after 0057 commits. Do not run these scripts on another database.
 
 
 The worker runs inside the existing `vervfy-api` process. It does not need a
