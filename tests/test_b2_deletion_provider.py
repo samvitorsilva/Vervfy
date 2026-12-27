@@ -13,7 +13,7 @@ from b2_deletion_provider import (
     B2DeletionTarget,
 )
 from b2_deletion_s3 import B2DeletionS3Boundary
-from b2_storage import BUCKET, ENDPOINT
+from b2_storage import BUCKET, ENDPOINT, B2Error
 
 
 def target():
@@ -226,7 +226,7 @@ class B2DeletionTransportBoundaryTests(unittest.TestCase):
 
     def test_rejects_bucket_wide_or_wrong_key_listing(self):
         for prefix in ("media/", "media/other", self.item.object_key + "/child"):
-            with self.subTest(prefix=prefix), self.assertRaises(Exception):
+            with self.subTest(prefix=prefix), self.assertRaises(B2Error):
                 self.boundary.check_scope(
                     {"Bucket": BUCKET, "Prefix": prefix},
                     self.model("ListObjectVersions"),
@@ -265,14 +265,14 @@ class B2DeletionTransportBoundaryTests(unittest.TestCase):
             },
         )
         for params in invalid:
-            with self.subTest(params=params), self.assertRaises(Exception):
+            with self.subTest(params=params), self.assertRaises(B2Error):
                 self.boundary.check_scope(params, self.model("DeleteObject"))
 
     def test_rejects_other_operations_and_endpoint_escape(self):
-        with self.assertRaises(Exception):
+        with self.assertRaises(B2Error):
             self.boundary.begin_call(self.model("PutObject"))
         self.boundary.begin_call(self.model("DeleteObject"))
-        with self.assertRaises(Exception):
+        with self.assertRaises(B2Error):
             self.boundary.before_send(
                 SimpleNamespace(
                     url="https://example.invalid/" + BUCKET + "/" + self.item.object_key,
