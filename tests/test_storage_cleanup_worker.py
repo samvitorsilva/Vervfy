@@ -159,6 +159,24 @@ def test_cleanup_auth_is_prepared_before_claiming_a_lease(monkeypatch):
     assert storage.prepared is True
     assert storage.calls == [PATH]
 
+
+def test_auth_preparation_failure_does_not_claim_cleanup_job(monkeypatch):
+    claim_session = FakeSession("claim")
+    sessions = SessionFactory(claim_session)
+
+    class UnavailableStorage(RecordingStorage):
+        def prepare(self):
+            raise RuntimeError("cleanup auth unavailable")
+
+    storage = UnavailableStorage(claim_session)
+    worker = configured_worker(monkeypatch, sessions, storage)
+
+    with pytest.raises(RuntimeError, match="cleanup auth unavailable"):
+        worker.run_once()
+
+    assert sessions.used == []
+    assert storage.calls == []
+
 def test_provider_failure_is_recorded_with_fenced_retry(monkeypatch):
     claim_session = FakeSession("claim")
     retry_session = FakeSession("retry")
