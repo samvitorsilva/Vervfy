@@ -314,7 +314,10 @@ def build_worker(env: Mapping[str, str] | None = None):
     engine = create_engine(
         config.database_url,
         poolclass=NullPool,
-        connect_args={\n            "application_name": "vervfy-b2-deletion-worker",\n            "connect_timeout": 5,\n        },
+        connect_args={
+            "application_name": "vervfy-b2-deletion-worker",
+            "connect_timeout": 5,
+        },
     )
     client = build_b2_deletion_transport(
         config.b2_key_id, config.b2_application_key
