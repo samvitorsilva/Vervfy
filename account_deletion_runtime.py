@@ -21,6 +21,13 @@ class AccountDeletionRuntime:
 
     def _build(self):
         resources = []
+        for flag in (
+            "VERVFY_B2_DELETION_WORKER_ENABLED",
+            "VERVFY_PHYSICAL_STORAGE_CLEANUP",
+        ):
+            value = os.environ.get(flag, "0").strip()
+            if value not in {"0", "1"}:
+                raise RuntimeError(f"{flag} must be exactly 0 or 1")
         try:
             if os.environ.get("VERVFY_B2_DELETION_WORKER_ENABLED", "0").strip() == "1":
                 from b2_deletion_worker import WorkerDisabled, build_worker
