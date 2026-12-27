@@ -28,6 +28,36 @@ with the Alembic upgrade. Both physical-deletion gates must remain disabled
 through all three stages. Migration authorization does not authorize worker
 activation or object deletion.
 
+## 0057 storage-lifecycle DBA prerequisites
+
+The direct `vervfy_prod_migrator` login is intentionally not the owner of
+`vervfy_storage`. Do not add it to a broad schema-owner role and do not change
+the schema or table owners to make the migration pass.
+
+After the read-only 0056 preflight and before authorizing 0057, a database
+administrator must run
+`scripts/preflight_0057_storage_lifecycle.sql` in the production SQL editor.
+It requires the exact 0056 revision, verifies the existing schema/table and
+restricted lifecycle role, and grants only:
+
+- temporary `CREATE` on `vervfy_storage` to
+  `vervfy_storage_lifecycle_owner`, needed to create its SECURITY DEFINER
+  routines;
+- `DELETE` on `vervfy_storage.recording_claims` to that same owner role,
+  needed for tenant-bound claim cleanup.
+
+Then run the Alembic 0057 migration using the direct migration login. The
+migration fails closed if either prerequisite is missing. Immediately after
+the migration commits, run
+`scripts/postflight_0057_storage_lifecycle.sql` as the database administrator.
+It requires exact revision 0057, verifies the new routines are owned by the
+lifecycle owner and the B2 gate remains closed, revokes temporary schema
+`CREATE`, and verifies that the narrow table `DELETE` privilege remains.
+
+Both SQL scripts are transactional and abort on a revision or privilege
+mismatch. Do not run the preflight on a database other than the intended
+production project, and do not run the postflight unless 0057 has committed.
+
 
 The worker runs inside the existing `vervfy-api` process. It does not need a
 separate Render service. Its database login and B2 application key must be
