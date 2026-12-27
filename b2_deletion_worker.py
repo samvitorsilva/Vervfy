@@ -13,7 +13,6 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Mapping
-from urllib.parse import urlsplit
 from uuid import UUID
 
 from sqlalchemy import create_engine, text
@@ -36,6 +35,7 @@ log = logging.getLogger("vervfy.b2_deletion_worker")
 WORKER_ROLE = "b2_deletion_worker"
 FORBIDDEN_PG_ENV = (
     "PGHOST",
+    "PGHOSTADDR",
     "PGPORT",
     "PGDATABASE",
     "PGUSER",
@@ -45,6 +45,11 @@ FORBIDDEN_PG_ENV = (
     "PGSERVICEFILE",
     "PGSSLMODE",
     "PGSSLROOTCERT",
+    "PGSSLCERT",
+    "PGSSLKEY",
+    "PGSSLCRL",
+    "PGSSLCRLDIR",
+    "PGTARGETSESSIONATTRS",
 )
 
 
@@ -309,7 +314,7 @@ def build_worker(env: Mapping[str, str] | None = None):
     engine = create_engine(
         config.database_url,
         poolclass=NullPool,
-        connect_args={"application_name": "vervfy-b2-deletion-worker"},
+        connect_args={\n            "application_name": "vervfy-b2-deletion-worker",\n            "connect_timeout": 5,\n        },
     )
     client = build_b2_deletion_transport(
         config.b2_key_id, config.b2_application_key
