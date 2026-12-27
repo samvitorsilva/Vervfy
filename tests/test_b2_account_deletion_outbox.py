@@ -111,6 +111,18 @@ class B2AccountDeletionOutboxPostgresTests(unittest.TestCase):
         self.transaction = self.connection.begin()
         self.addCleanup(self.transaction.rollback)
 
+    def _delete_account(self, owner):
+        self.connection.exec_driver_sql("SET LOCAL ROLE app_runtime")
+        self.connection.execute(
+            sa.text("SELECT set_config('app.current_user_id',:owner,true)"),
+            {"owner": owner},
+        )
+        self.connection.execute(
+            sa.text("DELETE FROM public.users WHERE id=:owner"),
+            {"owner": owner},
+        )
+        self.connection.exec_driver_sql("RESET ROLE")
+
     def _insert_object(self, object_id, *, state="ready", version="b2-version-1"):
         self.connection.execute(
             sa.text("""
@@ -153,7 +165,7 @@ class B2AccountDeletionOutboxPostgresTests(unittest.TestCase):
             VALUES ('a','embedded',NULL)
         """)
 
-        self.connection.exec_driver_sql("DELETE FROM public.users WHERE id='a'")
+        self._delete_account("a")
 
         request = self.connection.execute(
             sa.text("""
@@ -216,7 +228,7 @@ class B2AccountDeletionOutboxPostgresTests(unittest.TestCase):
             )
 
     def test_account_without_b2_objects_creates_no_empty_request(self):
-        self.connection.exec_driver_sql("DELETE FROM public.users WHERE id='b'")
+        self._delete_account("b")
         self.assertFalse(
             self.connection.exec_driver_sql("""
                 SELECT EXISTS(
@@ -228,7 +240,7 @@ class B2AccountDeletionOutboxPostgresTests(unittest.TestCase):
     def test_account_delete_and_outbox_are_atomic_on_rollback(self):
         object_id = uuid.uuid4()
         self._insert_object(object_id)
-        self.connection.exec_driver_sql("DELETE FROM public.users WHERE id='a'")
+        self._delete_account("a")
         self.assertEqual(
             self.connection.execute(sa.text("""
                 SELECT count(*) FROM vervfy_b2.account_deletion_items
