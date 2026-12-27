@@ -24,6 +24,10 @@ def test_storage_rls_helper_checks_the_storage_api_database_identity():
     assert "IF session_user <> 'supabase_storage_admin' THEN" in migration
     assert "IF session_user <> 'authenticator' THEN" not in migration
     assert "GRANT USAGE ON SCHEMA public TO supabase_auth_admin" in migration
+    assert "SET ROLE supabase_storage_admin" not in migration
+    assert "GRANT USAGE ON SCHEMA storage TO vervfy_storage_lifecycle_owner" not in migration
+    assert "storage.allow_any_operation(ARRAY[" in migration
+    assert "AS RESTRICTIVE" in migration
 
 
 def test_0058_dba_scripts_pin_revisions_and_revoke_temporary_create():
@@ -34,7 +38,7 @@ def test_0058_dba_scripts_pin_revisions_and_revoke_temporary_create():
         ROOT / "scripts/postflight_0058_storage_cleanup.sql"
     ).read_text()
 
-    assert "current_user <> 'supabase_admin'" in preflight
+    assert "current_user <> 'postgres'" in preflight
     assert "0057_b2_account_deletion_outbox" in preflight
     assert "GRANT CREATE ON SCHEMA vervfy_storage" in preflight
     assert "GRANT CREATE ON SCHEMA public" in preflight
@@ -49,7 +53,7 @@ def test_0058_dba_scripts_pin_revisions_and_revoke_temporary_create():
     assert "0058 objects exist; do not use prerequisite rollback" in rollback
     assert "REVOKE vervfy_storage_lifecycle_owner FROM vervfy_prod_migrator" not in rollback
 
-    assert "current_user <> 'supabase_admin'" in postflight
+    assert "current_user <> 'postgres'" in postflight
     assert "0058_storage_cleanup_api_permissions" in postflight
     assert "REVOKE CREATE ON SCHEMA vervfy_storage" in postflight
     assert "REVOKE CREATE ON SCHEMA public" in postflight
