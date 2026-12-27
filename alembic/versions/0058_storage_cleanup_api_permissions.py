@@ -227,7 +227,7 @@ def upgrade():
         raise RuntimeError("Storage RLS helper is not bound to the allowlisted cleanup principal")
 
     policies = bind.execute(sa.text("""
-        SELECT policyname,cmd,roles::text[] AS roles,qual
+        SELECT policyname,cmd,permissive,roles::text[] AS roles,qual,with_check
         FROM pg_catalog.pg_policies
         WHERE schemaname='storage' AND tablename='objects'
           AND policyname IN (
