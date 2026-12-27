@@ -292,3 +292,29 @@ class B2AccountDeletionOutboxPostgresTests(unittest.TestCase):
                     {"table": f"vervfy_b2.{table}"},
                 ).scalar_one()
             )
+
+        self.assertTrue(
+            self.connection.exec_driver_sql("""
+                SELECT has_function_privilege(
+                    'b2_deletion_worker',
+                    'vervfy_b2.claim_account_deletion_items(integer,integer)',
+                    'EXECUTE'
+                )
+            """).scalar_one()
+        )
+        self.assertFalse(
+            self.connection.exec_driver_sql("""
+                SELECT has_function_privilege(
+                    'app_runtime',
+                    'vervfy_b2.claim_account_deletion_items(integer,integer)',
+                    'EXECUTE'
+                )
+            """).scalar_one()
+        )
+        # The worker can reach the narrow procedure, but the default-closed
+        # gate prevents it from claiming any object.
+        with self.assertRaises(sa.exc.DBAPIError), self.connection.begin_nested():
+            self.connection.exec_driver_sql("SET LOCAL ROLE b2_deletion_worker")
+            self.connection.exec_driver_sql(
+                "SELECT * FROM vervfy_b2.claim_account_deletion_items(1,120)"
+            )
