@@ -79,6 +79,7 @@ EXPECTED_MIGRATION_COUNTS = {
     TRACK_LOOKUP_TARGET_REVISION: 54,
     LISTENING_DURATION_TARGET_REVISION: 55,
     CLEANUP_GATE_TARGET_REVISION: 56,
+    "0058_storage_cleanup_api_permissions": 58,
 }
 STAGING_PROJECT_REF = "xgqvwqogdtktgfuubzwk"
 PRODUCTION_PROJECT_REF = "llxmskxxchpmeavorusj"
@@ -269,6 +270,8 @@ def validate_migration_chain(target_revision: str = TARGET_REVISION) -> None:
             TRACK_LOOKUP_TARGET_REVISION,
             "0055_listening_duration",
             CLEANUP_GATE_TARGET_REVISION,
+            "0057_b2_account_deletion_outbox",
+            "0058_storage_cleanup_api_permissions",
         ),
         FOLLOWUP_TARGET_REVISION: (
             FOLLOWUP_TARGET_REVISION,
@@ -280,6 +283,8 @@ def validate_migration_chain(target_revision: str = TARGET_REVISION) -> None:
             TRACK_LOOKUP_TARGET_REVISION,
             "0055_listening_duration",
             CLEANUP_GATE_TARGET_REVISION,
+            "0057_b2_account_deletion_outbox",
+            "0058_storage_cleanup_api_permissions",
         ),
         UPLOAD_QUEUE_TARGET_REVISION: (
             UPLOAD_QUEUE_TARGET_REVISION,
@@ -290,6 +295,8 @@ def validate_migration_chain(target_revision: str = TARGET_REVISION) -> None:
             TRACK_LOOKUP_TARGET_REVISION,
             "0055_listening_duration",
             CLEANUP_GATE_TARGET_REVISION,
+            "0057_b2_account_deletion_outbox",
+            "0058_storage_cleanup_api_permissions",
         ),
         UPLOAD_RECOVERY_TARGET_REVISION: (
             UPLOAD_RECOVERY_TARGET_REVISION,
@@ -298,6 +305,8 @@ def validate_migration_chain(target_revision: str = TARGET_REVISION) -> None:
             TRACK_LOOKUP_TARGET_REVISION,
             "0055_listening_duration",
             CLEANUP_GATE_TARGET_REVISION,
+            "0057_b2_account_deletion_outbox",
+            "0058_storage_cleanup_api_permissions",
         ),
         UPLOAD_ACCESS_TARGET_REVISION: (
             UPLOAD_ACCESS_TARGET_REVISION,
@@ -305,23 +314,35 @@ def validate_migration_chain(target_revision: str = TARGET_REVISION) -> None:
             TRACK_LOOKUP_TARGET_REVISION,
             "0055_listening_duration",
             CLEANUP_GATE_TARGET_REVISION,
+            "0057_b2_account_deletion_outbox",
+            "0058_storage_cleanup_api_permissions",
         ),
         UPLOAD_WORKER_ACCESS_TARGET_REVISION: (
             UPLOAD_WORKER_ACCESS_TARGET_REVISION,
             TRACK_LOOKUP_TARGET_REVISION,
             "0055_listening_duration",
             CLEANUP_GATE_TARGET_REVISION,
+            "0057_b2_account_deletion_outbox",
+            "0058_storage_cleanup_api_permissions",
         ),
         TRACK_LOOKUP_TARGET_REVISION: (
             TRACK_LOOKUP_TARGET_REVISION,
             LISTENING_DURATION_TARGET_REVISION,
             CLEANUP_GATE_TARGET_REVISION,
+            "0057_b2_account_deletion_outbox",
+            "0058_storage_cleanup_api_permissions",
         ),
         LISTENING_DURATION_TARGET_REVISION: (
             LISTENING_DURATION_TARGET_REVISION,
             CLEANUP_GATE_TARGET_REVISION,
+            "0057_b2_account_deletion_outbox",
+            "0058_storage_cleanup_api_permissions",
         ),
-        CLEANUP_GATE_TARGET_REVISION: (CLEANUP_GATE_TARGET_REVISION,),
+        CLEANUP_GATE_TARGET_REVISION: (
+            CLEANUP_GATE_TARGET_REVISION,
+            "0057_b2_account_deletion_outbox",
+            "0058_storage_cleanup_api_permissions",
+        ),
     }[target_revision]
     expected_count = EXPECTED_MIGRATION_COUNTS.get(repository_head)
     if (

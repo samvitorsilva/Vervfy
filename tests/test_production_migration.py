@@ -767,6 +767,8 @@ class ProductionAuthorizationTests(unittest.TestCase):
             CLEANUP_GATE_TARGET_REVISION,
             "0056_managed_storage_cleanup_gate",
         )
+        self.assertNotIn("0057_b2_account_deletion_outbox", production_runner.AUTHORIZATIONS)
+        self.assertNotIn("0058_storage_cleanup_api_permissions", production_runner.AUTHORIZATIONS)
         validate_migration_chain(CLEANUP_GATE_TARGET_REVISION)
         args = production_runner._parser().parse_args(
             [
