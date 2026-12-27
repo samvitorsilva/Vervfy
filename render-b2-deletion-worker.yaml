@@ -1,0 +1,31 @@
+services:
+  - type: worker
+    name: vervfy-b2-account-deletion
+    runtime: python
+    plan: free
+    region: ohio
+    buildCommand: pip install --require-hashes -r requirements.lock -r requirements-b2.lock
+    startCommand: python b2_deletion_worker.py
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.7
+      - key: VERVFY_ENVIRONMENT
+        value: production
+      # Keep the worker disabled until migration 0057, credentials, CA file,
+      # account scope review, and the production deletion rehearsal are complete.
+      - key: VERVFY_B2_DELETION_WORKER_ENABLED
+        value: "0"
+      - key: VERVFY_B2_DELETION_DATABASE_URL
+        sync: false
+      - key: VERVFY_B2_DELETION_CA_FILE
+        value: /etc/secrets/vervfy-prod-ca.crt
+      - key: VERVFY_B2_DELETION_KEY_ID
+        sync: false
+      - key: VERVFY_B2_DELETION_APPLICATION_KEY
+        sync: false
+      - key: VERVFY_B2_DELETION_BATCH_SIZE
+        value: "5"
+      - key: VERVFY_B2_DELETION_LEASE_SECONDS
+        value: "300"
+      - key: VERVFY_B2_DELETION_POLL_SECONDS
+        value: "30"
