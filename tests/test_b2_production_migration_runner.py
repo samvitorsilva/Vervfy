@@ -713,7 +713,6 @@ class TestB2AccountDeletionPostgres(unittest.TestCase):
         with patch.dict(
             os.environ,
             {
-                "VERVFY_ENVIRONMENT": "staging",
                 "DATABASE_URL": cls.deletion_migrator_url,
                 "MIGRATION_DATABASE_URL": cls.deletion_migrator_url,
             },
