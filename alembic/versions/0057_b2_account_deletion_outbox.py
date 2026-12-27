@@ -617,6 +617,47 @@ def upgrade():
     op.execute("RESET ROLE")
     op.execute(f"REVOKE CREATE ON SCHEMA vervfy_b2 FROM {OWNER}")
 
+    # recording_claims intentionally has no FK to public.users because it
+    # participates in the storage reservation protocol. Remove its
+    # account-associated metadata through a narrow tenant-bound procedure.
+    op.execute(f"GRANT CREATE ON SCHEMA vervfy_storage TO {LIFECYCLE_OWNER}")
+    op.execute(f"SET LOCAL ROLE {LIFECYCLE_OWNER}")
+    op.execute(
+        "GRANT DELETE ON vervfy_storage.recording_claims "
+        f"TO {LIFECYCLE_OWNER}"
+    )
+    op.execute("""
+        CREATE FUNCTION vervfy_storage.delete_account_recording_claims(
+            p_owner text
+        ) RETURNS integer
+        LANGUAGE plpgsql VOLATILE SECURITY DEFINER
+        SET search_path=pg_catalog,pg_temp AS $
+        DECLARE actor text:=current_setting('app.current_user_id',true);
+                deleted_count integer;
+        BEGIN
+            IF session_user<>'app_runtime' OR actor IS NULL
+               OR p_owner IS DISTINCT FROM actor THEN
+                RAISE EXCEPTION 'Account recording-claim deletion denied'
+                    USING ERRCODE='42501';
+            END IF;
+            DELETE FROM vervfy_storage.recording_claims
+             WHERE tenant_id=actor;
+            GET DIAGNOSTICS deleted_count=ROW_COUNT;
+            RETURN deleted_count;
+        END
+        $
+    """)
+    op.execute(
+        "REVOKE ALL ON FUNCTION "
+        "vervfy_storage.delete_account_recording_claims(text) FROM PUBLIC"
+    )
+    op.execute(
+        "GRANT EXECUTE ON FUNCTION "
+        "vervfy_storage.delete_account_recording_claims(text) TO app_runtime"
+    )
+    op.execute("RESET ROLE")
+    op.execute(f"REVOKE CREATE ON SCHEMA vervfy_storage FROM {LIFECYCLE_OWNER}")
+
     # Verify the gate is closed and runtime/worker roles have no direct access.
     op.execute(f"SET LOCAL ROLE {OWNER}")
     gate = bind.execute(sa.text(
