@@ -968,6 +968,25 @@ def _verify_b2_account_deletion_outbox_postflight(
     if gate is not False or not worker_execute or runtime_execute:
         raise MigrationBlocked("0057 outbox privileges or closed deletion gate differ")
 
+    storage_trigger = connection.execute(text("""
+        SELECT
+          EXISTS (
+            SELECT 1 FROM pg_catalog.pg_trigger
+            WHERE tgrelid='vervfy_storage.objects'::regclass
+              AND tgname='storage_account_owner_insert_guard'
+              AND NOT tgisinternal
+              AND tgenabled <> 'D'
+          ),
+          pg_catalog.has_function_privilege(
+            'vervfy_prod_migrator',
+            'vervfy_storage.guard_account_storage_insert()','EXECUTE'
+          )
+    """)).one()
+    if tuple(storage_trigger) != (True, False):
+        raise MigrationBlocked(
+            "0057 storage insert guard is missing or retains migration EXECUTE"
+        )
+
 
 def _verify_account_deletion_postflight(connection: Connection) -> None:
     """Confirm 0058 installed the Supabase allowlist and kept both gates closed."""
