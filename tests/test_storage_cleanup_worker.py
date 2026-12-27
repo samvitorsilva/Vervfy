@@ -214,7 +214,7 @@ def _set_database_urls(monkeypatch, worker_url):
     monkeypatch.setenv("VERVFY_ENVIRONMENT", "production")
     monkeypatch.setenv(
         "DATABASE_URL",
-        "postgresql://app_runtime:app-secret@db.example:5432/postgres",
+        "postgresql://app_runtime:app-secret@db.llxmskxxchpmeavorusj.supabase.co:5432/postgres",
     )
     monkeypatch.setenv("VERVFY_STORAGE_CLEANUP_DATABASE_URL", worker_url)
 
@@ -224,7 +224,7 @@ def test_cleanup_database_url_uses_dedicated_role_and_verified_tls(monkeypatch):
 
     _set_database_urls(
         monkeypatch,
-        "postgresql://storage_cleanup_worker:cleanup-secret@db.example:5432/postgres",
+        "postgresql://storage_cleanup_worker:cleanup-secret@db.llxmskxxchpmeavorusj.supabase.co:5432/postgres",
     )
 
     url = _cleanup_database_url()
@@ -241,9 +241,9 @@ def test_cleanup_database_url_uses_dedicated_role_and_verified_tls(monkeypatch):
 @pytest.mark.parametrize(
     "worker_url",
     [
-        "postgresql://app_runtime:wrong-role@db.example:5432/postgres",
+        "postgresql://app_runtime:wrong-role@db.llxmskxxchpmeavorusj.supabase.co:5432/postgres",
         "postgresql://storage_cleanup_worker:wrong-host@other.example:5432/postgres",
-        "postgresql://storage_cleanup_worker:wrong-db@db.example:5432/other",
+        "postgresql://storage_cleanup_worker:wrong-db@db.llxmskxxchpmeavorusj.supabase.co:5432/other",
     ],
 )
 def test_cleanup_database_url_rejects_wrong_role_or_database(monkeypatch, worker_url):
@@ -251,7 +251,7 @@ def test_cleanup_database_url_rejects_wrong_role_or_database(monkeypatch, worker
 
     _set_database_urls(monkeypatch, worker_url)
 
-    with pytest.raises(RuntimeError, match="dedicated cleanup login"):
+    with pytest.raises(RuntimeError, match="dedicated direct production login"):
         _cleanup_database_url()
 
 
