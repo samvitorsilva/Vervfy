@@ -227,6 +227,21 @@ def clear_user_b2_playback_cache(request: Request, user_id: str) -> None:
         except Exception:  # noqa: BLE001 - cache cleanup must not block auth revocation
             log.warning("B2 playback cache invalidation failed; details omitted")
 
+def fence_user_b2_playback_cache_for_deletion(
+    request: Request, user_id: str
+) -> None:
+    """Fence this account's B2 reads before its database rows are deleted."""
+    application = getattr(request, "app", None)
+    adapter = getattr(getattr(application, "state", None), "b2_storage_adapter", None)
+    clear = getattr(adapter, "clear_playback_cache", None)
+    if not callable(clear):
+        if is_production and b2_account_enabled(user_id):
+            raise RuntimeError("B2 playback cache adapter is unavailable")
+        return
+    # Unlike best-effort logout, account deletion must stop if this instance
+    # cannot fence its in-flight reads. Do not silently proceed to DB deletion.
+    clear(user_id)
+
 
 # Provisional until startup reads the DB; must exist so /register never AttributeErrors
 # if a request somehow arrives before the startup hook finishes.
@@ -4094,6 +4109,20 @@ def delete_account(
             ),
         ) from exc
     try:
+        fence_user_b2_playback_cache_for_deletion(request, user["id"])
+    except Exception as exc:  # noqa: BLE001 - deletion must fail closed on cache fencing
+        log.warning(
+            "B2 playback cache fencing failed before account deletion (%s)",
+            type(exc).__name__,
+        )
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "Audio playback could not be safely stopped; account deletion "
+                "was not completed. Sign in again and retry"
+            ),
+        ) from exc
+    try:
         delete_account_records(user["id"])
     except SQLAlchemyError as exc:
         log.exception("could not delete account database records")
@@ -4105,7 +4134,6 @@ def delete_account(
             ),
         ) from exc
     _libraries.pop(user["id"], None)
-    clear_user_b2_playback_cache(request, user["id"])
     request.session.clear()
     try:
         request.app.state.is_first_account = user_store.count() == 0
