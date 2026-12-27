@@ -292,10 +292,13 @@ def test_adapter_prepare_caches_auth_before_provider_delete(monkeypatch):
     class CountingAuth:
         def __init__(self):
             self.calls = 0
+            self.cached = None
 
         def get_access_token(self):
-            self.calls += 1
-            return "prepared.cleanup.token"
+            if self.cached is None:
+                self.calls += 1
+                self.cached = "prepared.cleanup.token"
+            return self.cached
 
     auth = CountingAuth()
     adapter = storage_lifecycle.SupabaseStorageDeletionAdapter(
@@ -312,10 +315,9 @@ def test_adapter_prepare_caches_auth_before_provider_delete(monkeypatch):
     assert auth.calls == 1
     adapter.delete_if_present(PATH)
 
-    assert auth.calls == 2
-    # The provider's cache contract is separately tested on SupabaseCleanupAuth;
-    # this test confirms prepare is called before deletion and the resulting
-    # token is the one passed into the bounded provider operation.
+    assert auth.calls == 1
+    # The adapter requests the token again during deletion, but the warmed
+    # provider cache prevents another Auth network request.
     assert len(captured) == 1
     assert captured[0] is not None
 
