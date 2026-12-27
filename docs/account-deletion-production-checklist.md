@@ -33,6 +33,9 @@ Physical production deletion remains disabled:
   `SupabaseStorageDeletionAdapter` are implemented in the working branch.
   The worker defaults off and requires both explicit process opt-in and a
   production namespace check.
+  Before each claim, it preflights the dedicated Auth token so token refresh
+  does not consume the 60-second database lease. Provider deletion and absence
+  verification are bounded to 25 seconds, with a separate 2-second close limit.
 - Migration 0033 revoked `claim_next_cleanup()` from runtime, cleanup and
   worker roles. The new 0056 migration restores that capability to
   `storage_cleanup_worker` only; `app_runtime` and
