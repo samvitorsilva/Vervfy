@@ -40,6 +40,14 @@ def test_0058_dba_scripts_pin_revisions_and_revoke_temporary_create():
     assert "GRANT CREATE ON SCHEMA public" in preflight
     assert "GRANT vervfy_storage_lifecycle_owner TO vervfy_prod_migrator" in preflight
     assert "'vervfy_storage_lifecycle_owner','SET'" in preflight
+    assert "rolcanlogin AND NOT rolsuper AND NOT rolbypassrls" in preflight
+
+    rollback = (
+        ROOT / "scripts/rollback_preflight_0058_storage_cleanup.sql"
+    ).read_text()
+    assert "0057_b2_account_deletion_outbox" in rollback
+    assert "0058 objects exist; do not use prerequisite rollback" in rollback
+    assert "REVOKE vervfy_storage_lifecycle_owner FROM vervfy_prod_migrator" in rollback
 
     assert "current_user <> 'supabase_admin'" in postflight
     assert "0058_storage_cleanup_api_permissions" in postflight
@@ -78,3 +86,11 @@ def test_0057_preflight_and_postflight_fence_temporary_trigger_capabilities():
     assert "REVOKE TRIGGER ON TABLE vervfy_storage.objects" in postflight
     assert "REVOKE USAGE ON SCHEMA vervfy_storage" in postflight
     assert "REVOKE vervfy_storage_lifecycle_owner FROM vervfy_prod_migrator" in postflight
+
+def test_0057_has_guarded_prerequisite_rollback():
+    rollback = (
+        ROOT / "scripts/rollback_preflight_0057_storage_lifecycle.sql"
+    ).read_text()
+    assert "0056_managed_storage_cleanup_gate" in rollback
+    assert "0057 objects exist; do not use prerequisite rollback" in rollback
+    assert "REVOKE DELETE ON TABLE vervfy_storage.recording_claims" in rollback
