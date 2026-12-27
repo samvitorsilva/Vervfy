@@ -449,10 +449,6 @@ class B2AccountDeletionOutboxPostgresTests(unittest.TestCase):
 
     def test_upload_waiting_behind_delete_is_rejected(self):
         self._delete_account("a")
-        deletion_pid = self.connection.exec_driver_sql(
-            "SELECT pg_backend_pid()"
-        ).scalar_one()
-
         started = threading.Event()
         finished = threading.Event()
         outcome = {}
