@@ -82,6 +82,18 @@ class B2AccountDeletionPostgresTests(unittest.TestCase):
                 "0057_b2_account_deletion_outbox",
             )
 
+        from storage_namespace import NamespaceBinding, initialize_namespace
+
+        cls.binding = NamespaceBinding(
+            uuid.UUID("b2a00000-0000-4000-8000-000000000057"),
+            "disposable-test",
+            "https://vervfy.invalid",
+            "synthetic",
+        )
+        with cls.engine.begin() as connection:
+            initialize_namespace(connection, cls.binding)
+            initialize_namespace(connection, cls.binding)
+
     def test_account_delete_snapshots_ready_and_held_objects_atomically(self):
         ready_id = uuid.uuid4()
         held_id = uuid.uuid4()
