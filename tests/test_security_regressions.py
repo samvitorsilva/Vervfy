@@ -11,7 +11,7 @@ from unittest.mock import MagicMock, patch
 import httpx
 from fastapi import HTTPException
 from PIL import Image
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import sessionmaker
 from starlette.requests import Request
@@ -228,6 +228,13 @@ class SessionStoreTests(unittest.TestCase):
     def test_account_deletion_removes_account_rows_without_relying_on_cascades(self) -> None:
         user_id = "delete-integration-user"
         engine = create_engine("sqlite:///:memory:")
+
+        @event.listens_for(engine, "connect")
+        def enable_sqlite_foreign_keys(dbapi_connection, _connection_record):
+            cursor = dbapi_connection.cursor()
+            cursor.execute("PRAGMA foreign_keys=ON")
+            cursor.close()
+
         Base.metadata.create_all(engine)
         sessions = sessionmaker(bind=engine, expire_on_commit=False)
         try:
@@ -251,6 +258,7 @@ class SessionStoreTests(unittest.TestCase):
                         created_at=1,
                     )
                 )
+                session.flush()
                 session.add(
                     TrackRecord(
                         id="delete-track",
@@ -302,6 +310,7 @@ class SessionStoreTests(unittest.TestCase):
                         position=0,
                     )
                 )
+                session.flush()
                 session.add(Favorite(user_id=user_id, track_id="delete-track"))
                 session.add(
                     TrackListen(

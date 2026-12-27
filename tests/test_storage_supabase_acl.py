@@ -68,7 +68,7 @@ class SupabaseACLTests(unittest.TestCase):
             # Skip the shared fixture's newer intermediate upgrade checks.
             if revision in {"0040_atomic_artwork_tombstones", "0041_user_storage_quota"}:
                 return
-            if revision != "head":
+            if revision != staging.PRE_ACCOUNT_MIGRATION_HEAD:
                 return original_upgrade(config, revision, *args, **kwargs)
 
             original_upgrade(
@@ -132,8 +132,14 @@ class SupabaseACLTests(unittest.TestCase):
                 config, "0031_cleanup_retry_limits", *args, **kwargs
             )
 
-        with patch.object(
-            staging.command, "upgrade", intercepted_upgrade
+        with (
+            patch.object(staging.command, "upgrade", intercepted_upgrade),
+            patch.object(
+                staging.StagingPostgresTests,
+                "migration_target",
+                "0031_cleanup_retry_limits",
+                create=True,
+            ),
         ):
             staging.StagingPostgresTests.setUpClass()
 
@@ -166,7 +172,7 @@ class UnauthorizedPrivilegeTests(unittest.TestCase):
             # Skip the shared fixture's newer intermediate upgrade checks.
             if revision in {"0040_atomic_artwork_tombstones", "0041_user_storage_quota"}:
                 return
-            if revision != "head":
+            if revision != staging.PRE_ACCOUNT_MIGRATION_HEAD:
                 return original_upgrade(config, revision, *args, **kwargs)
 
             original_upgrade(
@@ -288,8 +294,14 @@ class UnauthorizedPrivilegeTests(unittest.TestCase):
                 config, "0031_cleanup_retry_limits", *args, **kwargs
             )
 
-        with patch.object(
-            staging.command, "upgrade", intercepted_upgrade
+        with (
+            patch.object(staging.command, "upgrade", intercepted_upgrade),
+            patch.object(
+                staging.StagingPostgresTests,
+                "migration_target",
+                "0031_cleanup_retry_limits",
+                create=True,
+            ),
         ):
             staging.StagingPostgresTests.setUpClass()
 
