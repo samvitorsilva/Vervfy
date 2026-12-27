@@ -650,6 +650,7 @@ class ProductionAuthorizationTests(unittest.TestCase):
                 "0054_b2_track_lookup_requires_live_track",
                 "0055_listening_duration",
                 "0056_managed_storage_cleanup_gate",
+                "0058_storage_cleanup_api_permissions",
             ),
         )
         with tempfile.TemporaryDirectory(prefix="vervfy-history-test-") as directory:
