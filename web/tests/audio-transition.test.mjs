@@ -3,7 +3,11 @@ import assert from "node:assert/strict";
 import { hasBufferedAudioLead, planAudioTransition, prefetchQueueIndex } from "../src/lib/audio-transition.ts";
 import { readFileSync } from "node:fs";
 
+const portuguese = readFileSync(new URL("../src/lib/translations/pt.ts", import.meta.url), "utf8");
+const frenchSpanish = readFileSync(new URL("../src/lib/translations/fr-es.ts", import.meta.url), "utf8");
 const i18n = readFileSync(new URL("../src/lib/i18n.tsx", import.meta.url), "utf8");
+const loader = readFileSync(new URL("../src/lib/language-dictionaries.ts", import.meta.url), "utf8");
+const rootLayout = readFileSync(new URL("../src/app/layout.tsx", import.meta.url), "utf8");
 
 test("crossfade is off by default and still prefetches one upcoming track", () => {
   assert.deepEqual(planAudioTransition(180, false, 3), {
@@ -42,10 +46,6 @@ test("prefetch follows queue order and wraps only when shuffle policy allows it"
 });
 
 test("crossfade settings have Portuguese, French, and Spanish translations", () => {
-  const dictionaryBoundary = i18n.indexOf("const frenchSpanishTranslations:");
-  assert.ok(dictionaryBoundary > 0);
-  const portuguese = i18n.slice(0, dictionaryBoundary);
-  const frenchSpanish = i18n.slice(dictionaryBoundary);
   for (const key of ["Crossfade", "Enable crossfade", "Crossfade length", "Blend into the next song. Gapless playback stays on when crossfade is off."]) {
     const marker = JSON.stringify(key) + ":";
     assert.ok(portuguese.includes(marker), `Missing Portuguese translation: ${key}`);
@@ -327,4 +327,17 @@ test("Android audio-focus restoration resumes only when playback is still wanted
   const restore = controller.slice(controller.indexOf("private restorePlayback"), controller.indexOf("private restoreFailedNetworkAttempt"));
   assert.match(restore, /attempt\?\.wantsPlayback/);
   assert.match(restore, /this\.audio\.paused/);
+});
+
+test("locale dictionaries are split into lazy chunks and loaded before client language changes", () => {
+  assert.ok(!i18n.includes("const translations:"));
+  assert.ok(!i18n.includes("const frenchSpanishTranslations:"));
+  assert.ok(loader.includes('await import("./translations/pt")'));
+  assert.ok(loader.includes('await import("./translations/fr-es")'));
+  assert.ok(rootLayout.includes("await loadLanguageDictionary(language)"));
+  assert.ok(rootLayout.includes("initialDictionary={dictionary}"));
+  const switchStart = i18n.indexOf("const nextDictionary = await loadLanguageDictionary(next)");
+  const switchEnd = i18n.indexOf("const t = useCallback", switchStart);
+  const switchCode = i18n.slice(switchStart, switchEnd);
+  assert.ok(switchCode.indexOf("setDictionary(nextDictionary)") < switchCode.indexOf("updateLanguage(next)"));
 });

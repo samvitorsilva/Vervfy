@@ -4,6 +4,7 @@ import { cookies, headers } from "next/headers";
 import type { ReactNode } from "react";
 import RootProviders from "@/components/root-providers";
 import { languageFromAcceptLanguage, languageFromLocale } from "@/lib/language";
+import { loadLanguageDictionary } from "@/lib/language-dictionaries";
 import { siteUrl } from "@/lib/site-metadata";
 import "./design-tokens.css";
 import "./styles.css";
@@ -54,6 +55,7 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
   const language = routeLanguage ??
     languageFromLocale(cookieStore.get("vervfy-language")?.value) ??
     languageFromAcceptLanguage(requestHeaders.get("accept-language"));
+  const dictionary = await loadLanguageDictionary(language);
   const nonce = requestHeaders.get("x-nonce") ?? undefined;
 
   return (
@@ -87,7 +89,7 @@ export default async function RootLayout({ children }: { children: ReactNode }) 
           <div className="field-blob field-blob-a" />
           <div className="field-blob field-blob-b" />
         </div>
-        <RootProviders initialLanguage={language} fixedLanguage={Boolean(routeLanguage)}>{children}</RootProviders>
+        <RootProviders key={language} initialLanguage={language} initialDictionary={dictionary} fixedLanguage={Boolean(routeLanguage)}>{children}</RootProviders>
       </body>
     </html>
   );
