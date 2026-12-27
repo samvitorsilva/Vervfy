@@ -1,12 +1,11 @@
--- DBA-only prerequisite for Alembic 0057.
+-- DBA-only prerequisites for Alembic 0057.
 -- Run only after the read-only production preflight confirms revision 0056.
+
 BEGIN;
 
-DO $$
+DO $preflight$
 DECLARE
     revision text;
-    schema_owner text;
-    claims_owner text;
 BEGIN
     SELECT version_num INTO STRICT revision
       FROM public.alembic_version;
@@ -21,39 +20,59 @@ BEGIN
            AND NOT rolcanlogin AND NOT rolsuper AND NOT rolbypassrls
            AND NOT rolcreatedb AND NOT rolcreaterole
            AND NOT rolreplication AND NOT rolinherit
+    ) OR NOT EXISTS (
+        SELECT 1 FROM pg_catalog.pg_roles
+         WHERE rolname='vervfy_prod_migrator'
+           AND rolcanlogin AND NOT rolsuper AND NOT rolbypassrls
+           AND NOT rolcreatedb AND NOT rolcreaterole
+           AND NOT rolreplication
     ) THEN
         RAISE EXCEPTION
-            'Restricted vervfy_storage_lifecycle_owner role is missing or unsafe';
+            'Restricted lifecycle owner or migration login is missing or unsafe';
     END IF;
 
-    SELECT pg_catalog.pg_get_userbyid(nspowner) INTO STRICT schema_owner
-      FROM pg_catalog.pg_namespace WHERE nspname='vervfy_storage';
-    SELECT pg_catalog.pg_get_userbyid(c.relowner) INTO STRICT claims_owner
-      FROM pg_catalog.pg_class c
-      JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
-     WHERE n.nspname='vervfy_storage' AND c.relname='recording_claims'
-       AND c.relkind='r';
-
-    IF schema_owner IS NULL OR claims_owner IS NULL THEN
-        RAISE EXCEPTION 'Storage lifecycle ownership could not be established';
+    IF to_regnamespace('vervfy_storage') IS NULL
+       OR to_regclass('vervfy_storage.recording_claims') IS NULL
+       OR to_regclass('vervfy_storage.objects') IS NULL THEN
+        RAISE EXCEPTION 'Storage lifecycle schema or required tables are missing';
     END IF;
 
-    -- These GRANTs are executed by the DBA/schema and table owner. The
-    -- restricted migration login is deliberately not granted membership.
-    EXECUTE 'GRANT CREATE ON SCHEMA vervfy_storage '
-         || 'TO vervfy_storage_lifecycle_owner';
-    EXECUTE 'GRANT DELETE ON TABLE vervfy_storage.recording_claims '
-         || 'TO vervfy_storage_lifecycle_owner';
+    IF EXISTS (
+        SELECT 1 FROM pg_catalog.pg_auth_members
+        WHERE roleid='vervfy_storage_lifecycle_owner'::regrole
+          AND member='vervfy_prod_migrator'::regrole
+    ) THEN
+        RAISE EXCEPTION
+            'Lifecycle owner membership already exists; inspect before retrying';
+    END IF;
+END
+$preflight$;
 
+GRANT CREATE ON SCHEMA vervfy_storage TO vervfy_storage_lifecycle_owner;
+GRANT DELETE ON TABLE vervfy_storage.recording_claims
+    TO vervfy_storage_lifecycle_owner;
+GRANT USAGE ON SCHEMA vervfy_storage TO vervfy_prod_migrator;
+GRANT TRIGGER ON TABLE vervfy_storage.objects TO vervfy_prod_migrator;
+GRANT vervfy_storage_lifecycle_owner TO vervfy_prod_migrator
+    WITH ADMIN FALSE, INHERIT FALSE, SET TRUE;
+
+DO $verify$
+BEGIN
     IF NOT pg_catalog.has_schema_privilege(
         'vervfy_storage_lifecycle_owner','vervfy_storage','CREATE'
     ) OR NOT pg_catalog.has_table_privilege(
         'vervfy_storage_lifecycle_owner',
         'vervfy_storage.recording_claims','DELETE'
+    ) OR NOT pg_catalog.has_schema_privilege(
+        'vervfy_prod_migrator','vervfy_storage','USAGE'
+    ) OR NOT pg_catalog.has_table_privilege(
+        'vervfy_prod_migrator','vervfy_storage.objects','TRIGGER'
+    ) OR NOT pg_catalog.pg_has_role(
+        'vervfy_prod_migrator','vervfy_storage_lifecycle_owner','SET'
     ) THEN
-        RAISE EXCEPTION 'Lifecycle prerequisite grants did not take effect';
+        RAISE EXCEPTION 'One or more 0057 lifecycle prerequisites were not installed';
     END IF;
 END
-$$;
+$verify$;
 
 COMMIT;
