@@ -32,7 +32,8 @@ physical-deletion gates closed throughout:
    token hook.
 7. After the 0058 production postflight succeeds, run
    `scripts/postflight_0058_storage_cleanup.sql` as `supabase_admin` to
-   revoke both temporary CREATE grants and the temporary SET ROLE membership.
+   revoke both temporary CREATE grants while preserving the persistent 0046
+   SET ROLE membership.
 
 If 0058 fails and Alembic remains at exact revision 0057, inspect the failure
 and use `scripts/rollback_preflight_0058_storage_cleanup.sql` to remove only
@@ -63,19 +64,20 @@ restricted lifecycle role, and grants only:
 - temporary `USAGE` on `vervfy_storage` and `TRIGGER` on
   `vervfy_storage.objects` to `vervfy_prod_migrator`, needed to attach the
   account-owner insert guard without changing table ownership;
-- temporary `SET TRUE`, `INHERIT FALSE`, non-admin membership in
-  `vervfy_storage_lifecycle_owner` for `vervfy_prod_migrator`, needed to
-  create the SECURITY DEFINER routines under their dedicated owner.
+- the persistent 0046 membership granting `vervfy_prod_migrator` SET-only,
+  non-admin, non-inherited access to `vervfy_storage_lifecycle_owner`.
+  The preflight verifies this existing membership; it must not be recreated
+  or revoked by the 0057 scripts.
 
 Then run the Alembic 0057 migration using the direct migration login. The
-migration fails closed if any of the five prerequisites is missing.
+migration fails closed if any of the four temporary privileges or the
+persistent 0046 SET membership is missing.
 Immediately after the migration commits, run
 `scripts/postflight_0057_storage_lifecycle.sql` as the database administrator.
 It requires exact revision 0057, verifies the new routines are owned by the
-lifecycle owner and the B2 gate remains closed, revokes the temporary lifecycle
-schema `CREATE`, migrator schema `USAGE`, table `TRIGGER`, and role-membership
-grants, and verifies the lifecycle owner's narrow table `DELETE` privilege
-remains.
+lifecycle owner and the B2 gate remains closed, revokes the temporary lifecycle schema `CREATE`, migrator schema `USAGE`,
+and table `TRIGGER` grants, and verifies the lifecycle owner's narrow table
+`DELETE` privilege and persistent 0046 SET membership remain.
 
 Both SQL scripts are transactional and abort on a revision or privilege
 mismatch. If 0057 fails and Alembic remains at exact revision 0056, inspect the
