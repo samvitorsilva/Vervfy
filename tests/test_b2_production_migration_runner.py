@@ -662,6 +662,7 @@ class TestB2AccountDeletionPostgres(unittest.TestCase):
     """Run 0057 against a disposable full-chain database and synthetic accounts."""
 
     migration_target = "0056_managed_storage_cleanup_gate"
+    account_snapshot = staticmethod(fixtures.StagingPostgresTests.account_snapshot)
 
     @classmethod
     def setUpClass(cls):
