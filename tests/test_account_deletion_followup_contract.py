@@ -39,7 +39,7 @@ def test_0058_dba_scripts_pin_revisions_and_revoke_temporary_create():
     assert "GRANT CREATE ON SCHEMA vervfy_storage" in preflight
     assert "GRANT CREATE ON SCHEMA public" in preflight
     assert "GRANT vervfy_storage_lifecycle_owner TO vervfy_prod_migrator" not in preflight
-    assert "Persistent 0046 lifecycle-owner SET membership" in preflight
+    assert "persistent 0046 lifecycle-owner SET membership" in preflight
     assert "rolcanlogin AND NOT rolsuper AND NOT rolbypassrls" in preflight
 
     rollback = (
