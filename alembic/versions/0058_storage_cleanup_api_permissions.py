@@ -206,6 +206,56 @@ def upgrade():
     ):
         raise RuntimeError("Supabase Auth cleanup-token hook is not least-privilege")
 
+    helper = bind.execute(sa.text("""
+        SELECT pg_catalog.pg_get_userbyid(p.proowner) AS owner,
+               p.prosecdef,
+               pg_catalog.pg_get_functiondef(p.oid) AS definition
+        FROM pg_catalog.pg_proc p
+        WHERE p.oid=pg_catalog.to_regprocedure(
+            'public.vervfy_storage_cleanup_object_delete_allowed(text,text)'
+        )
+    """)).mappings().one_or_none()
+    if (
+        helper is None
+        or helper.owner != OWNER
+        or not helper.prosecdef
+        or "user_role" not in helper.definition
+        or "cleanup_principals" not in helper.definition
+        or "claim_token" not in helper.definition
+        or "lease_until" not in helper.definition
+    ):
+        raise RuntimeError("Storage RLS helper is not bound to the allowlisted cleanup principal")
+
+    policies = bind.execute(sa.text("""
+        SELECT policyname,cmd,roles::text[] AS roles,qual
+        FROM pg_catalog.pg_policies
+        WHERE schemaname='storage' AND tablename='objects'
+          AND policyname IN (
+            'storage_cleanup_worker_select_managed',
+            'storage_cleanup_worker_delete_managed'
+          )
+    """)).mappings().all()
+    by_name = {row.policyname: row for row in policies}
+    select_policy = by_name.get("storage_cleanup_worker_select_managed")
+    delete_policy = by_name.get("storage_cleanup_worker_delete_managed")
+    if (
+        len(policies) != 2
+        or select_policy is None
+        or select_policy.cmd != "SELECT"
+        or "authenticated" not in select_policy.roles
+        or "vervfy_storage_cleanup_object_delete_allowed" not in select_policy.qual
+        or "allow_any_operation" not in select_policy.qual
+        or "delete_many" not in select_policy.qual
+        or "get_authenticated_info" not in select_policy.qual
+        or delete_policy is None
+        or delete_policy.cmd != "DELETE"
+        or "authenticated" not in delete_policy.roles
+        or "vervfy_storage_cleanup_object_delete_allowed" not in delete_policy.qual
+        or "allow_only_operation" not in delete_policy.qual
+        or "delete_many" not in delete_policy.qual
+    ):
+        raise RuntimeError("Storage cleanup RLS policies are not operation-scoped")
+
     if not bind.execute(sa.text("""
         SELECT pg_catalog.has_function_privilege(
             'vervfy_prod_migrator',
