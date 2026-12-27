@@ -136,7 +136,10 @@ def upgrade():
         RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER
         SET search_path=pg_catalog,pg_temp AS $$
         BEGIN
-            PERFORM 1 FROM public.users WHERE id=NEW.owner FOR KEY SHARE;
+            PERFORM pg_catalog.pg_advisory_xact_lock(
+                pg_catalog.hashtextextended(NEW.owner, 0x564552564659)
+            );
+            PERFORM 1 FROM public.users WHERE id=NEW.owner;
             IF NOT FOUND THEN
                 RAISE EXCEPTION 'B2 account is unavailable' USING ERRCODE='42501';
             END IF;
@@ -150,6 +153,9 @@ def upgrade():
         SET search_path=pg_catalog,pg_temp AS $$
         DECLARE request_id uuid;
         BEGIN
+            PERFORM pg_catalog.pg_advisory_xact_lock(
+                pg_catalog.hashtextextended(OLD.id, 0x564552564659)
+            );
             IF NOT EXISTS(
                 SELECT 1 FROM vervfy_b2.objects WHERE owner=OLD.id
             ) THEN
