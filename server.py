@@ -4085,9 +4085,7 @@ def unlink_google_account(
     return {"google_linked": False}
 
 
-@app.delete(
-    "/api/account", dependencies=[Depends(require_storage_writes_enabled)]
-)
+@app.delete("/api/account")
 def delete_account(
     payload: AccountDeletionRequest,
     request: Request,
