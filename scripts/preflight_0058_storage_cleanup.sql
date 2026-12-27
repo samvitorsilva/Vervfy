@@ -1,5 +1,5 @@
 -- Temporary DDL privileges for Alembic 0058.
--- Run only as supabase_admin after the tracked Storage API migration and
+-- Run only as postgres after the tracked Storage API migration and
 -- immediately before the exact 0057 -> 0058 Alembic upgrade.
 
 BEGIN;
@@ -8,8 +8,8 @@ DO $preflight$
 DECLARE
     revision text[];
 BEGIN
-    IF current_user <> 'supabase_admin' THEN
-        RAISE EXCEPTION '0058 DDL preflight requires supabase_admin';
+    IF current_user <> 'postgres' THEN
+        RAISE EXCEPTION '0058 DDL preflight requires postgres';
     END IF;
 
     SELECT array_agg(version_num ORDER BY version_num)
@@ -62,6 +62,12 @@ BEGIN
         'vervfy_storage_lifecycle_owner','public','CREATE'
     ) THEN
         RAISE EXCEPTION 'Temporary CREATE already exists; inspect before proceeding';
+    END IF;
+
+    IF NOT pg_catalog.pg_has_role(
+        current_user,'vervfy_storage_lifecycle_owner','SET'
+    ) THEN
+        RAISE EXCEPTION 'Postgres cannot SET ROLE to the lifecycle owner';
     END IF;
 
     IF NOT EXISTS (
