@@ -167,7 +167,7 @@ TO storage_cleanup_worker
 USING (
     bucket_id='songs'
     AND storage.allow_only_operation('object.delete_many')
-    AND vervfy_storage.cleanup_object_delete_allowed(bucket_id,name)
+    AND public.vervfy_storage_cleanup_object_delete_allowed(bucket_id,name)
 );
 
 RESET ROLE;
