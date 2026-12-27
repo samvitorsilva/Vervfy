@@ -159,7 +159,7 @@ def _binding(user_id, path, *, legacy_read=False):
         return _validate(session, path, legacy_read=legacy_read)
 
 
-def _client(binding, *, verification_only=False, timeout=None):
+def _client(binding, *, verification_only=False, timeout=None, api_key=None):
     require_provider(binding.provider_id)
     try:
         if local_storage_selected():
@@ -170,7 +170,8 @@ def _client(binding, *, verification_only=False, timeout=None):
         raise audio_store.StorageError(str(exc)) from None
     if not verification_only:
         audio_store.require_supabase_storage_available()
-    endpoint, key, bucket = audio_store._settings()
+    endpoint, configured_key, bucket = audio_store._settings()
+    key = api_key or configured_key
     if (endpoint, bucket) != (binding.endpoint, binding.bucket) or not key:
         raise audio_store.StorageError(
             "Storage settings changed after namespace validation"
@@ -224,12 +225,13 @@ def _run(factory):
 
 
 @asynccontextmanager
-async def _cleanup_network(binding):
+async def _cleanup_network(binding, *, api_key=None):
     """A cleanup request and its verification must fit inside the 60s SQL lease."""
     client = _client(
         binding,
         verification_only=True,
         timeout=httpx.Timeout(connect=2, read=4, write=4, pool=2),
+        api_key=api_key,
     )
     try:
         async with asyncio.timeout(CLEANUP_NETWORK_DEADLINE_SECONDS):
@@ -271,8 +273,8 @@ async def _remote_object_absent(client, binding, path):
     raise audio_store.StorageError("Storage absence verification failed")
 
 
-async def _delete_and_verify(binding, path):
-    async with _cleanup_network(binding) as client:
+async def _delete_and_verify(binding, path, *, api_key=None):
+    async with _cleanup_network(binding, api_key=api_key) as client:
         if await _remote_object_absent(client, binding, path):
             return
 
@@ -311,9 +313,14 @@ async def _delete_and_verify(binding, path):
 class SupabaseStorageDeletionAdapter:
     """Exact-path Supabase deleter; deliberately not wired to the disabled worker."""
 
-    def __init__(self, binding):
+    def __init__(self, binding, *, api_key=None):
         require_provider(binding.provider_id)
+        if not isinstance(api_key, str) or not api_key.strip():
+            raise audio_store.StorageError(
+                "A dedicated storage cleanup API credential is required"
+            )
         self.binding = binding
+        self.api_key = api_key
 
     def delete_if_present(self, path: str) -> None:
         namespace = re.escape(str(self.binding.namespace_id))
@@ -327,7 +334,7 @@ class SupabaseStorageDeletionAdapter:
             raise audio_store.StorageError(
                 "Invalid managed storage object identity"
             )
-        _run(lambda: _delete_and_verify(self.binding, path))
+        _run(lambda: _delete_and_verify(self.binding, path, api_key=self.api_key))
 
 def _url(binding, path, *, read=False):
     return (
