@@ -101,7 +101,7 @@ BEGIN
     RETURN EXISTS (
         SELECT 1
         FROM vervfy_storage.cleanup_principals AS principal
-        JOIN vervfy_storage.objects AS o
+        CROSS JOIN vervfy_storage.objects AS o
         JOIN vervfy_storage.cleanup_jobs AS j
           ON j.object_id=o.id
         JOIN vervfy_storage.namespaces AS n
