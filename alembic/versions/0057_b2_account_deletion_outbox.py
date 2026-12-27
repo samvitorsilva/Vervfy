@@ -318,7 +318,7 @@ def upgrade():
     op.execute("""
         CREATE FUNCTION vervfy_b2.refresh_account_deletion_request(p_request_id uuid)
         RETURNS void LANGUAGE plpgsql VOLATILE SECURITY DEFINER
-        SET search_path=pg_catalog,pg_temp AS $
+        SET search_path=pg_catalog,pg_temp AS $b2$
         BEGIN
             UPDATE vervfy_b2.account_deletion_requests r
                SET status=CASE
@@ -340,7 +340,7 @@ def upgrade():
                updated_at=pg_catalog.clock_timestamp()
              WHERE r.id=p_request_id;
         END
-        $
+        $b2$
     """)
     op.execute("""
         CREATE FUNCTION vervfy_b2.claim_account_deletion_items(
@@ -350,7 +350,7 @@ def upgrade():
             provider_version_id text, size bigint, digest text,
             content_type text, lease_token uuid
         ) LANGUAGE plpgsql VOLATILE SECURITY DEFINER
-        SET search_path=pg_catalog,pg_temp AS $
+        SET search_path=pg_catalog,pg_temp AS $b2$
         DECLARE gate_enabled boolean;
         BEGIN
             IF p_limit IS NULL OR p_limit NOT BETWEEN 1 AND 50
@@ -430,13 +430,13 @@ def upgrade():
             JOIN request_updates u ON u.id=c.request_id
             JOIN vervfy_b2.account_deletion_requests r ON r.id=c.request_id;
         END
-        $
+        $b2$
     """)
     op.execute("""
         CREATE FUNCTION vervfy_b2.mark_account_deletion_deleting(
             p_request_id uuid,p_object_id uuid,p_lease_token uuid
         ) RETURNS void LANGUAGE plpgsql VOLATILE SECURITY DEFINER
-        SET search_path=pg_catalog,pg_temp AS $
+        SET search_path=pg_catalog,pg_temp AS $b2$
         BEGIN
             UPDATE vervfy_b2.account_deletion_items
                SET status='deleting',updated_at=pg_catalog.clock_timestamp()
@@ -449,13 +449,13 @@ def upgrade():
                     USING ERRCODE='55000';
             END IF;
         END
-        $
+        $b2$
     """)
     op.execute("""
         CREATE FUNCTION vervfy_b2.mark_account_deletion_verifying(
             p_request_id uuid,p_object_id uuid,p_lease_token uuid
         ) RETURNS void LANGUAGE plpgsql VOLATILE SECURITY DEFINER
-        SET search_path=pg_catalog,pg_temp AS $
+        SET search_path=pg_catalog,pg_temp AS $b2$
         BEGIN
             UPDATE vervfy_b2.account_deletion_items
                SET status='verifying',updated_at=pg_catalog.clock_timestamp()
@@ -468,13 +468,13 @@ def upgrade():
                     USING ERRCODE='55000';
             END IF;
         END
-        $
+        $b2$
     """)
     op.execute("""
         CREATE FUNCTION vervfy_b2.mark_account_deletion_done(
             p_request_id uuid,p_object_id uuid,p_lease_token uuid
         ) RETURNS void LANGUAGE plpgsql VOLATILE SECURITY DEFINER
-        SET search_path=pg_catalog,pg_temp AS $
+        SET search_path=pg_catalog,pg_temp AS $b2$
         BEGIN
             UPDATE vervfy_b2.account_deletion_items
                SET status='done',verified_absent_at=pg_catalog.clock_timestamp(),
@@ -490,14 +490,14 @@ def upgrade():
             END IF;
             PERFORM vervfy_b2.refresh_account_deletion_request(p_request_id);
         END
-        $
+        $b2$
     """)
     op.execute("""
         CREATE FUNCTION vervfy_b2.retry_account_deletion_item(
             p_request_id uuid,p_object_id uuid,p_lease_token uuid,
             p_failure_code text,p_retry_seconds integer
         ) RETURNS void LANGUAGE plpgsql VOLATILE SECURITY DEFINER
-        SET search_path=pg_catalog,pg_temp AS $
+        SET search_path=pg_catalog,pg_temp AS $b2$
         BEGIN
             IF p_failure_code IS NULL OR p_failure_code NOT IN (
                 'provider_timeout','provider_rejected','unexpected_version',
@@ -524,14 +524,14 @@ def upgrade():
             END IF;
             PERFORM vervfy_b2.refresh_account_deletion_request(p_request_id);
         END
-        $
+        $b2$
     """)
     op.execute("""
         CREATE FUNCTION vervfy_b2.hold_account_deletion_item(
             p_request_id uuid,p_object_id uuid,p_lease_token uuid,
             p_failure_code text
         ) RETURNS void LANGUAGE plpgsql VOLATILE SECURITY DEFINER
-        SET search_path=pg_catalog,pg_temp AS $
+        SET search_path=pg_catalog,pg_temp AS $b2$
         BEGIN
             IF p_failure_code IS NULL OR p_failure_code NOT IN (
                 'provider_rejected','unexpected_version','incomplete_listing',
@@ -553,7 +553,7 @@ def upgrade():
             END IF;
             PERFORM vervfy_b2.refresh_account_deletion_request(p_request_id);
         END
-        $
+        $b2$
     """)
 
     b2_worker_functions = (
