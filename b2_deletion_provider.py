@@ -83,6 +83,24 @@ class B2DeletionProvider:
         metadata = response.get("ResponseMetadata")
         return metadata.get("HTTPStatusCode") if isinstance(metadata, dict) else None
 
+    @classmethod
+    def _permanent_provider_error(cls, exc, *, include_not_found=False):
+        response = getattr(exc, "response", None)
+        if not isinstance(response, dict):
+            return False
+        status = cls._http_status(response)
+        error = response.get("Error")
+        code = error.get("Code") if isinstance(error, dict) else None
+        permanent_codes = {
+            "AccessDenied",
+            "InvalidAccessKeyId",
+            "SignatureDoesNotMatch",
+            "NoSuchBucket",
+            "InvalidArgument",
+            "MalformedXML",
+        }
+        return status in ({400, 401, 403, 404} if include_not_found else {400, 401, 403}) or code in permanent_codes
+
     def _list_all_versions(self, target: B2DeletionTarget):
         versions = []
         seen_versions = set()
@@ -103,7 +121,9 @@ class B2DeletionProvider:
                 response = self.client.list_object_versions(**params)
             except B2Error:
                 raise B2DeletionHold("B2 version listing was blocked by the deletion boundary") from None
-            except Exception:
+            except Exception as exc:
+                if self._permanent_provider_error(exc, include_not_found=True):
+                    raise B2DeletionHold("B2 rejected the version listing") from None
                 raise B2DeletionRetry("B2 version listing failed") from None
 
             if (
@@ -172,6 +192,7 @@ class B2DeletionProvider:
             return True
 
         response = None
+        permanent_delete_error = False
         try:
             response = self.client.delete_object(
                 Bucket=BUCKET,
@@ -180,16 +201,18 @@ class B2DeletionProvider:
             )
         except B2Error:
             raise B2DeletionHold("B2 deletion was blocked by the deletion boundary") from None
-        except Exception:
+        except Exception as exc:
             # Do not assume failure or success after a lost response. Reconcile
             # with a fresh complete version listing below.
-            pass
+            permanent_delete_error = self._permanent_provider_error(exc)
 
         if response is not None:
             if (
                 not isinstance(response, dict)
                 or self._http_status(response) != 200
             ):
+                if isinstance(response, dict) and self._http_status(response) in {400, 401, 403}:
+                    permanent_delete_error = True
                 response = None
             elif response.get("DeleteMarker") is True:
                 raise B2DeletionHold("B2 returned a delete marker instead of version deletion")
@@ -199,6 +222,8 @@ class B2DeletionProvider:
         remaining = self._classify_versions(target, self._list_all_versions(target))
         if remaining == "absent":
             return True
+        if permanent_delete_error:
+            raise B2DeletionHold("B2 rejected exact-version deletion")
         if response is None:
             raise B2DeletionRetry("B2 deletion outcome remains ambiguous")
         raise B2DeletionRetry("B2 still reports the recorded object version")
