@@ -691,6 +691,9 @@ class TestB2AccountDeletionPostgres(unittest.TestCase):
                     WITH ADMIN FALSE, INHERIT FALSE, SET TRUE
             """)
             connection.exec_driver_sql(
+                "GRANT USAGE ON SCHEMA public TO vervfy_prod_migrator"
+            )
+            connection.exec_driver_sql(
                 "GRANT USAGE ON SCHEMA public TO vervfy_b2_deletion_owner"
             )
             connection.exec_driver_sql(
