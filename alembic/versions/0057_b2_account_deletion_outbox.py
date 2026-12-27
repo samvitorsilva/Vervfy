@@ -631,7 +631,7 @@ def upgrade():
             p_owner text
         ) RETURNS integer
         LANGUAGE plpgsql VOLATILE SECURITY DEFINER
-        SET search_path=pg_catalog,pg_temp AS $
+        SET search_path=pg_catalog,pg_temp AS $$
         DECLARE actor text:=current_setting('app.current_user_id',true);
                 queued_count integer;
         BEGIN
@@ -657,7 +657,7 @@ def upgrade():
             GET DIAGNOSTICS queued_count=ROW_COUNT;
             RETURN queued_count;
         END
-        $
+        $$
     """)
     op.execute(
         "REVOKE ALL ON FUNCTION "
@@ -672,7 +672,7 @@ def upgrade():
             p_owner text
         ) RETURNS integer
         LANGUAGE plpgsql VOLATILE SECURITY DEFINER
-        SET search_path=pg_catalog,pg_temp AS $
+        SET search_path=pg_catalog,pg_temp AS $$
         DECLARE actor text:=current_setting('app.current_user_id',true);
                 deleted_count integer;
         BEGIN
@@ -685,7 +685,7 @@ def upgrade():
             GET DIAGNOSTICS deleted_count=ROW_COUNT;
             RETURN deleted_count;
         END
-        $
+        $$
     """)
     op.execute(
         "REVOKE ALL ON FUNCTION "
@@ -698,7 +698,7 @@ def upgrade():
     op.execute("""
         CREATE FUNCTION vervfy_storage.guard_account_storage_insert()
         RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER
-        SET search_path=pg_catalog,pg_temp AS $
+        SET search_path=pg_catalog,pg_temp AS $$
         BEGIN
             IF NEW.tenant_id IS NULL THEN
                 RETURN NEW;
@@ -713,7 +713,7 @@ def upgrade():
             END IF;
             RETURN NEW;
         END
-        $
+        $$
     """)
     op.execute(
         "REVOKE ALL ON FUNCTION "
