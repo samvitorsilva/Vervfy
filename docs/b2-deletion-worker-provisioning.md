@@ -23,7 +23,8 @@ physical-deletion gates closed throughout:
    B2 gate to exist and verifies it remains closed.
 5. Run `scripts/preflight_0058_storage_cleanup.sql` as `supabase_admin`.
    This temporarily grants the lifecycle owner CREATE on `public` and
-   `vervfy_storage`; the migration login cannot grant these privileges itself.
+   `vervfy_storage`, plus SET ROLE membership for the migration login; the
+   migration login cannot grant these privileges itself.
 6. From the exact Alembic 0057 source, run the production migration runner's
    read-only check and then authorize
    `0058_storage_cleanup_api_permissions`. It verifies the Supabase
@@ -31,7 +32,7 @@ physical-deletion gates closed throughout:
    token hook.
 7. After the 0058 production postflight succeeds, run
    `scripts/postflight_0058_storage_cleanup.sql` as `supabase_admin` to
-   revoke both temporary CREATE grants.
+   revoke both temporary CREATE grants and the temporary SET ROLE membership.
 
 Do not target 0058 directly from 0056 or combine the Supabase SQL migration
 with an Alembic upgrade. Migration authorization does not authorize worker
