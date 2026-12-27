@@ -126,6 +126,7 @@ def build_worker(env=None):
     from storage_lifecycle import configured_binding, SupabaseStorageDeletionAdapter
 
     database_url = _cleanup_database_url(values)
+    binding = configured_binding()
     engine = create_engine(
         database_url,
         poolclass=NullPool,
@@ -133,8 +134,57 @@ def build_worker(env=None):
         hide_parameters=True,
     )
     try:
+        with engine.connect() as connection:
+            identity = connection.execute(text("""
+                SELECT session_user,current_user,current_database()
+            """)).one()
+            enabled = connection.execute(text("""
+                SELECT vervfy_storage.cleanup_enabled(
+                    :namespace_id,:environment,:endpoint,:bucket
+                )
+            """), {
+                "namespace_id": binding.namespace_id,
+                "environment": binding.environment,
+                "endpoint": binding.endpoint,
+                "bucket": binding.bucket,
+            }).scalar_one()
+            api_access = connection.execute(text("""
+                SELECT
+                    pg_catalog.pg_has_role(
+                        'authenticator','storage_cleanup_worker','SET'
+                    ) AS authenticator_can_assume,
+                    pg_catalog.has_schema_privilege(
+                        'storage_cleanup_worker','storage','USAGE'
+                    ) AS storage_schema_usage,
+                    pg_catalog.has_table_privilege(
+                        'storage_cleanup_worker','storage.objects','SELECT'
+                    ) AS storage_objects_select,
+                    pg_catalog.has_table_privilege(
+                        'storage_cleanup_worker','storage.objects','DELETE'
+                    ) AS storage_objects_delete,
+                    c.relrowsecurity AS rls_enabled,
+                    EXISTS (
+                        SELECT 1
+                        FROM pg_catalog.pg_policies p
+                        WHERE p.schemaname='storage'
+                          AND p.tablename='objects'
+                          AND p.policyname='storage_cleanup_worker_delete_managed'
+                          AND p.cmd='DELETE'
+                          AND p.roles::text[] @> ARRAY['storage_cleanup_worker']::text[]
+                          AND p.qual ILIKE '%cleanup_object_delete_allowed%'
+                    ) AS scoped_delete_policy
+                FROM pg_catalog.pg_class c
+                WHERE c.oid='storage.objects'::regclass
+            """)).mappings().one()
+        if tuple(identity) != ("storage_cleanup_worker", "storage_cleanup_worker", "postgres"):
+            raise RuntimeError("Storage cleanup database identity is not verified")
+        if enabled is not True:
+            raise RuntimeError("Managed Storage cleanup gate must be installed and enabled")
+        if not all(api_access.values()):
+            raise RuntimeError(
+                "Supabase Storage API role, table grants, RLS, or scoped delete policy is incomplete"
+            )
         sessions = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
-        binding = configured_binding()
         storage = SupabaseStorageDeletionAdapter(binding, api_key=api_key)
         worker = CleanupWorker(sessions, binding, storage)
         return worker, engine, poll_seconds
