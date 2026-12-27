@@ -64,12 +64,15 @@ BEGIN
         RAISE EXCEPTION 'Temporary CREATE already exists; inspect before proceeding';
     END IF;
 
-    IF EXISTS (
+    IF NOT EXISTS (
         SELECT 1 FROM pg_catalog.pg_auth_members
         WHERE roleid='vervfy_storage_lifecycle_owner'::regrole
           AND member='vervfy_prod_migrator'::regrole
+          AND grantor='postgres'::regrole
+          AND NOT admin_option AND NOT inherit_option AND set_option
     ) THEN
-        RAISE EXCEPTION 'Temporary lifecycle membership already exists; inspect before proceeding';
+        RAISE EXCEPTION
+            '0058 requires the persistent 0046 lifecycle-owner SET membership';
     END IF;
 
     IF NOT pg_catalog.has_schema_privilege(
@@ -82,8 +85,6 @@ $preflight$;
 
 GRANT CREATE ON SCHEMA vervfy_storage TO vervfy_storage_lifecycle_owner;
 GRANT CREATE ON SCHEMA public TO vervfy_storage_lifecycle_owner;
-GRANT vervfy_storage_lifecycle_owner TO vervfy_prod_migrator
-    WITH ADMIN FALSE, INHERIT FALSE, SET TRUE;
 
 DO $verify$
 BEGIN
