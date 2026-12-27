@@ -8,9 +8,7 @@ from __future__ import annotations
 
 import logging
 import os
-import sys
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Protocol
 
 from sqlalchemy import create_engine, text
@@ -303,17 +301,12 @@ class CleanupWorker:
 
 
 def main() -> None:
-    if not CleanupWorker._enabled():
-        raise RuntimeError("Physical storage cleanup is disabled")
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-    import storage_lifecycle
-
-    binding = storage_lifecycle.configured_binding()
-    sessions = cleanup_session_factory()
-    storage = storage_lifecycle.SupabaseStorageDeletionAdapter(binding)
-    worker = CleanupWorker(sessions, binding, storage)
-    processed = worker.run_once()
-    log.info("Cleanup one-shot finished (processed=%s)", processed)
+    worker, engine, _poll_seconds = build_worker()
+    try:
+        processed = worker.run_once()
+        log.info("Cleanup one-shot finished (processed=%s)", processed)
+    finally:
+        engine.dispose()
 
 
 if __name__ == "__main__":
