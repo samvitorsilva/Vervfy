@@ -103,7 +103,7 @@ def upgrade():
                pg_catalog.pg_get_functiondef(p.oid) AS definition
         FROM pg_catalog.pg_proc p
         WHERE p.oid=pg_catalog.to_regprocedure(
-            'vervfy_storage.cleanup_object_delete_allowed(text,text)'
+            'public.vervfy_storage_cleanup_object_delete_allowed(text,text)'
         )
     """)).mappings().one_or_none()
     if (
