@@ -309,6 +309,12 @@ class ProviderQuotaPostgresTests(unittest.TestCase):
                 )
 
         with cls.engine.begin() as c:
+            c.exec_driver_sql(
+                "ALTER TABLE public.alembic_version NO FORCE ROW LEVEL SECURITY"
+            )
+            c.exec_driver_sql(
+                "ALTER TABLE public.alembic_version DISABLE ROW LEVEL SECURITY"
+            )
             c.exec_driver_sql("""
                 CREATE ROLE vervfy_b2_deletion_owner NOLOGIN NOINHERIT
                     NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION
