@@ -302,6 +302,9 @@ class ProviderQuotaPostgresTests(unittest.TestCase):
                 ALTER ROLE vervfy_prod_migrator LOGIN NOINHERIT
                     NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION
             """)
+            c.exec_driver_sql(
+                "ALTER ROLE vervfy_prod_migrator IN DATABASE postgres SET search_path TO public"
+            )
             c.exec_driver_sql("""
                 GRANT vervfy_b2_deletion_owner TO vervfy_prod_migrator
                     WITH ADMIN FALSE, INHERIT FALSE, SET TRUE
