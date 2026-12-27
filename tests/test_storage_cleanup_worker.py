@@ -165,32 +165,40 @@ def test_stale_completion_lease_never_reports_success(monkeypatch):
 
 
 
-def _set_database_urls(monkeypatch, worker_url):
+def _set_database_urls(monkeypatch, worker_url, ca_file):
     monkeypatch.setenv("VERVFY_ENVIRONMENT", "production")
     monkeypatch.setenv(
         "DATABASE_URL",
         "postgresql://app_runtime:app-secret@db.example:5432/postgres",
     )
     monkeypatch.setenv("VERVFY_STORAGE_CLEANUP_DATABASE_URL", worker_url)
+    monkeypatch.setenv("VERVFY_STORAGE_CLEANUP_CA_FILE", str(ca_file))
 
 
-def test_cleanup_database_url_uses_dedicated_role_and_verified_tls(monkeypatch):
+def test_cleanup_database_url_uses_dedicated_role_and_verified_tls(monkeypatch, tmp_path):
+    from scripts.production_migration import PRODUCTION_PROJECT_REF
     from scripts.storage_cleanup_worker import _cleanup_database_url
 
-    _set_database_urls(
-        monkeypatch,
-        "postgresql://storage_cleanup_worker:cleanup-secret@db.example:5432/postgres",
+    ca_file = tmp_path / "root.crt"
+    ca_file.write_text("synthetic test CA")
+    host = f"db.{PRODUCTION_PROJECT_REF}.supabase.co"
+    url = (
+        f"postgresql://storage_cleanup_worker:cleanup-secret@{host}:5432/postgres"
+        f"?sslmode=verify-full&sslrootcert={ca_file}&gssencmode=disable"
     )
+    _set_database_urls(monkeypatch, url, ca_file)
 
-    url = _cleanup_database_url()
+    result = _cleanup_database_url()
 
-    assert url.drivername == "postgresql+psycopg"
-    assert url.username == "storage_cleanup_worker"
-    assert url.host == "db.example"
-    assert url.database == "postgres"
-    assert url.query["sslmode"] == "verify-full"
-    assert url.query["gssencmode"] == "disable"
-    assert url.query["connect_timeout"] == "5"
+    assert result.drivername == "postgresql+psycopg"
+    assert result.username == "storage_cleanup_worker"
+    assert result.host == host
+    assert result.port == 5432
+    assert result.database == "postgres"
+    assert result.query["sslmode"] == "verify-full"
+    assert result.query["sslrootcert"] == str(ca_file.resolve())
+    assert result.query["gssencmode"] == "disable"
+    assert result.query["connect_timeout"] == "5"
 
 
 @pytest.mark.parametrize(
@@ -201,12 +209,14 @@ def test_cleanup_database_url_uses_dedicated_role_and_verified_tls(monkeypatch):
         "postgresql://storage_cleanup_worker:wrong-db@db.example:5432/other",
     ],
 )
-def test_cleanup_database_url_rejects_wrong_role_or_database(monkeypatch, worker_url):
+def test_cleanup_database_url_rejects_wrong_role_or_database(monkeypatch, tmp_path, worker_url):
     from scripts.storage_cleanup_worker import _cleanup_database_url
 
-    _set_database_urls(monkeypatch, worker_url)
+    ca_file = tmp_path / "root.crt"
+    ca_file.write_text("synthetic test CA")
+    _set_database_urls(monkeypatch, worker_url, ca_file)
 
-    with pytest.raises(RuntimeError, match="dedicated cleanup login"):
+    with pytest.raises(RuntimeError, match="dedicated direct production login"):
         _cleanup_database_url()
 
 
