@@ -103,12 +103,15 @@ Migration 0057 verifies these pre-existing roles; it does not create them:
   able to SET ROLE to the owner, with no admin option and no inherited
   privileges from that membership.
 
-Have the database administrator provision the two roles through the approved
-privileged database channel before attempting migration 0057. Do not grant
-either role to `postgres`, `app_runtime`, or any application role. The only
-expected non-platform membership involving these roles is the owner role
-granted to `vervfy_prod_migrator` with INHERIT FALSE and SET TRUE. The
-migration independently verifies this exact membership and the role flags.
+Have the database administrator provision the two B2-specific roles
+through the approved privileged database channel before attempting migration
+0057. Do not grant either B2 role to `postgres`, `app_runtime`, or any
+application role. For the B2-specific roles, the only expected non-platform
+membership is `vervfy_b2_deletion_owner` granted to
+`vervfy_prod_migrator` with INHERIT FALSE and SET TRUE. Separately, preserve
+the persistent 0046 membership that grants `vervfy_prod_migrator` SET-only
+access to `vervfy_storage_lifecycle_owner`; the 0057/0058 DBA scripts verify
+but never create or revoke that membership.
 
 The migration requires USAGE on schema `public` for the owner role. It
 temporarily grants CREATE on `vervfy_b2` while creating the owner-controlled
