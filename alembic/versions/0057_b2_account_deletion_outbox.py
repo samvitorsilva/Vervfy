@@ -639,6 +639,11 @@ def upgrade():
                 RAISE EXCEPTION 'Account storage cleanup denied'
                     USING ERRCODE='42501';
             END IF;
+            -- Serialize the tenant-wide snapshot with every managed-object
+            -- insert, using the same lock key as the B2 ledger guards.
+            PERFORM pg_catalog.pg_advisory_xact_lock(
+                pg_catalog.hashtextextended(actor, 94855734117977)
+            );
             INSERT INTO vervfy_storage.cleanup_jobs(
                 object_id,requested_by,state
             )
@@ -690,6 +695,36 @@ def upgrade():
         "GRANT EXECUTE ON FUNCTION "
         "vervfy_storage.delete_account_recording_claims(text) TO app_runtime"
     )
+    op.execute("""
+        CREATE FUNCTION vervfy_storage.guard_account_storage_insert()
+        RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER
+        SET search_path=pg_catalog,pg_temp AS $
+        BEGIN
+            IF NEW.tenant_id IS NULL THEN
+                RETURN NEW;
+            END IF;
+            PERFORM pg_catalog.pg_advisory_xact_lock(
+                pg_catalog.hashtextextended(NEW.tenant_id, 94855734117977)
+            );
+            PERFORM 1 FROM public.users WHERE id=NEW.tenant_id;
+            IF NOT FOUND THEN
+                RAISE EXCEPTION 'Storage account is unavailable'
+                    USING ERRCODE='42501';
+            END IF;
+            RETURN NEW;
+        END
+        $
+    """)
+    op.execute(
+        "REVOKE ALL ON FUNCTION "
+        "vervfy_storage.guard_account_storage_insert() FROM PUBLIC"
+    )
+    op.execute("""
+        CREATE TRIGGER storage_account_owner_insert_guard
+        BEFORE INSERT ON vervfy_storage.objects
+        FOR EACH ROW EXECUTE FUNCTION
+            vervfy_storage.guard_account_storage_insert()
+    """)
     op.execute("RESET ROLE")
     op.execute(f"REVOKE CREATE ON SCHEMA vervfy_storage FROM {LIFECYCLE_OWNER}")
 
