@@ -3836,7 +3836,7 @@ class UploadWorkerPrivilegeProductionPreflightTests(unittest.TestCase):
 
 
 class ListeningDurationMigrationPostgresTests(unittest.TestCase):
-    migration_target = "head"
+    migration_target = "0056_managed_storage_cleanup_gate"
     account_snapshot = staticmethod(StagingPostgresTests.account_snapshot)
 
     @classmethod
