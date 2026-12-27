@@ -122,6 +122,12 @@ class B2AccountDeletionOutboxPostgresTests(unittest.TestCase):
             {"owner": owner},
         )
         self.connection.execute(
+            sa.text(
+                "SELECT vervfy_storage.delete_account_recording_claims(:owner)"
+            ),
+            {"owner": owner},
+        )
+        self.connection.execute(
             sa.text("DELETE FROM public.users WHERE id=:owner"),
             {"owner": owner},
         )
@@ -240,6 +246,55 @@ class B2AccountDeletionOutboxPostgresTests(unittest.TestCase):
                 """),
                 {"id": uuid.uuid4(), "digest": "b" * 64},
             )
+
+    def test_account_deletion_removes_tenant_recording_claim_metadata(self):
+        self.connection.exec_driver_sql("SET LOCAL ROLE app_runtime")
+        self.connection.execute(
+            sa.text("SELECT set_config('app.current_user_id','a',true)")
+        )
+        self.connection.execute(
+            sa.text("""
+                SELECT vervfy_storage.claim_recording(
+                    :content,'Private test title','Private test artist',123.0
+                )
+            """),
+            {"content": "c" * 64},
+        )
+        self.connection.exec_driver_sql("RESET ROLE")
+
+        self._delete_account("a")
+
+        self.assertEqual(
+            self.connection.execute(
+                sa.text("""
+                    SELECT count(*) FROM vervfy_storage.recording_claims
+                    WHERE tenant_id='a'
+                """)
+            ).scalar_one(),
+            0,
+        )
+        self.assertEqual(
+            self.connection.execute(
+                sa.text("""
+                    SELECT count(*) FROM vervfy_storage.recording_claims
+                    WHERE tenant_id='b'
+                """)
+            ).scalar_one(),
+            0,
+        )
+
+    def test_recording_claim_deletion_function_is_tenant_bound(self):
+        self.connection.exec_driver_sql("SET LOCAL ROLE app_runtime")
+        self.connection.execute(
+            sa.text("SELECT set_config('app.current_user_id','a',true)")
+        )
+        with self.assertRaises(sa.exc.DBAPIError), self.connection.begin_nested():
+            self.connection.execute(
+                sa.text(
+                    "SELECT vervfy_storage.delete_account_recording_claims('b')"
+                )
+            )
+        self.connection.exec_driver_sql("RESET ROLE")
 
     def test_account_without_b2_objects_creates_no_empty_request(self):
         self._delete_account("b")
