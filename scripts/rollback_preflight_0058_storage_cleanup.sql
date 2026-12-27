@@ -7,6 +7,10 @@ DO $guard$
 DECLARE
     revision text;
 BEGIN
+    IF current_user <> 'postgres' THEN
+        RAISE EXCEPTION '0058 prerequisite rollback requires postgres';
+    END IF;
+
     SELECT version_num INTO STRICT revision FROM public.alembic_version;
     IF revision <> '0057_b2_account_deletion_outbox' THEN
         RAISE EXCEPTION '0058 prerequisite rollback requires exact revision 0057';
