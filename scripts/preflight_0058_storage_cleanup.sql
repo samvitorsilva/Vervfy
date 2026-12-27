@@ -58,6 +58,14 @@ BEGIN
         RAISE EXCEPTION 'Temporary CREATE already exists; inspect before proceeding';
     END IF;
 
+    IF EXISTS (
+        SELECT 1 FROM pg_catalog.pg_auth_members
+        WHERE roleid='vervfy_storage_lifecycle_owner'::regrole
+          AND member='vervfy_prod_migrator'::regrole
+    ) THEN
+        RAISE EXCEPTION 'Temporary lifecycle membership already exists; inspect before proceeding';
+    END IF;
+
     IF NOT pg_catalog.has_schema_privilege(
         'supabase_auth_admin','public','USAGE'
     ) THEN
@@ -68,6 +76,8 @@ $preflight$;
 
 GRANT CREATE ON SCHEMA vervfy_storage TO vervfy_storage_lifecycle_owner;
 GRANT CREATE ON SCHEMA public TO vervfy_storage_lifecycle_owner;
+GRANT vervfy_storage_lifecycle_owner TO vervfy_prod_migrator
+    WITH ADMIN FALSE, INHERIT FALSE, SET TRUE;
 
 DO $verify$
 BEGIN
@@ -75,8 +85,10 @@ BEGIN
         'vervfy_storage_lifecycle_owner','vervfy_storage','CREATE'
     ) OR NOT pg_catalog.has_schema_privilege(
         'vervfy_storage_lifecycle_owner','public','CREATE'
+    ) OR NOT pg_catalog.pg_has_role(
+        'vervfy_prod_migrator','vervfy_storage_lifecycle_owner','SET'
     ) THEN
-        RAISE EXCEPTION '0058 temporary lifecycle CREATE grants were not installed';
+        RAISE EXCEPTION '0058 temporary lifecycle CREATE/membership grants were not installed';
     END IF;
 END
 $verify$;
