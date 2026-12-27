@@ -10,6 +10,7 @@ Status: implementation draft on an isolated branch. The 0057 migration and dispo
 - A UUID may be represented in both mapping tables. A deletion snapshot must inspect both tables and must not infer that an object is unreferenced from the audio mapping alone.
 - Playback/upload S3 transport deliberately blocks deletion. It must remain unchanged.
 - Existing `vervfy_storage.cleanup_jobs` is for Supabase-managed Storage and must not be reused for B2.
+- `vervfy_storage.recording_claims` has no foreign key to `public.users`; account deletion must remove its tenant-scoped title, artist, duration, and content-hash metadata through a SECURITY DEFINER routine while preserving independent storage cleanup obligations.
 - Production cleanup remains disabled by default and requires separate migration-authorized activation.
 
 ## Proposed transaction boundary
@@ -128,3 +129,8 @@ version-list/delete/verification tests remain outstanding.
 The isolated branch now contains `alembic/versions/0057_b2_account_deletion_outbox.py`. It requires pre-provisioned, least-privilege `vervfy_b2_deletion_owner` (NOLOGIN) and `b2_deletion_worker` (LOGIN) roles, checks their exact membership graph, creates a default-closed B2 deletion gate, and creates request/item tables. A BEFORE DELETE trigger on `public.users` snapshots all owner ledger objects in the same transaction; held objects are recorded as held, ready objects become pending obligations. Insert guards on the object and mapping tables share an owner-scoped transaction advisory lock with the account-delete trigger, preventing concurrent inserts from escaping the snapshot. The migration does not grant the worker table access or provide provider deletion procedures.
 
 This is an implementation draft, not yet approved for production: the production migration runner recognizes the 0057 repository head but does not authorize it. A new disposable PostgreSQL test class now reuses the staging fixture at 0056, provisions the exact deletion-owner/worker roles, models the production migration login and ownership of trigger-target tables, and adds tests for ready/held snapshots, account-delete rollback, late inserts, concurrent insert/delete serialization, and absence of direct worker/runtime outbox access. These tests have been added but have NOT been executed. The dedicated deletion owner must be pre-provisioned with USAGE on public; the migration verifies this rather than assuming the migration login can grant it. Gate verification runs under the dedicated owner role so FORCE RLS and its narrow grants are respected. The migration must not be applied until the disposable PostgreSQL tests run and pass, and the migration/runner receive a full static and runtime review.
+
+## Additional account-data deletion finding
+
+- The `/api/account` endpoint now revokes sessions and fences the local B2 playback cache before deleting account rows; failure to fence stops the deletion. Best-effort cache clearing remains appropriate for logout, not account erasure.
+- The account transaction explicitly deletes tenant-scoped `vervfy_storage.recording_claims`, which has no user foreign key. Its metadata must not survive account deletion; the immutable storage-object and cleanup-obligation ledgers remain separate retained records for provider reconciliation.
