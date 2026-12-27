@@ -21,6 +21,8 @@ def test_storage_rls_helper_checks_the_storage_api_database_identity():
         / "supabase/migrations/20261227190147_storage_cleanup_api_permissions.sql"
     ).read_text()
 
+    assert "IF current_user <> 'postgres' THEN" in migration
+    assert "IF current_user <> 'supabase_admin' THEN" not in migration
     assert "IF session_user <> 'supabase_storage_admin' THEN" in migration
     assert "IF session_user <> 'authenticator' THEN" not in migration
     assert "GRANT USAGE ON SCHEMA public TO supabase_auth_admin" in migration
