@@ -118,10 +118,12 @@ def load_worker_config(env: Mapping[str, str] | None = None) -> WorkerConfig:
             "B2 deletion database URL must use the direct production worker login"
         )
     query = dict(url.query)
+    sslrootcert = Path(query.get("sslrootcert", ""))
     if (
         set(query) != {"sslmode", "sslrootcert"}
         or query.get("sslmode") != "verify-full"
-        or Path(query.get("sslrootcert", "")).resolve() != resolved_ca
+        or not sslrootcert.is_absolute()
+        or sslrootcert.resolve() != resolved_ca
     ):
         raise WorkerConfigurationError(
             "B2 deletion database URL must verify the configured CA bundle"
