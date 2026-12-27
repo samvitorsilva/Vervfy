@@ -4,8 +4,8 @@
 
 DO $preflight$
 BEGIN
-    IF current_user <> 'postgres' THEN
-        RAISE EXCEPTION 'Storage cleanup permissions must be installed by the Supabase postgres migration role';
+    IF current_user <> 'supabase_admin' THEN
+        RAISE EXCEPTION 'Storage cleanup permissions require the Supabase admin migration role';
     END IF;
     IF NOT EXISTS (
         SELECT 1 FROM pg_catalog.pg_roles
@@ -50,11 +50,8 @@ END
 $preflight$;
 
 GRANT USAGE ON SCHEMA storage TO vervfy_storage_lifecycle_owner, storage_cleanup_worker;
-GRANT EXECUTE ON FUNCTION storage.allow_any_operation(text[])
-    TO vervfy_storage_lifecycle_owner, storage_cleanup_worker;
-GRANT EXECUTE ON FUNCTION storage.allow_only_operation(text)
-    TO storage_cleanup_worker;
-
+-- The Storage helper functions retain their existing PUBLIC EXECUTE grants.
+-- Only schema USAGE is added; the cleanup roles receive no extra Storage helpers.
 GRANT CREATE ON SCHEMA vervfy_storage TO vervfy_storage_lifecycle_owner;
 SET ROLE vervfy_storage_lifecycle_owner;
 
