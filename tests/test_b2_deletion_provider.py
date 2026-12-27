@@ -221,7 +221,9 @@ class B2DeletionTransportBoundaryTests(unittest.TestCase):
         )
         self.boundary.begin_call(self.model("ListObjectVersions"))
         self.boundary.before_send(
-            SimpleNamespace(url=ENDPOINT + "/" + BUCKET, method="GET")
+            SimpleNamespace(url=ENDPOINT + "/" + BUCKET + "?versions=&prefix="
+                    + self.item.object_key + "&max-keys=1000",
+                method="GET")
         )
 
     def test_rejects_bucket_wide_or_wrong_key_listing(self):
@@ -244,7 +246,8 @@ class B2DeletionTransportBoundaryTests(unittest.TestCase):
         self.boundary.begin_call(self.model("DeleteObject"))
         self.boundary.before_send(
             SimpleNamespace(
-                url=ENDPOINT + "/" + BUCKET + "/" + self.item.object_key,
+                url=ENDPOINT + "/" + BUCKET + "/" + self.item.object_key
+                    + "?versionId=" + self.item.version_id,
                 method="DELETE",
             )
         )
@@ -267,6 +270,43 @@ class B2DeletionTransportBoundaryTests(unittest.TestCase):
         for params in invalid:
             with self.subTest(params=params), self.assertRaises(B2Error):
                 self.boundary.check_scope(params, self.model("DeleteObject"))
+
+    def test_rejects_final_url_with_wrong_or_extra_version_query(self):
+        self.boundary.check_scope(
+            {
+                "Bucket": BUCKET,
+                "Key": self.item.object_key,
+                "VersionId": self.item.version_id,
+            },
+            self.model("DeleteObject"),
+        )
+        self.boundary.begin_call(self.model("DeleteObject"))
+        for query in (
+            "?versionId=another-version",
+            "?versionId=" + self.item.version_id + "&another=value",
+            "",
+        ):
+            with self.subTest(query=query), self.assertRaises(B2Error):
+                self.boundary.before_send(
+                    SimpleNamespace(
+                        url=ENDPOINT + "/" + BUCKET + "/" + self.item.object_key + query,
+                        method="DELETE",
+                    )
+                )
+
+    def test_rejects_final_url_with_wrong_listing_prefix(self):
+        self.boundary.check_scope(
+            {"Bucket": BUCKET, "Prefix": self.item.object_key, "MaxKeys": 1000},
+            self.model("ListObjectVersions"),
+        )
+        self.boundary.begin_call(self.model("ListObjectVersions"))
+        with self.assertRaises(B2Error):
+            self.boundary.before_send(
+                SimpleNamespace(
+                    url=ENDPOINT + "/" + BUCKET + "?versions=&prefix=media%2Fother&max-keys=1000",
+                    method="GET",
+                )
+            )
 
     def test_rejects_other_operations_and_endpoint_escape(self):
         with self.assertRaises(B2Error):
