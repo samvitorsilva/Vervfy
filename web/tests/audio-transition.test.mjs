@@ -5,6 +5,9 @@ import { readFileSync } from "node:fs";
 
 const portuguese = readFileSync(new URL("../src/lib/translations/pt.ts", import.meta.url), "utf8");
 const frenchSpanish = readFileSync(new URL("../src/lib/translations/fr-es.ts", import.meta.url), "utf8");
+const i18n = readFileSync(new URL("../src/lib/i18n.tsx", import.meta.url), "utf8");
+const loader = readFileSync(new URL("../src/lib/language-dictionaries.ts", import.meta.url), "utf8");
+const rootLayout = readFileSync(new URL("../src/app/layout.tsx", import.meta.url), "utf8");
 
 test("crossfade is off by default and still prefetches one upcoming track", () => {
   assert.deepEqual(planAudioTransition(180, false, 3), {
@@ -324,4 +327,17 @@ test("Android audio-focus restoration resumes only when playback is still wanted
   const restore = controller.slice(controller.indexOf("private restorePlayback"), controller.indexOf("private restoreFailedNetworkAttempt"));
   assert.match(restore, /attempt\?\.wantsPlayback/);
   assert.match(restore, /this\.audio\.paused/);
+});
+
+test("locale dictionaries are split into lazy chunks and loaded before client language changes", () => {
+  assert.ok(!i18n.includes("const translations:"));
+  assert.ok(!i18n.includes("const frenchSpanishTranslations:"));
+  assert.ok(loader.includes('await import("./translations/pt")'));
+  assert.ok(loader.includes('await import("./translations/fr-es")'));
+  assert.ok(rootLayout.includes("await loadLanguageDictionary(language)"));
+  assert.ok(rootLayout.includes("initialDictionary={dictionary}"));
+  const switchStart = i18n.indexOf("const nextDictionary = await loadLanguageDictionary(next)");
+  const switchEnd = i18n.indexOf("const t = useCallback", switchStart);
+  const switchCode = i18n.slice(switchStart, switchEnd);
+  assert.ok(switchCode.indexOf("setDictionary(nextDictionary)") < switchCode.indexOf("updateLanguage(next)"));
 });
