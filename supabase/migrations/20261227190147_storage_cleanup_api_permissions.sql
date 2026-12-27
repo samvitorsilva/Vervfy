@@ -50,8 +50,8 @@ BEGIN
 END
 $preflight$;
 
-GRANT USAGE ON SCHEMA storage TO vervfy_storage_lifecycle_owner, storage_cleanup_worker;
-GRANT USAGE ON SCHEMA public TO storage_cleanup_worker, supabase_storage_admin;
+GRANT USAGE ON SCHEMA storage TO vervfy_storage_lifecycle_owner;
+GRANT USAGE ON SCHEMA public TO supabase_storage_admin;
 -- The Storage helper functions retain their existing PUBLIC EXECUTE grants.
 -- Only schema USAGE is added; the cleanup roles receive no extra Storage helpers.
 GRANT CREATE ON SCHEMA public TO vervfy_storage_lifecycle_owner;
@@ -77,7 +77,8 @@ BEGIN
 
     claims := NULLIF(current_setting('request.jwt.claims', true), '')::jsonb;
     IF claims IS NULL
-       OR claims->>'role' IS DISTINCT FROM 'storage_cleanup_worker'
+       OR claims->>'role' IS DISTINCT FROM 'authenticated'
+       OR claims->>'user_role' IS DISTINCT FROM 'storage_cleanup_worker'
        OR COALESCE((claims->>'exp')::bigint, 0)
             <= EXTRACT(EPOCH FROM statement_timestamp())::bigint THEN
         RETURN false;
@@ -92,18 +93,22 @@ BEGIN
         RETURN false;
     END IF;
 
-    IF p_bucket_id IS DISTINCT FROM 'songs' OR p_name IS NULL THEN
+    IF p_bucket_id IS DISTINCT FROM 'songs' OR p_name IS NULL
+       OR claims->>'sub' IS NULL THEN
         RETURN false;
     END IF;
 
     RETURN EXISTS (
         SELECT 1
-        FROM vervfy_storage.objects AS o
+        FROM vervfy_storage.cleanup_principals AS principal
+        JOIN vervfy_storage.objects AS o
         JOIN vervfy_storage.cleanup_jobs AS j
           ON j.object_id=o.id
         JOIN vervfy_storage.namespaces AS n
           ON n.id=o.namespace_id
-        WHERE o.namespace_id=1
+        WHERE principal.user_id::text=claims->>'sub'
+          AND principal.enabled IS TRUE
+          AND o.namespace_id=1
           AND n.id=1
           AND n.namespace_id='31daf7cc-8563-411f-94c7-944d607d1ef1'::uuid
           AND n.environment='production'
@@ -131,26 +136,20 @@ $cleanup$;
 
 REVOKE ALL ON FUNCTION public.vervfy_storage_cleanup_object_delete_allowed(text,text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.vervfy_storage_cleanup_object_delete_allowed(text,text)
-    TO storage_cleanup_worker, supabase_storage_admin;
+    TO authenticated, supabase_storage_admin;
 
 RESET ROLE;
 REVOKE CREATE ON SCHEMA public FROM vervfy_storage_lifecycle_owner;
 
--- The API role may assume the restricted role only for this request. It does
--- not inherit its privileges for ordinary API work.
-GRANT storage_cleanup_worker TO authenticator
-    WITH INHERIT FALSE, SET TRUE;
-
-GRANT USAGE ON SCHEMA storage TO storage_cleanup_worker;
-GRANT SELECT, DELETE ON TABLE storage.objects TO storage_cleanup_worker;
-
--- Create the policies as the Storage table owner, not as the application role.
+-- The cleanup identity uses a normal Auth JWT with a server-issued custom
+-- user_role claim. It receives no custom Postgres role membership or extra
+-- table grants. Create policies as the Storage table owner.
 SET ROLE supabase_storage_admin;
 
 CREATE POLICY storage_cleanup_worker_select_managed
 ON storage.objects
 FOR SELECT
-TO storage_cleanup_worker
+TO authenticated
 USING (
     bucket_id='songs'
     AND storage.allow_any_operation(ARRAY[
@@ -174,31 +173,11 @@ RESET ROLE;
 
 DO $verify$
 DECLARE
-    worker_role pg_catalog.pg_roles%ROWTYPE;
     policy_count integer;
 BEGIN
-    SELECT * INTO STRICT worker_role
-    FROM pg_catalog.pg_roles WHERE rolname='storage_cleanup_worker';
-
-    IF worker_role.rolsuper OR worker_role.rolbypassrls THEN
-        RAISE EXCEPTION 'Cleanup worker must not bypass RLS';
-    END IF;
-    IF NOT pg_catalog.pg_has_role('authenticator','storage_cleanup_worker','SET') THEN
-        RAISE EXCEPTION 'Supabase authenticator cannot assume the cleanup role';
-    END IF;
-    IF NOT has_schema_privilege('storage_cleanup_worker','storage','USAGE')
-       OR NOT has_table_privilege('storage_cleanup_worker','storage.objects','SELECT')
-       OR NOT has_table_privilege('storage_cleanup_worker','storage.objects','DELETE')
-       OR has_table_privilege('storage_cleanup_worker','storage.objects','INSERT')
-       OR has_table_privilege('storage_cleanup_worker','storage.objects','UPDATE')
-       OR has_table_privilege('storage_cleanup_worker','storage.objects','TRUNCATE') THEN
-        RAISE EXCEPTION 'Storage cleanup table grants are not least-privilege';
-    END IF;
-    IF has_table_privilege('storage_cleanup_worker','storage.buckets','SELECT')
-       OR has_table_privilege('storage_cleanup_worker','storage.buckets','INSERT')
-       OR has_table_privilege('storage_cleanup_worker','storage.buckets','UPDATE')
-       OR has_table_privilege('storage_cleanup_worker','storage.buckets','DELETE') THEN
-        RAISE EXCEPTION 'Cleanup worker must not have bucket table access';
+    IF NOT has_table_privilege('authenticated','storage.objects','SELECT')
+       OR NOT has_table_privilege('authenticated','storage.objects','DELETE') THEN
+        RAISE EXCEPTION 'Authenticated Storage API role lacks required object permissions';
     END IF;
 
     SELECT count(*) INTO policy_count
@@ -207,16 +186,16 @@ BEGIN
       AND (
         (policyname='storage_cleanup_worker_select_managed'
          AND cmd='SELECT'
-         AND roles::text[] @> ARRAY['storage_cleanup_worker']::text[]
-         AND qual ILIKE '%cleanup_object_delete_allowed%'
+         AND roles::text[] @> ARRAY['authenticated']::text[]
+         AND qual ILIKE '%vervfy_storage_cleanup_object_delete_allowed%'
          AND qual ILIKE '%allow_any_operation%'
          AND qual ILIKE '%delete_many%'
          AND qual ILIKE '%get_authenticated_info%')
         OR
         (policyname='storage_cleanup_worker_delete_managed'
          AND cmd='DELETE'
-         AND roles::text[] @> ARRAY['storage_cleanup_worker']::text[]
-         AND qual ILIKE '%cleanup_object_delete_allowed%'
+         AND roles::text[] @> ARRAY['authenticated']::text[]
+         AND qual ILIKE '%vervfy_storage_cleanup_object_delete_allowed%'
          AND qual ILIKE '%allow_only_operation%'
          AND qual ILIKE '%delete_many%')
       );
@@ -226,8 +205,7 @@ BEGIN
     IF (SELECT enabled FROM vervfy_storage.cleanup_gate WHERE singleton) IS DISTINCT FROM false THEN
         RAISE EXCEPTION 'Vervfy Storage cleanup gate must remain closed';
     END IF;
-    IF to_regclass('vervfy_b2.account_deletion_gate') IS NOT NULL
-       AND (SELECT enabled FROM vervfy_b2.account_deletion_gate WHERE singleton) IS DISTINCT FROM false THEN
+    IF (SELECT enabled FROM vervfy_b2.account_deletion_gate WHERE singleton) IS DISTINCT FROM false THEN
         RAISE EXCEPTION 'B2 account deletion gate must remain closed';
     END IF;
 END
