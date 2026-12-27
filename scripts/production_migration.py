@@ -49,6 +49,8 @@ UPLOAD_WORKER_ACCESS_TARGET_REVISION = "0053_upload_job_worker"
 TRACK_LOOKUP_TARGET_REVISION = "0054_b2_track_lookup_requires_live_track"
 LISTENING_DURATION_TARGET_REVISION = "0055_listening_duration"
 CLEANUP_GATE_TARGET_REVISION = "0056_managed_storage_cleanup_gate"
+ACCOUNT_DELETION_START_REVISION = CLEANUP_GATE_TARGET_REVISION
+ACCOUNT_DELETION_TARGET_REVISION = "0058_storage_cleanup_api_permissions"
 WRITER_DRAIN_TARGETS = (
     UPLOAD_QUEUE_TARGET_REVISION,
     UPLOAD_RECOVERY_TARGET_REVISION,
@@ -65,6 +67,7 @@ AUTHORIZATIONS = (
     TRACK_LOOKUP_TARGET_REVISION,
     LISTENING_DURATION_TARGET_REVISION,
     CLEANUP_GATE_TARGET_REVISION,
+    ACCOUNT_DELETION_TARGET_REVISION,
 )
 AUTHORIZATION = TARGET_REVISION
 AUTHORIZATION_TTL = timedelta(minutes=15)
@@ -343,6 +346,7 @@ def validate_migration_chain(target_revision: str = TARGET_REVISION) -> None:
             "0057_b2_account_deletion_outbox",
             "0058_storage_cleanup_api_permissions",
         ),
+        ACCOUNT_DELETION_TARGET_REVISION: (ACCOUNT_DELETION_TARGET_REVISION,),
     }[target_revision]
     expected_count = EXPECTED_MIGRATION_COUNTS.get(repository_head)
     if (
@@ -373,6 +377,7 @@ def validate_migration_chain(target_revision: str = TARGET_REVISION) -> None:
         TRACK_LOOKUP_TARGET_REVISION: UPLOAD_WORKER_ACCESS_TARGET_REVISION,
         LISTENING_DURATION_TARGET_REVISION: TRACK_LOOKUP_TARGET_REVISION,
         CLEANUP_GATE_TARGET_REVISION: LISTENING_DURATION_TARGET_REVISION,
+        ACCOUNT_DELETION_TARGET_REVISION: "0057_b2_account_deletion_outbox",
     }[target_revision]
     if target.down_revision != expected_parent:
         raise MigrationBlocked("Production migration target has an unexpected parent")
@@ -1823,6 +1828,7 @@ def preflight(
             TRACK_LOOKUP_TARGET_REVISION: UPLOAD_WORKER_ACCESS_TARGET_REVISION,
             LISTENING_DURATION_TARGET_REVISION: TRACK_LOOKUP_TARGET_REVISION,
             CLEANUP_GATE_TARGET_REVISION: LISTENING_DURATION_TARGET_REVISION,
+            ACCOUNT_DELETION_TARGET_REVISION: ACCOUNT_DELETION_START_REVISION,
         }[target_revision]
         if revision != [start_revision]:
             raise MigrationBlocked(
@@ -1846,6 +1852,7 @@ def preflight(
             TRACK_LOOKUP_TARGET_REVISION,
             LISTENING_DURATION_TARGET_REVISION,
             CLEANUP_GATE_TARGET_REVISION,
+            ACCOUNT_DELETION_TARGET_REVISION,
         ):
             private_schema_owner = connection.execute(
                 text("""
@@ -1868,6 +1875,7 @@ def preflight(
                 TRACK_LOOKUP_TARGET_REVISION,
                 LISTENING_DURATION_TARGET_REVISION,
                 CLEANUP_GATE_TARGET_REVISION,
+                ACCOUNT_DELETION_TARGET_REVISION,
             ):
                 _check_upload_queue_roles(connection)
                 _check_cover_cache_reader_acl(connection, current_user)
@@ -1877,6 +1885,8 @@ def preflight(
                 _check_upload_access_preflight(connection)
             elif target_revision == UPLOAD_WORKER_ACCESS_TARGET_REVISION:
                 _check_upload_job_worker_access_preflight(connection)
+        if target_revision == ACCOUNT_DELETION_TARGET_REVISION:
+            _check_account_deletion_preflight(connection)
         _check_role_graph(connection, current_user)
         if target_revision == UPLOAD_QUEUE_TARGET_REVISION:
             return _upload_job_inventory(connection)
@@ -2104,6 +2114,8 @@ def run_upgrade(
                     )
                 elif target_revision == TRACK_LOOKUP_TARGET_REVISION:
                     _verify_b2_track_lookup_postflight(connection)
+                elif target_revision == ACCOUNT_DELETION_TARGET_REVISION:
+                    _verify_account_deletion_postflight(connection)
             if writer_gate_active:
                 connection.commit()
                 unlocked = connection.execute(
@@ -2196,6 +2208,7 @@ def main(argv: list[str] | None = None) -> int:
                 TRACK_LOOKUP_TARGET_REVISION: UPLOAD_WORKER_ACCESS_TARGET_REVISION,
                 LISTENING_DURATION_TARGET_REVISION: TRACK_LOOKUP_TARGET_REVISION,
                 CLEANUP_GATE_TARGET_REVISION: LISTENING_DURATION_TARGET_REVISION,
+                ACCOUNT_DELETION_TARGET_REVISION: ACCOUNT_DELETION_START_REVISION,
             }[target_revision]
             print(
                 f"Read-only production preflight passed at "
