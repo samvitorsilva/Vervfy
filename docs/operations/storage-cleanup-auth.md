@@ -8,7 +8,10 @@ secret.
 
 1. Apply Alembic `0057_b2_account_deletion_outbox`.
 2. Apply the tracked Supabase migration
-   `20261227190147_storage_cleanup_api_permissions`.
+   `20261227190147_storage_cleanup_api_permissions` through an execution path
+   running as `supabase_admin`. The ordinary `postgres` login cannot assume
+   `supabase_storage_admin`, which owns `storage.objects`; this migration
+   deliberately refuses to run under the wrong role.
 3. Apply Alembic `0058_storage_cleanup_api_permissions`.
 4. In Supabase Dashboard, open **Authentication → Hooks → Custom Access Token**.
    Select the Postgres function
