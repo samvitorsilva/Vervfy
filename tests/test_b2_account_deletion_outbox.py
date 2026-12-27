@@ -46,13 +46,18 @@ class B2AccountDeletionOutboxPostgresTests(unittest.TestCase):
                 ALTER ROLE vervfy_prod_migrator LOGIN NOINHERIT
                     NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION
             """)
+            connection.exec_driver_sql(
+                "GRANT CREATE ON DATABASE postgres TO vervfy_prod_migrator"
+            )
+            connection.exec_driver_sql(
+                "GRANT USAGE,CREATE ON SCHEMA public TO vervfy_prod_migrator"
+            )
             connection.exec_driver_sql("""
                 GRANT vervfy_b2_deletion_owner TO vervfy_prod_migrator
                     WITH ADMIN FALSE, INHERIT FALSE, SET TRUE
             """)
             connection.exec_driver_sql(
-                "GRANT USAGE ON SCHEMA public TO vervfy_b2_deletion_owner, "
-                "vervfy_prod_migrator"
+                "GRANT USAGE ON SCHEMA public TO vervfy_b2_deletion_owner"
             )
             connection.exec_driver_sql(
                 "ALTER SCHEMA vervfy_b2 OWNER TO vervfy_prod_migrator"
@@ -63,6 +68,12 @@ class B2AccountDeletionOutboxPostgresTests(unittest.TestCase):
                 )
             connection.exec_driver_sql(
                 "ALTER TABLE public.users OWNER TO vervfy_prod_migrator"
+            )
+            connection.exec_driver_sql(
+                "REVOKE CREATE ON SCHEMA public FROM vervfy_prod_migrator"
+            )
+            connection.exec_driver_sql(
+                "REVOKE CREATE ON DATABASE postgres FROM vervfy_prod_migrator"
             )
             connection.exec_driver_sql(
                 "GRANT SELECT,INSERT,UPDATE,DELETE ON public.alembic_version "
