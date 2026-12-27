@@ -137,13 +137,25 @@ def load_worker_config(env: Mapping[str, str] | None = None) -> WorkerConfig:
             raise WorkerConfigurationError(f"{name} is outside its permitted range")
         return number
 
+    deletion_key_id = _required(values, "VERVFY_B2_DELETION_KEY_ID")
+    deletion_application_key = _required(
+        values, "VERVFY_B2_DELETION_APPLICATION_KEY"
+    )
+    if (
+        deletion_key_id == values.get("VERVFY_B2_KEY_ID")
+        or deletion_application_key == values.get("VERVFY_B2_APPLICATION_KEY")
+    ):
+        raise WorkerConfigurationError(
+            "B2 deletion credentials must be separate from upload/playback credentials"
+        )
+
     return WorkerConfig(
         database_url=url,
         ca_file=resolved_ca,
-        b2_key_id=_required(values, "VERVFY_B2_DELETION_KEY_ID"),
-        b2_application_key=_required(values, "VERVFY_B2_DELETION_APPLICATION_KEY"),
-        batch_size=bounded_int("VERVFY_B2_DELETION_BATCH_SIZE", 10, 1, 50),
-        lease_seconds=bounded_int("VERVFY_B2_DELETION_LEASE_SECONDS", 120, 30, 900),
+        b2_key_id=deletion_key_id,
+        b2_application_key=deletion_application_key,
+        batch_size=bounded_int("VERVFY_B2_DELETION_BATCH_SIZE", 5, 1, 50),
+        lease_seconds=bounded_int("VERVFY_B2_DELETION_LEASE_SECONDS", 300, 30, 900),
         poll_seconds=bounded_int("VERVFY_B2_DELETION_POLL_SECONDS", 30, 5, 300),
     )
 
