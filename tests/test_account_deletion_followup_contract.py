@@ -38,11 +38,14 @@ def test_0058_dba_scripts_pin_revisions_and_revoke_temporary_create():
     assert "0057_b2_account_deletion_outbox" in preflight
     assert "GRANT CREATE ON SCHEMA vervfy_storage" in preflight
     assert "GRANT CREATE ON SCHEMA public" in preflight
+    assert "GRANT vervfy_storage_lifecycle_owner TO vervfy_prod_migrator" in preflight
+    assert "'vervfy_storage_lifecycle_owner','SET'" in preflight
 
     assert "current_user <> 'supabase_admin'" in postflight
     assert "0058_storage_cleanup_api_permissions" in postflight
     assert "REVOKE CREATE ON SCHEMA vervfy_storage" in postflight
     assert "REVOKE CREATE ON SCHEMA public" in postflight
+    assert "REVOKE vervfy_storage_lifecycle_owner FROM vervfy_prod_migrator" in postflight
     assert "Both physical cleanup gates must remain closed" in postflight
 
 
