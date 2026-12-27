@@ -242,9 +242,11 @@ def upgrade():
     op.execute(f"REVOKE CREATE ON SCHEMA vervfy_b2 FROM {OWNER}")
 
     # Verify the gate is closed and runtime/worker roles have no direct access.
+    op.execute(f"SET LOCAL ROLE {OWNER}")
     gate = bind.execute(sa.text(
         "SELECT enabled FROM vervfy_b2.account_deletion_gate WHERE singleton"
     )).scalar_one()
+    op.execute("RESET ROLE")
     if gate is not False:
         raise RuntimeError("0057 B2 account-deletion gate did not remain closed")
     for role in ("app_runtime", WORKER, LIFECYCLE_OWNER):
