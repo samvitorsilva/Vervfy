@@ -158,6 +158,25 @@ class B2AccountDeletionOutboxPostgresTests(unittest.TestCase):
             },
         )
 
+    def _insert_storage_object(self, object_id, *, state="ready"):
+        self.connection.execute(
+            sa.text("""
+                INSERT INTO vervfy_storage.objects(
+                    id,namespace_id,tenant_id,path,kind,classification,state,
+                    reservation_token,upload_verified
+                ) VALUES (
+                    :id,1,'a',:path,'audio','managed',:state,:token,:verified
+                )
+            """),
+            {
+                "id": object_id,
+                "path": f"test/{object_id}.mp3",
+                "state": state,
+                "token": uuid.uuid4(),
+                "verified": state == "ready",
+            },
+        )
+
     def _wait_for_backend_lock_wait(self, pid, finished, timeout=5):
         """Wait until a concurrent statement is observably blocked on a lock."""
         deadline = time.monotonic() + timeout
@@ -201,6 +220,146 @@ class B2AccountDeletionOutboxPostgresTests(unittest.TestCase):
             {row.object_id: row.state for row in jobs},
             {ready_orphan: "pending", reserved_orphan: "held"},
         )
+
+    def test_account_cleanup_queues_all_tenant_storage_objects(self):
+        ready_orphan = uuid.uuid4()
+        reserved_orphan = uuid.uuid4()
+        self._insert_storage_object(ready_orphan, state="ready")
+        self._insert_storage_object(reserved_orphan, state="reserved")
+        self.connection.execute(
+            sa.text("SELECT set_config('app.current_user_id','a',true)")
+        )
+
+        queued = self.connection.execute(
+            sa.text(
+                "SELECT vervfy_storage.queue_account_storage_cleanup('a')"
+            )
+        ).scalar_one()
+        self.assertEqual(queued, 2)
+
+        jobs = self.connection.execute(
+            sa.text("""
+                SELECT object_id,state FROM vervfy_storage.cleanup_jobs
+                WHERE object_id IN (:ready,:reserved)
+            """),
+            {"ready": ready_orphan, "reserved": reserved_orphan},
+        ).all()
+        self.assertEqual(
+            {row.object_id: row.state for row in jobs},
+            {ready_orphan: "pending", reserved_orphan: "held"},
+        )
+
+    def test_supabase_insert_committing_before_delete_is_queued(self):
+        object_id = uuid.uuid4()
+        self._insert_storage_object(object_id, state="ready")
+        started = threading.Event()
+        finished = threading.Event()
+        outcome = {}
+
+        def delete_account():
+            try:
+                with self.engine.connect() as connection:
+                    with connection.begin():
+                        connection.exec_driver_sql("SET LOCAL ROLE app_runtime")
+                        connection.execute(
+                            sa.text(
+                                "SELECT set_config('app.current_user_id','a',true)"
+                            )
+                        )
+                        connection.execute(
+                            sa.text(
+                                "SELECT vervfy_storage.queue_account_storage_cleanup('a')"
+                            )
+                        )
+                        connection.execute(
+                            sa.text(
+                                "SELECT vervfy_storage.delete_account_recording_claims('a')"
+                            )
+                        )
+                        outcome["pid"] = connection.exec_driver_sql(
+                            "SELECT pg_backend_pid()"
+                        ).scalar_one()
+                        started.set()
+                        connection.exec_driver_sql(
+                            "DELETE FROM public.users WHERE id='a'"
+                        )
+            except Exception as exc:
+                outcome["error"] = exc
+            finally:
+                finished.set()
+
+        thread = threading.Thread(target=delete_account, daemon=True)
+        thread.start()
+        self.assertTrue(started.wait(timeout=5))
+        self.assertTrue(
+            self._wait_for_backend_lock_wait(outcome["pid"], finished),
+            "account deletion did not wait for the in-flight Supabase object insert",
+        )
+        self.transaction.commit()
+        self.assertTrue(finished.wait(timeout=5))
+        thread.join(timeout=5)
+        self.assertFalse(thread.is_alive())
+        self.assertNotIn("error", outcome, repr(outcome.get("error")))
+
+        with self.engine.connect() as connection:
+            state = connection.execute(
+                sa.text("""
+                    SELECT state FROM vervfy_storage.cleanup_jobs
+                    WHERE object_id=:object_id
+                """),
+                {"object_id": object_id},
+            ).scalar_one()
+            self.assertEqual(state, "pending")
+
+    def test_supabase_insert_waiting_behind_delete_is_rejected(self):
+        self._delete_account("a")
+        started = threading.Event()
+        finished = threading.Event()
+        outcome = {}
+
+        def insert_object():
+            try:
+                with self.engine.connect() as connection:
+                    with connection.begin():
+                        outcome["pid"] = connection.exec_driver_sql(
+                            "SELECT pg_backend_pid()"
+                        ).scalar_one()
+                        started.set()
+                        connection.execute(
+                            sa.text("""
+                                INSERT INTO vervfy_storage.objects(
+                                    id,namespace_id,tenant_id,path,kind,
+                                    classification,state,reservation_token
+                                ) VALUES (
+                                    :id,1,'a',:path,'audio','managed',
+                                    'reserved',:token
+                                )
+                            """),
+                            {
+                                "id": uuid.uuid4(),
+                                "path": f"test/{uuid.uuid4()}.mp3",
+                                "token": uuid.uuid4(),
+                            },
+                        )
+                outcome["inserted"] = True
+            except Exception as exc:
+                outcome["error"] = exc
+            finally:
+                finished.set()
+
+        thread = threading.Thread(target=insert_object, daemon=True)
+        thread.start()
+        self.assertTrue(started.wait(timeout=5))
+        self.assertTrue(
+            self._wait_for_backend_lock_wait(outcome["pid"], finished),
+            "Supabase object insert did not wait for account deletion",
+        )
+        self.transaction.commit()
+        self.assertTrue(finished.wait(timeout=5))
+        thread.join(timeout=5)
+        self.assertFalse(thread.is_alive())
+        self.assertNotIn("inserted", outcome)
+        self.assertIsInstance(outcome.get("error"), sa.exc.DBAPIError)
 
     def test_delete_snapshots_audio_artwork_orphans_and_held_objects_once(self):
         audio_and_artwork = uuid.uuid4()
