@@ -61,8 +61,6 @@ export default function Homepage({ localePrefix = "" }: { localePrefix?: string 
     };
   }, [sessionAttempt]);
 
-  if (sessionStatus === "checking") return <LibraryLoadingScreen />;
-
   if (sessionStatus === "authenticated") {
     return (
       <Suspense fallback={<LibraryLoadingScreen />}>
