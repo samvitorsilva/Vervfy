@@ -105,6 +105,24 @@ The B2 account-delete trigger should be inert when no B2 objects exist, and it m
 - The main production runner is pinned to revision `0056_managed_storage_cleanup_gate` and migration count 56. A new revision 0057 must be added to every supported target-head path, exact count map, authorization list, expected-history tuple, preflight source check, postflight security inventory, and authorization tests. The historical 0039→0040 B2 runner must remain unchanged.
 
 
+## Outbox state-machine refinement
+
+The 0057 draft now includes the item lifecycle required by a future isolated worker:
+`pending`, `leased`, `deleting`, `verifying`, `retry`, `done`, and `held`.
+Lease states require both a lease token and expiry; non-lease states must clear both.
+A row cannot enter `done` unless `verified_absent_at` is populated, and a source
+object recorded as `held` cannot enter the automatic deletion states. Attempts,
+bounded failure categories, retry time, and queue/expired-lease indexes are stored
+without persisting provider exception text or credentials.
+
+A new disposable PostgreSQL test module provisions the dedicated roles only inside
+its local test cluster, upgrades through 0057 using the required migration login,
+and covers audio/artwork deduplication, orphan objects, NULL artwork tombstones,
+held-object protection, account-delete rollback atomicity, rejection of post-delete
+inserts, and the closed gate/worker ACL. These tests have been authored but have
+not yet been executed; concurrency, full lease/retry behavior, and provider
+version-list/delete/verification tests remain outstanding.
+
 ## 0057 outbox migration draft
 
 The isolated branch now contains `alembic/versions/0057_b2_account_deletion_outbox.py`. It requires pre-provisioned, least-privilege `vervfy_b2_deletion_owner` (NOLOGIN) and `b2_deletion_worker` (LOGIN) roles, checks their exact membership graph, creates a default-closed B2 deletion gate, and creates request/item tables. A BEFORE DELETE trigger on `public.users` snapshots all owner ledger objects in the same transaction; held objects are recorded as held, ready objects become pending obligations. Insert guards on the object and mapping tables share an owner-scoped transaction advisory lock with the account-delete trigger, preventing concurrent inserts from escaping the snapshot. The migration does not grant the worker table access or provide provider deletion procedures.
