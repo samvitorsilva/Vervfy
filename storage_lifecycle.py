@@ -237,7 +237,7 @@ def _run(factory):
 
 @asynccontextmanager
 async def _cleanup_network(binding, *, api_key=None, authorization_token=None):
-    """A cleanup request and its verification must fit inside the 60s SQL lease."""
+    """Bound provider deletion and verification to leave room inside the 60s SQL lease."""
     client = _client(
         binding,
         verification_only=True,
@@ -432,6 +432,10 @@ class SupabaseStorageDeletionAdapter:
         )
         if not callable(getattr(self.token_provider, "get_access_token", None)):
             raise audio_store.StorageError("A cleanup Auth token provider is required")
+
+    def prepare(self) -> None:
+        """Obtain a valid Auth token before the worker leases a cleanup job."""
+        self.token_provider.get_access_token()
 
     def delete_if_present(self, path: str) -> None:
         namespace = re.escape(str(self.binding.namespace_id))
