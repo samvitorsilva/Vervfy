@@ -226,7 +226,7 @@ def upgrade():
         CREATE FUNCTION vervfy_b2.enqueue_account_deletion()
         RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER
         SET search_path=pg_catalog,pg_temp AS $$
-        DECLARE request_id uuid;
+        DECLARE deletion_request_id uuid;
         BEGIN
             PERFORM pg_catalog.pg_advisory_xact_lock(
                 pg_catalog.hashtextextended(OLD.id, 94855734117977)
@@ -258,9 +258,9 @@ def upgrade():
             INSERT INTO vervfy_b2.account_deletion_requests(owner)
             VALUES(OLD.id)
             ON CONFLICT(owner) DO NOTHING
-            RETURNING id INTO request_id;
-            IF request_id IS NULL THEN
-                SELECT id INTO STRICT request_id
+            RETURNING id INTO deletion_request_id;
+            IF deletion_request_id IS NULL THEN
+                SELECT id INTO STRICT deletion_request_id
                 FROM vervfy_b2.account_deletion_requests WHERE owner=OLD.id;
             END IF;
 
@@ -268,7 +268,7 @@ def upgrade():
                 request_id,object_id,object_key,provider_version_id,size,digest,
                 content_type,source_state,status
             )
-            SELECT request_id,o.id,'media/'||o.id::text,o.version,o.size,o.digest,
+            SELECT deletion_request_id,o.id,'media/'||o.id::text,o.version,o.size,o.digest,
                    o.content_type,o.state,
                    CASE WHEN o.state='ready' THEN 'pending' ELSE 'held' END
             FROM vervfy_b2.objects o
