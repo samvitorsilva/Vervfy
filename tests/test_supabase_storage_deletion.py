@@ -26,15 +26,17 @@ def _adapter(monkeypatch, handler):
 
     client_options = []
 
-    def client(_binding, *, verification_only=False, timeout=None):
-        client_options.append({"verification_only": verification_only, "timeout": timeout})
+    def client(_binding, *, verification_only=False, timeout=None, api_key=None, authorization_token=None):
+        client_options.append({"verification_only": verification_only, "timeout": timeout, "api_key": api_key, "authorization_token": authorization_token})
         return httpx.AsyncClient(
             base_url=_binding.endpoint + "/storage/v1",
             transport=transport,
         )
 
     monkeypatch.setattr(storage_lifecycle, "_client", client)
-    adapter = storage_lifecycle.SupabaseStorageDeletionAdapter(binding)
+    adapter = storage_lifecycle.SupabaseStorageDeletionAdapter(
+        binding, api_key="sb_publishable_test", authorization_token="header.payload.signature"
+    )
     adapter._test_client_options = client_options
     return adapter
 
@@ -62,6 +64,8 @@ def test_deletes_only_exact_path_and_verifies_absence(monkeypatch):
 
     assert adapter._test_client_options[0]["verification_only"] is True
     assert adapter._test_client_options[0]["timeout"] is not None
+    assert adapter._test_client_options[0]["api_key"] == "sb_publishable_test"
+    assert adapter._test_client_options[0]["authorization_token"] == "header.payload.signature"
     assert [request.method for request in requests] == [
         "HEAD",
         "DELETE",
