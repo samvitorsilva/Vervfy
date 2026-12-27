@@ -172,3 +172,45 @@ def test_supabase_structured_not_found_is_treated_as_absent(monkeypatch):
     _adapter(monkeypatch, handler).delete_if_present(PATH)
 
     assert [request.method for request in requests] == ["HEAD"]
+
+
+def test_cleanup_client_uses_project_key_and_restricted_jwt_separately(monkeypatch):
+    binding = NamespaceBinding(
+        namespace_id=NAMESPACE,
+        environment="production",
+        endpoint="https://project.supabase.co",
+        bucket="songs",
+    )
+    monkeypatch.setattr(storage_lifecycle, "local_storage_selected", lambda: False)
+    monkeypatch.setattr(
+        audio_store,
+        "_settings",
+        lambda: (binding.endpoint, "configured-key", binding.bucket),
+    )
+    client = storage_lifecycle._client(
+        binding,
+        verification_only=True,
+        api_key="sb_publishable_test",
+        authorization_token="cleanup.header.payload",
+    )
+    try:
+        assert client.headers["apikey"] == "sb_publishable_test"
+        assert client.headers["authorization"] == "Bearer cleanup.header.payload"
+    finally:
+        import asyncio
+        asyncio.run(client.aclose())
+
+
+def test_cleanup_adapter_rejects_privileged_project_secret_key():
+    binding = NamespaceBinding(
+        namespace_id=NAMESPACE,
+        environment="production",
+        endpoint="https://project.supabase.co",
+        bucket="songs",
+    )
+    with pytest.raises(audio_store.StorageError, match="secret keys"):
+        storage_lifecycle.SupabaseStorageDeletionAdapter(
+            binding,
+            api_key="sb_secret_never_allowed",
+            authorization_token="header.payload.signature",
+        )
