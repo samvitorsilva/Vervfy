@@ -37,13 +37,15 @@ BEGIN
         RAISE EXCEPTION 'Storage lifecycle schema or required tables are missing';
     END IF;
 
-    IF EXISTS (
+    IF NOT EXISTS (
         SELECT 1 FROM pg_catalog.pg_auth_members
         WHERE roleid='vervfy_storage_lifecycle_owner'::regrole
           AND member='vervfy_prod_migrator'::regrole
+          AND grantor='postgres'::regrole
+          AND NOT admin_option AND NOT inherit_option AND set_option
     ) THEN
         RAISE EXCEPTION
-            'Lifecycle owner membership already exists; inspect before retrying';
+            '0057 requires the persistent 0046 lifecycle-owner SET membership';
     END IF;
 END
 $preflight$;
@@ -53,8 +55,6 @@ GRANT DELETE ON TABLE vervfy_storage.recording_claims
     TO vervfy_storage_lifecycle_owner;
 GRANT USAGE ON SCHEMA vervfy_storage TO vervfy_prod_migrator;
 GRANT TRIGGER ON TABLE vervfy_storage.objects TO vervfy_prod_migrator;
-GRANT vervfy_storage_lifecycle_owner TO vervfy_prod_migrator
-    WITH ADMIN FALSE, INHERIT FALSE, SET TRUE;
 
 DO $verify$
 BEGIN
