@@ -52,6 +52,13 @@ def _verify_roles(bind):
     if actual != expected:
         raise RuntimeError("0057 B2 deletion roles have unexpected membership grants")
     if not bind.execute(
+        sa.text("SELECT pg_catalog.has_schema_privilege(:owner,'public','USAGE')"),
+        {"owner": OWNER},
+    ).scalar_one():
+        raise RuntimeError(
+            "0057 B2 deletion owner requires pre-provisioned USAGE on public schema"
+        )
+    if not bind.execute(
         sa.text("SELECT pg_catalog.pg_has_role(current_user,:owner,'SET')"),
         {"owner": OWNER},
     ).scalar_one():
