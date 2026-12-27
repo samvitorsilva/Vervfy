@@ -281,7 +281,10 @@ class ProviderQuotaPostgresTests(unittest.TestCase):
                 "MIGRATION_DATABASE_URL": cls.migration_url,
             },
         ):
-            command.upgrade(Config(str(fixtures.ROOT / "alembic.ini")), "head")
+            command.upgrade(
+                Config(str(fixtures.ROOT / "alembic.ini")),
+                "0056_managed_storage_cleanup_gate",
+            )
 
     def setUp(self):
         self.c = self.engine.connect()
