@@ -126,6 +126,22 @@ test("homepage explains Vervfy publicly, translates its message, and links to si
   await expect(page.getByRole("link", { name: "Terms and Conditions" })).toBeInViewport();
 });
 
+test("localized homepages render translations in the initial server response", async ({ page }) => {
+  for (const [locale, heading, description] of [
+    ["pt", "Vervfy — sua biblioteca pessoal de música, acessível de qualquer lugar.", "Seu player de música pessoal na web. Envie seus MP3s, organize playlists e favoritos e ouça online ou baixe músicas para ouvir offline."],
+    ["fr", "Vervfy — votre bibliothèque musicale personnelle, accessible partout.", "Votre lecteur musical personnel sur le web. Importez vos MP3, gérez playlists et favoris, et écoutez en ligne ou téléchargez vos morceaux pour une écoute hors ligne."],
+    ["es", "Vervfy — tu biblioteca personal de música, accesible desde cualquier lugar.", "Tu reproductor de música personal en la web. Sube tus MP3, organiza listas y favoritos y escucha online o descarga canciones para escucharlas sin conexión."],
+  ]) {
+    const response = await page.goto(`/${locale}`);
+    expect(response?.status()).toBe(200);
+    const html = await response!.text();
+    expect(html).toContain(heading);
+    expect(html).toContain(description);
+    await expect(page.getByRole("heading", { level: 1, name: heading })).toBeVisible();
+    await expect(page.getByText(description, { exact: true })).toBeVisible();
+  }
+});
+
 test("homepage renders public content while the session check is pending", async ({ page }) => {
   let resolveSession!: () => void;
   const sessionResponse = new Promise<void>((resolve) => {
