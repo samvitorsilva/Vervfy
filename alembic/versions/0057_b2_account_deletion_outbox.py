@@ -635,8 +635,7 @@ def upgrade():
         DECLARE actor text:=current_setting('app.current_user_id',true);
                 deleted_count integer;
         BEGIN
-            IF session_user<>'app_runtime' OR actor IS NULL
-               OR p_owner IS DISTINCT FROM actor THEN
+            IF actor IS NULL OR p_owner IS DISTINCT FROM actor THEN
                 RAISE EXCEPTION 'Account recording-claim deletion denied'
                     USING ERRCODE='42501';
             END IF;
