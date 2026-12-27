@@ -162,7 +162,7 @@ USING (
 CREATE POLICY storage_cleanup_worker_delete_managed
 ON storage.objects
 FOR DELETE
-TO storage_cleanup_worker
+TO authenticated
 USING (
     bucket_id='songs'
     AND storage.allow_only_operation('object.delete_many')
