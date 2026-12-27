@@ -30,6 +30,10 @@ def _adapter(monkeypatch, handler):
         client_options.append({"verification_only": verification_only, "timeout": timeout, "api_key": api_key, "authorization_token": authorization_token})
         return httpx.AsyncClient(
             base_url=_binding.endpoint + "/storage/v1",
+            headers={
+                "apikey": api_key,
+                "Authorization": "Bearer " + authorization_token,
+            },
             transport=transport,
         )
 
@@ -48,6 +52,8 @@ def test_deletes_only_exact_path_and_verifies_absence(monkeypatch):
     def handler(request):
         nonlocal head_count
         requests.append(request)
+        assert request.headers["apikey"] == "sb_publishable_test"
+        assert request.headers["authorization"] == "Bearer header.payload.signature"
         if request.method == "HEAD":
             head_count += 1
             assert request.url.path == f"/storage/v1/object/songs/{PATH}"
