@@ -926,9 +926,12 @@ def _check_account_deletion_preflight(
               ),
               pg_catalog.has_schema_privilege(
                   'supabase_auth_admin','public','USAGE'
+              ),
+              pg_catalog.pg_has_role(
+                  current_user,'vervfy_storage_lifecycle_owner','SET'
               )
         """)).one()
-        if tuple(lifecycle_ddl) != (True, True, True, True, True):
+        if tuple(lifecycle_ddl) != (True, True, True, True, True, True):
             raise MigrationBlocked(
                 "0058 requires the DBA schema-privilege preflight for the "
                 "lifecycle owner and Supabase Auth"
