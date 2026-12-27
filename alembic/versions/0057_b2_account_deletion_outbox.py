@@ -1,0 +1,246 @@
+"""Create a closed-gate, transactional B2 account-deletion outbox.
+
+No provider API is called by this migration or its triggers. Physical deletion
+remains impossible until a separately reviewed worker and provider boundary exist.
+"""
+
+import sqlalchemy as sa
+from alembic import op
+
+revision = "0057_b2_account_deletion_outbox"
+down_revision = "0056_managed_storage_cleanup_gate"
+branch_labels = None
+depends_on = None
+
+OWNER = "vervfy_b2_deletion_owner"
+WORKER = "b2_deletion_worker"
+MIGRATOR = "vervfy_prod_migrator"
+LIFECYCLE_OWNER = "vervfy_storage_lifecycle_owner"
+
+
+def _verify_roles(bind):
+    roles = bind.execute(sa.text("""
+        SELECT rolname,rolcanlogin,rolsuper,rolbypassrls,rolcreatedb,
+               rolcreaterole,rolreplication,rolinherit
+        FROM pg_catalog.pg_roles
+        WHERE rolname IN (:owner,:worker,:migrator)
+    """), {"owner": OWNER, "worker": WORKER, "migrator": MIGRATOR}).all()
+    by_name = {row.rolname: row for row in roles}
+    owner = by_name.get(OWNER)
+    worker = by_name.get(WORKER)
+    migrator = by_name.get(MIGRATOR)
+    if owner is None or tuple(owner[1:]) != (False,False,False,False,False,False,False):
+        raise RuntimeError("0057 requires the restricted NOLOGIN B2 deletion owner role")
+    if worker is None or tuple(worker[1:]) != (True,False,False,False,False,False,False):
+        raise RuntimeError("0057 requires the restricted LOGIN B2 deletion worker role")
+    if migrator is None or not migrator.rolcanlogin or any(migrator[i] for i in range(2,7)):
+        raise RuntimeError("0057 requires the restricted production migration login")
+
+    memberships = bind.execute(sa.text("""
+        SELECT parent.rolname AS granted_role, member.rolname AS member_role,
+               m.admin_option,m.inherit_option,m.set_option
+        FROM pg_catalog.pg_auth_members m
+        JOIN pg_catalog.pg_roles parent ON parent.oid=m.roleid
+        JOIN pg_catalog.pg_roles member ON member.oid=m.member
+        WHERE parent.rolname IN (:owner,:worker)
+           OR member.rolname IN (:owner,:worker)
+        ORDER BY parent.rolname,member.rolname
+    """), {"owner": OWNER, "worker": WORKER}).all()
+    expected = [(OWNER, MIGRATOR, False, False, True)]
+    actual = [(r.granted_role,r.member_role,bool(r.admin_option),
+               bool(r.inherit_option),bool(r.set_option)) for r in memberships]
+    if actual != expected:
+        raise RuntimeError("0057 B2 deletion roles have unexpected membership grants")
+    if not bind.execute(
+        sa.text("SELECT pg_catalog.pg_has_role(current_user,:owner,'SET')"),
+        {"owner": OWNER},
+    ).scalar_one():
+        raise RuntimeError("0057 migration login cannot SET ROLE to B2 deletion owner")
+
+
+def upgrade():
+    bind = op.get_bind()
+    if bind.dialect.name != "postgresql":
+        raise RuntimeError("0057 requires PostgreSQL")
+    if bind.execute(sa.text("SELECT current_schema()")).scalar_one() != "public":
+        raise RuntimeError("0057 requires the public application schema")
+    _verify_roles(bind)
+
+    # The dedicated owner gets only the read surface needed to snapshot B2.
+    op.execute(f"GRANT USAGE ON SCHEMA vervfy_b2 TO {OWNER}")
+    op.execute(f"GRANT SELECT(owner,id,size,digest,state,version,content_type) ON vervfy_b2.objects TO {OWNER}")
+    op.execute(f"GRANT SELECT(owner,track_id,object_id) ON vervfy_b2.track_objects TO {OWNER}")
+    op.execute(f"GRANT SELECT(owner,track_id,object_id) ON vervfy_b2.artwork_objects TO {OWNER}")
+    op.execute(f"GRANT SELECT(id) ON public.users TO {OWNER}")
+    op.execute(f"GRANT CREATE ON SCHEMA vervfy_b2 TO {OWNER}")
+    op.execute(f"SET LOCAL ROLE {OWNER}")
+
+    op.execute("""
+        CREATE TABLE vervfy_b2.account_deletion_gate (
+            singleton boolean PRIMARY KEY DEFAULT true CHECK(singleton),
+            enabled boolean NOT NULL DEFAULT false CHECK(enabled=false)
+        )
+    """)
+    op.execute("INSERT INTO vervfy_b2.account_deletion_gate(singleton,enabled) VALUES(true,false)")
+    op.execute("""
+        CREATE TABLE vervfy_b2.account_deletion_requests (
+            id uuid PRIMARY KEY DEFAULT pg_catalog.gen_random_uuid(),
+            owner text NOT NULL UNIQUE,
+            status text NOT NULL DEFAULT 'pending'
+                CHECK(status IN ('pending','processing','completed','held')),
+            created_at timestamptz NOT NULL DEFAULT pg_catalog.clock_timestamp()
+        )
+    """)
+    op.execute("""
+        CREATE TABLE vervfy_b2.account_deletion_items (
+            request_id uuid NOT NULL REFERENCES vervfy_b2.account_deletion_requests(id),
+            object_id uuid NOT NULL,
+            object_key text NOT NULL,
+            provider_version_id text,
+            size bigint NOT NULL CHECK(size BETWEEN 1 AND 67108864),
+            digest text NOT NULL CHECK(digest ~ '^[a-f0-9]{64}$'),
+            content_type text NOT NULL,
+            source_state text NOT NULL CHECK(source_state IN ('held','ready')),
+            status text NOT NULL CHECK(status IN ('pending','held')),
+            created_at timestamptz NOT NULL DEFAULT pg_catalog.clock_timestamp(),
+            PRIMARY KEY(request_id,object_id),
+            UNIQUE(object_key,provider_version_id),
+            CHECK(object_key ~ '^media/[0-9a-f-]{36}$'),
+            CHECK(
+                (source_state='held' AND provider_version_id IS NULL AND status='held')
+                OR
+                (source_state='ready' AND provider_version_id IS NOT NULL
+                 AND length(provider_version_id) BETWEEN 1 AND 1024
+                 AND provider_version_id<>'null' AND status='pending')
+            )
+        )
+    """)
+    for table in ("account_deletion_gate","account_deletion_requests","account_deletion_items"):
+        op.execute(f"REVOKE ALL ON vervfy_b2.{table} FROM PUBLIC")
+        op.execute(f"ALTER TABLE vervfy_b2.{table} ENABLE ROW LEVEL SECURITY")
+        op.execute(f"ALTER TABLE vervfy_b2.{table} FORCE ROW LEVEL SECURITY")
+        op.execute(
+            f"CREATE POLICY b2_deletion_owner ON vervfy_b2.{table} "
+            f"TO {OWNER} USING(true) WITH CHECK(true)"
+        )
+        op.execute(f"GRANT SELECT,INSERT,UPDATE,DELETE ON vervfy_b2.{table} TO {OWNER}")
+
+    op.execute("""
+        CREATE FUNCTION vervfy_b2.guard_account_owned_insert()
+        RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER
+        SET search_path=pg_catalog,pg_temp AS $$
+        BEGIN
+            PERFORM 1 FROM public.users WHERE id=NEW.owner FOR KEY SHARE;
+            IF NOT FOUND THEN
+                RAISE EXCEPTION 'B2 account is unavailable' USING ERRCODE='42501';
+            END IF;
+            RETURN NEW;
+        END
+        $$
+    """)
+    op.execute("""
+        CREATE FUNCTION vervfy_b2.enqueue_account_deletion()
+        RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER
+        SET search_path=pg_catalog,pg_temp AS $$
+        DECLARE request_id uuid;
+        BEGIN
+            IF NOT EXISTS(
+                SELECT 1 FROM vervfy_b2.objects WHERE owner=OLD.id
+            ) THEN
+                RETURN OLD;
+            END IF;
+
+            IF EXISTS(
+                SELECT 1 FROM vervfy_b2.track_objects t
+                WHERE t.owner=OLD.id AND NOT EXISTS(
+                    SELECT 1 FROM vervfy_b2.objects o
+                    WHERE o.owner=t.owner AND o.id=t.object_id
+                )
+            ) OR EXISTS(
+                SELECT 1 FROM vervfy_b2.artwork_objects a
+                WHERE a.owner=OLD.id AND a.object_id IS NOT NULL
+                  AND NOT EXISTS(
+                    SELECT 1 FROM vervfy_b2.objects o
+                    WHERE o.owner=a.owner AND o.id=a.object_id
+                  )
+            ) THEN
+                RAISE EXCEPTION 'B2 account ledger references are inconsistent'
+                    USING ERRCODE='55000';
+            END IF;
+
+            INSERT INTO vervfy_b2.account_deletion_requests(owner)
+            VALUES(OLD.id)
+            ON CONFLICT(owner) DO NOTHING
+            RETURNING id INTO request_id;
+            IF request_id IS NULL THEN
+                SELECT id INTO STRICT request_id
+                FROM vervfy_b2.account_deletion_requests WHERE owner=OLD.id;
+            END IF;
+
+            INSERT INTO vervfy_b2.account_deletion_items(
+                request_id,object_id,object_key,provider_version_id,size,digest,
+                content_type,source_state,status
+            )
+            SELECT request_id,o.id,'media/'||o.id::text,o.version,o.size,o.digest,
+                   o.content_type,o.state,
+                   CASE WHEN o.state='ready' THEN 'pending' ELSE 'held' END
+            FROM vervfy_b2.objects o
+            WHERE o.owner=OLD.id
+            ON CONFLICT(request_id,object_id) DO NOTHING;
+
+            RETURN OLD;
+        END
+        $$
+    """)
+
+    # The trigger owner can read the protected B2 ledger only through the
+    # reviewed tenant policies. It cannot mutate the immutable ledger.
+    for signature in (
+        "vervfy_b2.guard_account_owned_insert()",
+        "vervfy_b2.enqueue_account_deletion()",
+    ):
+        op.execute(f"REVOKE ALL ON FUNCTION {signature} FROM PUBLIC")
+    op.execute("RESET ROLE")
+
+    # The migration login owns public.users and the B2 ledger tables; trigger
+    # creation is performed by that owner. Grant EXECUTE only for attachment,
+    # then revoke it before commit.
+    op.execute("GRANT EXECUTE ON FUNCTION vervfy_b2.enqueue_account_deletion() TO vervfy_prod_migrator")
+    op.execute("GRANT EXECUTE ON FUNCTION vervfy_b2.guard_account_owned_insert() TO vervfy_prod_migrator")
+    op.execute("""
+        CREATE TRIGGER b2_enqueue_account_deletion
+        BEFORE DELETE ON public.users
+        FOR EACH ROW EXECUTE FUNCTION vervfy_b2.enqueue_account_deletion()
+    """)
+    for table in ("objects","track_objects","artwork_objects"):
+        op.execute(
+            f"CREATE TRIGGER b2_account_owner_insert_guard BEFORE INSERT "
+            f"ON vervfy_b2.{table} FOR EACH ROW "
+            f"EXECUTE FUNCTION vervfy_b2.guard_account_owned_insert()"
+        )
+    op.execute("REVOKE EXECUTE ON FUNCTION vervfy_b2.enqueue_account_deletion() FROM vervfy_prod_migrator")
+    op.execute("REVOKE EXECUTE ON FUNCTION vervfy_b2.guard_account_owned_insert() FROM vervfy_prod_migrator")
+    op.execute(f"REVOKE CREATE ON SCHEMA vervfy_b2 FROM {OWNER}")
+
+    # Verify the gate is closed and runtime/worker roles have no direct access.
+    gate = bind.execute(sa.text(
+        "SELECT enabled FROM vervfy_b2.account_deletion_gate WHERE singleton"
+    )).scalar_one()
+    if gate is not False:
+        raise RuntimeError("0057 B2 account-deletion gate did not remain closed")
+    for role in ("app_runtime", WORKER, LIFECYCLE_OWNER):
+        access = bind.execute(sa.text("""
+            SELECT
+              has_table_privilege(:role,'vervfy_b2.account_deletion_requests','SELECT')
+              OR has_table_privilege(:role,'vervfy_b2.account_deletion_requests','INSERT')
+              OR has_table_privilege(:role,'vervfy_b2.account_deletion_requests','UPDATE')
+              OR has_table_privilege(:role,'vervfy_b2.account_deletion_items','SELECT')
+              OR has_table_privilege(:role,'vervfy_b2.account_deletion_items','INSERT')
+              OR has_table_privilege(:role,'vervfy_b2.account_deletion_items','UPDATE')
+        """), {"role": role}).scalar_one()
+        if access:
+            raise RuntimeError(f"0057 unexpected direct B2 deletion table access for {role}")
+
+
+def downgrade():
+    raise RuntimeError("0057 is forward-only: account-deletion obligations must be retained")
