@@ -1,0 +1,114 @@
+# B2 account-deletion worker provisioning
+
+Status: preparation guide only. Do not provision credentials or enable the worker
+until migrations 0057/0058, disposable PostgreSQL tests, and the provider
+integration rehearsal have been separately reviewed. Both production gates stay
+closed during provisioning.
+
+The worker runs inside the existing `vervfy-api` process. It does not need a
+separate Render service. Its database login and B2 application key must be
+separate from all upload, playback, and application credentials.
+
+## Database roles
+
+Migration 0057 verifies these pre-existing roles; it does not create them:
+
+- `vervfy_b2_deletion_owner`: NOLOGIN, NOINHERIT, NOSUPERUSER,
+  NOCREATEDB, NOCREATEROLE, NOREPLICATION, NOBYPASSRLS.
+- `b2_deletion_worker`: LOGIN, NOINHERIT, NOSUPERUSER, NOCREATEDB,
+  NOCREATEROLE, NOREPLICATION, NOBYPASSRLS.
+- `vervfy_prod_migrator`: the existing direct migration login. It must be
+  able to SET ROLE to the owner, with no admin option and no inherited
+  privileges from that membership.
+
+Have the database administrator provision the two roles through the approved
+privileged database channel before attempting migration 0057. Do not grant
+either role to `postgres`, `app_runtime`, or any application role. The only
+expected non-platform membership involving these roles is the owner role
+granted to `vervfy_prod_migrator` with INHERIT FALSE and SET TRUE. The
+migration independently verifies this exact membership and the role flags.
+
+The migration requires USAGE on schema `public` for the owner role. It
+temporarily grants CREATE on `vervfy_b2` while creating the owner-controlled
+outbox objects, then removes CREATE before commit. It grants the worker USAGE
+on `vervfy_b2` and EXECUTE only on the six queue procedures. It does not
+grant the worker table DML or access to `public.users`, tracks, upload jobs,
+or immutable B2 object/mapping ledgers.
+
+Set the worker login password through the approved secret/password channel
+(for example, an interactive password prompt), never in a checked-in SQL file,
+shell history, issue, or chat. Use the direct Supabase database hostname, not
+the pooler. The connection must use the production CA with
+`sslmode=verify-full`.
+
+## Backblaze B2 application key
+
+Create a new application key dedicated to deletion. Do not reuse the existing
+upload/playback key or an account-wide master key.
+
+Required scope:
+
+- Restrict it to the Vervfy audio bucket.
+- Restrict its key prefix to `media/` if the B2 console supports that
+  restriction for the bucket key.
+- Grant only the provider capabilities needed for version enumeration and
+  exact-version deletion: `listFiles` and `deleteFiles`.
+- Do not grant file upload, file read/download, bucket creation/deletion,
+  bucket listing, or account administration capabilities.
+
+The S3-compatible boundary in `b2_deletion_s3.py` independently checks the
+configured endpoint, exact bucket, canonical `media/<object-uuid>` key,
+version-list pagination, and exact version ID. It rejects all operations
+except `ListObjectVersions` and exact-version `DeleteObject`. These code
+checks are defense in depth, not a substitute for the narrower B2 key scope.
+
+Before activation, verify the effective key restrictions in the B2 console
+and test with a synthetic disposable object. Confirm that listing and deleting
+an exact version work, while upload, download, another bucket, and a key
+outside `media/` are denied. Do not test against customer or orphaned objects.
+
+## Existing Render service settings
+
+Only after the role, B2 key, migrations, and disposable rehearsal have passed,
+the existing `vervfy-api` service may be configured with these secret values:
+
+- `VERVFY_B2_DELETION_DATABASE_URL`: direct production URL using
+  `b2_deletion_worker`, with `sslmode=verify-full` and the CA path.
+- `VERVFY_B2_DELETION_CA_FILE`: absolute path to the trusted CA bundle
+  available in the service runtime.
+- `VERVFY_B2_DELETION_KEY_ID`
+- `VERVFY_B2_DELETION_APPLICATION_KEY`
+- `VERVFY_B2_DELETION_WORKER_ENABLED=0` until separately authorized.
+- `VERVFY_B2_DELETION_BATCH_SIZE=1` (the code now rejects larger values).
+- `VERVFY_B2_DELETION_LEASE_SECONDS=600` (accepted range 600–900).
+- `VERVFY_B2_DELETION_POLL_SECONDS=30`
+
+The worker refuses startup unless the environment is production, the direct
+database identity is exactly `b2_deletion_worker`, the database gate is
+installed and enabled, and the B2 credentials are distinct from upload and
+playback credentials. The API runtime starts no worker unless its explicit
+flag is set. Do not set that flag to 1 as part of setup.
+
+## Lease and concurrency policy
+
+The worker claims exactly one object per database lease. It does not hold a
+batch of future jobs while processing a slow provider request. The configured
+lease has a 600-second minimum, while the S3 client uses one attempt per
+request and bounded connect/read timeouts. A stale lease cannot transition to
+verified completion because every state transition checks its lease token and
+expiry. Any expired or ambiguous operation is reconciled by a later claim;
+it is never treated as proof of deletion.
+
+This is a conservative operating limit, not a substitute for a real provider
+integration test under worst-case pagination. Keep the worker disabled if the
+measured end-to-end request duration can approach the lease deadline.
+
+## Activation remains separate
+
+Provisioning credentials does not authorize cleanup. Migration 0057's
+`vervfy_b2.account_deletion_gate` and migration 0056's Supabase
+`vervfy_storage.cleanup_gate` must remain closed until the complete
+disposable-account test verifies the database outbox, provider-side deletion,
+independent absence, retry behavior, and preservation of unrelated synthetic
+objects. Never use the Nate account, customer data, or unattributed orphaned
+objects as test material.
