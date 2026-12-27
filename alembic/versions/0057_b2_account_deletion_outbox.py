@@ -644,6 +644,16 @@ def upgrade():
         if access:
             raise RuntimeError(f"0057 unexpected direct B2 deletion table access for {role}")
 
+    worker_functions_ok = bind.execute(sa.text("""
+        SELECT
+          has_function_privilege(:worker,
+            'vervfy_b2.claim_account_deletion_items(integer,integer)','EXECUTE')
+          AND NOT has_function_privilege('app_runtime',
+            'vervfy_b2.claim_account_deletion_items(integer,integer)','EXECUTE')
+    """), {"worker": WORKER}).scalar_one()
+    if not worker_functions_ok:
+        raise RuntimeError("0057 B2 worker function grants are incomplete")
+
 
 def downgrade():
     raise RuntimeError("0057 is forward-only: account-deletion obligations must be retained")
