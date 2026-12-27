@@ -66,10 +66,14 @@ export default function AnalyticsConsent() {
   const labels = copy[language] ?? copy.en;
 
   useEffect(() => {
-    const savedChoice = getAnalyticsConsent();
-    setChoice(savedChoice);
-    setConsentLoaded(true);
-    if (savedChoice === null) setOpen(true);
+    const timer = window.setTimeout(() => {
+      const savedChoice = getAnalyticsConsent();
+      setChoice(savedChoice);
+      setConsentLoaded(true);
+      if (savedChoice === null) setOpen(true);
+    }, 0);
+
+    return () => window.clearTimeout(timer);
   }, []);
 
   useEffect(() => {

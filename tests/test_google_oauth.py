@@ -692,7 +692,7 @@ class CallbackTests(unittest.TestCase):
                 server.google_oauth_callback(callback_request)
             )
         self.assertEqual(callback.status_code, 303)
-        self.assertEqual(callback.headers["location"], "/")
+        self.assertEqual(callback.headers["location"], "/?vervfy_auth=login")
         self.assertIn("no-store", callback.headers["cache-control"])
         self.assertEqual(flow.lookup_calls[0]["sub"], "subject-a")
         get_user.assert_called_once_with("mapped-user")
@@ -810,7 +810,7 @@ class CallbackTests(unittest.TestCase):
             session_create.assert_not_called()
             success = client.post("/api/auth/google/onboarding", json={"username": "available-name"}, headers=headers)
             self.assertEqual(success.status_code, 303)
-            self.assertEqual(success.headers["location"], "/")
+            self.assertEqual(success.headers["location"], "/?vervfy_auth=signup")
             create_user.assert_called_with("available-name", "verified@example.com", "synthetic-subject")
             session_create.assert_called_once_with("synthetic-user")
             self.assertIn("Max-Age=0", success.headers["set-cookie"])
@@ -860,7 +860,7 @@ class CallbackTests(unittest.TestCase):
                 headers={"X-CSRF-Token": csrf},
             )
         self.assertEqual(response.status_code, 303)
-        self.assertEqual(response.headers["location"], "/")
+        self.assertEqual(response.headers["location"], "/?vervfy_auth=signup")
         self.assertEqual(flow.binding, binding)
         create_user.assert_called_once_with(
             "new-user", "verified@example.com", "new-google-subject"

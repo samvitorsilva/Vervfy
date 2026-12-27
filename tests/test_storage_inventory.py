@@ -23,6 +23,7 @@ from storage_namespace import NamespaceBinding, initialize_namespace
 
 
 class InventoryTests(unittest.TestCase):
+    migration_target = "0034_storage_byte_reservations"
     account_snapshot = staticmethod(fixtures.StagingPostgresTests.account_snapshot)
 
     @classmethod
