@@ -346,7 +346,7 @@ def upgrade():
         CREATE FUNCTION vervfy_b2.claim_account_deletion_items(
             p_limit integer, p_lease_seconds integer
         ) RETURNS TABLE(
-            request_id uuid, owner text, object_id uuid, object_key text,
+            request_id uuid, object_id uuid, object_key text,
             provider_version_id text, size bigint, digest text,
             content_type text, attempt_count smallint, lease_token uuid
         ) LANGUAGE plpgsql VOLATILE SECURITY DEFINER
@@ -424,7 +424,7 @@ def upgrade():
                  WHERE r.id IN (SELECT DISTINCT c.request_id FROM claimed c)
                 RETURNING r.id
             )
-            SELECT c.request_id,r.owner,c.object_id,c.object_key,
+            SELECT c.request_id,c.object_id,c.object_key,
                    c.provider_version_id,c.size,c.digest,c.content_type,c.attempt_count,c.lease_token
             FROM claimed c
             JOIN request_updates u ON u.id=c.request_id
