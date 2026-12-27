@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import os
+import threading
+import time
 import unittest
 import uuid
 from pathlib import Path
@@ -149,6 +151,24 @@ class B2AccountDeletionOutboxPostgresTests(unittest.TestCase):
                 "version": version if state == "ready" else None,
             },
         )
+
+    def _wait_for_backend_lock_wait(self, pid, finished, timeout=5):
+        """Wait until a concurrent statement is observably blocked on a lock."""
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline and not finished.is_set():
+            with self.engine.connect() as observer:
+                waiting = observer.execute(
+                    sa.text("""
+                        SELECT wait_event_type='Lock'
+                        FROM pg_catalog.pg_stat_activity
+                        WHERE pid=:pid
+                    """),
+                    {"pid": pid},
+                ).scalar_one_or_none()
+            if waiting:
+                return True
+            time.sleep(0.01)
+        return False
 
     def test_delete_snapshots_audio_artwork_orphans_and_held_objects_once(self):
         audio_and_artwork = uuid.uuid4()
@@ -357,6 +377,137 @@ class B2AccountDeletionOutboxPostgresTests(unittest.TestCase):
                         SELECT 1 FROM vervfy_b2.account_deletion_items
                     )
                 """).scalar_one()
+            )
+
+    def test_upload_committing_before_delete_is_included_in_snapshot(self):
+        object_id = uuid.uuid4()
+        self._insert_object(object_id)
+
+        started = threading.Event()
+        finished = threading.Event()
+        outcome = {}
+
+        def delete_account():
+            try:
+                with self.engine.connect() as connection:
+                    with connection.begin():
+                        connection.exec_driver_sql("SET LOCAL ROLE app_runtime")
+                        connection.execute(
+                            sa.text(
+                                "SELECT set_config('app.current_user_id','a',true)"
+                            )
+                        )
+                        connection.execute(
+                            sa.text(
+                                "SELECT vervfy_storage.delete_account_recording_claims('a')"
+                            )
+                        )
+                        outcome["pid"] = connection.exec_driver_sql(
+                            "SELECT pg_backend_pid()"
+                        ).scalar_one()
+                        started.set()
+                        connection.exec_driver_sql(
+                            "DELETE FROM public.users WHERE id='a'"
+                        )
+            except Exception as exc:
+                outcome["error"] = exc
+            finally:
+                finished.set()
+
+        thread = threading.Thread(target=delete_account, daemon=True)
+        thread.start()
+        self.assertTrue(started.wait(timeout=5))
+        self.assertTrue(
+            self._wait_for_backend_lock_wait(outcome["pid"], finished),
+            "account deletion did not wait for the in-flight B2 insert lock",
+        )
+
+        # The insert transaction owns the advisory lock until this commit.
+        self.transaction.commit()
+        self.assertTrue(finished.wait(timeout=5))
+        thread.join(timeout=5)
+        self.assertFalse(thread.is_alive())
+        self.assertNotIn("error", outcome, repr(outcome.get("error")))
+
+        with self.engine.connect() as connection:
+            item = connection.execute(
+                sa.text("""
+                    SELECT i.object_id,i.status
+                    FROM vervfy_b2.account_deletion_items i
+                    JOIN vervfy_b2.account_deletion_requests r
+                      ON r.id=i.request_id
+                    WHERE r.owner='a'
+                """)
+            ).one()
+            self.assertEqual(item.object_id, object_id)
+            self.assertEqual(item.status, "pending")
+            self.assertFalse(
+                connection.exec_driver_sql(
+                    "SELECT EXISTS(SELECT 1 FROM public.users WHERE id='a')"
+                ).scalar_one()
+            )
+
+    def test_upload_waiting_behind_delete_is_rejected(self):
+        self._delete_account("a")
+        deletion_pid = self.connection.exec_driver_sql(
+            "SELECT pg_backend_pid()"
+        ).scalar_one()
+
+        started = threading.Event()
+        finished = threading.Event()
+        outcome = {}
+
+        def insert_object():
+            try:
+                with self.engine.connect() as connection:
+                    with connection.begin():
+                        outcome["pid"] = connection.exec_driver_sql(
+                            "SELECT pg_backend_pid()"
+                        ).scalar_one()
+                        started.set()
+                        connection.execute(
+                            sa.text("""
+                                INSERT INTO vervfy_b2.objects(
+                                    id,owner,size,digest,state,version,content_type
+                                ) VALUES (
+                                    :id,'a',512,:digest,'held',NULL,'audio/mpeg'
+                                )
+                            """),
+                            {"id": uuid.uuid4(), "digest": "e" * 64},
+                        )
+                outcome["inserted"] = True
+            except Exception as exc:
+                outcome["error"] = exc
+            finally:
+                finished.set()
+
+        thread = threading.Thread(target=insert_object, daemon=True)
+        thread.start()
+        self.assertTrue(started.wait(timeout=5))
+        self.assertTrue(
+            self._wait_for_backend_lock_wait(outcome["pid"], finished),
+            "B2 insert did not wait for the in-flight account deletion lock",
+        )
+
+        # Deletion owns the same advisory lock until this commit. The waiting
+        # insert must then observe that the account no longer exists.
+        self.transaction.commit()
+        self.assertTrue(finished.wait(timeout=5))
+        thread.join(timeout=5)
+        self.assertFalse(thread.is_alive())
+        self.assertNotIn("inserted", outcome)
+        self.assertIsInstance(outcome.get("error"), sa.exc.DBAPIError)
+
+        with self.engine.connect() as connection:
+            self.assertFalse(
+                connection.execute(
+                    sa.text("""
+                        SELECT EXISTS(
+                            SELECT 1 FROM vervfy_b2.objects
+                            WHERE owner='a'
+                        )
+                    """)
+                ).scalar_one()
             )
 
     def test_gate_stays_closed_and_worker_has_no_direct_table_access(self):
