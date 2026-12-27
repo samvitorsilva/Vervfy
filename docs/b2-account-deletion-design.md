@@ -19,14 +19,14 @@ Account deletion must create durable B2 cleanup obligations in the same database
 Before deleting `User` or its track rows, a database-owned procedure should:
 
 1. Lock the account row and serialize against account-scoped B2 mapping changes using the same lock order as the B2 reservation procedures.
-2. Read every distinct ready/held B2 object owned by the account that is reachable through either `track_objects` or non-NULL `artwork_objects.object_id`.
+2. Snapshot every `vervfy_b2.objects` row owned by the account, including orphaned rows; independently validate that every non-NULL `track_objects` and `artwork_objects.object_id` reference resolves to an object owned by the same account. Deduplicate objects referenced in both mappings. Ignore NULL artwork tombstones as provider objects.
 3. Verify the object owner agrees with the account owner and capture immutable identity: object UUID, owner, expected key derived by the reviewed B2 key rule, expected byte size, digest, and recorded provider version ID.
 4. Reject the entire account deletion if any candidate has malformed identity, missing required provider version metadata, unexpected state, or an ownership/reference inconsistency. Never silently skip it.
 5. Insert one idempotent B2 deletion-request row per object, linked to a durable account-deletion request ID. A uniqueness constraint must prevent duplicate obligations for the same B2 object.
 6. Preserve the immutable B2 objects and mapping history. The request ledger, not mutation of those tables, tracks cleanup progress.
 7. Return only after all obligations are committed with the account deletion transaction.
 
-The procedure must also account for B2 objects owned by the account that are not currently reachable through a track mapping, if the schema permits such objects. It must not assume that every object has a mapping.
+The trigger must not assume that every object has a mapping. The object ledger is the authoritative enumeration of the account's B2 objects; mapping validation is an additional integrity check.
 
 ## Proposed request ledger
 
@@ -84,3 +84,12 @@ No production deletion worker should run until the migration, worker, provider p
 - The current `/api/account` endpoint revokes sessions before deleting records, but it clears the B2 playback cache only after the database deletion and silently logs cache-clear errors. The B2 deletion flow must move cache fencing before the account transaction and make failure visible; the existing best-effort logout helper should not be reused as proof of deletion safety.
 - The current account transaction deletes tracks before deleting the user. The B2 enqueue procedure must run after locking/confirming the user and before any track or user rows are removed, in the same transaction. It must be idempotent so a retry after a committed account deletion can report the existing cleanup request without attempting to recreate account rows.
 - The migration must not grant the worker any direct access to `public.users`, `public.tracks`, upload jobs, or the immutable B2 tables. A separate login role/credential and separate B2 delete-capable S3 client require explicit infrastructure provisioning; SQL migration alone cannot safely create or distribute those credentials.
+
+
+## Account-delete trigger and concurrency contract
+
+The account deletion code already locks the `public.users` row `FOR UPDATE` and deletes the user last in its transaction. A `BEFORE DELETE ON public.users` trigger can therefore create the cleanup request atomically without changing the ordering of the existing Python deletion routine. It sees the complete B2 object ledger and immutable B2 mappings even though `public.tracks` rows have already been deleted.
+
+To serialize against concurrent B2 creation, add narrowly scoped BEFORE INSERT triggers on `vervfy_b2.objects`, `track_objects`, and `artwork_objects`. Each trigger must acquire `FOR KEY SHARE` on the corresponding `public.users` row and reject the insert if the account no longer exists. The account-delete path's row lock then prevents new objects or references from committing across the snapshot boundary. Test lock ordering against the existing B2 policy-row quota lock and all three insertion paths; deadlocks or missing account rows must abort the account deletion, never produce a partial request.
+
+The B2 account-delete trigger should be inert when no B2 objects exist, and it must not call the provider. Its transaction inserts the durable request rows only. Cache fencing remains an application-level precondition before the SQL account deletion transaction.
