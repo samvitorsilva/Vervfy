@@ -12,7 +12,7 @@ export default function PrivacyPolicyContent() {
         <h2>{t("Who operates Vervfy")}</h2>
         <p>
           {t("Vervfy is an independent project operated by an individual maintainer. For privacy questions or requests, contact the maintainer at")}{" "}
-          <a href="mailto:vervfy.dev@proton.me">vervfy.dev@proton.me</a>.
+          <a href="mailto:privacy@vervfy.com">privacy@vervfy.com</a>.
         </p>
       </section>
 
@@ -38,7 +38,7 @@ export default function PrivacyPolicyContent() {
           {t("We use account and library information to create and maintain accounts, store and play your library, sync it across devices, and provide requested features. Technical and security information helps keep accounts signed in, protect the service, and limit abusive requests. The operator should confirm the applicable legal bases under the LGPD and other relevant law.")}
         </p>
         <p>
-          {t("The public website is served from Vercel. The checked project deployment configuration also defines Render application and Redis-compatible key-value services; the app is configured to use Supabase PostgreSQL and private object storage. Those providers process requests, account and library records, session or security data, and uploaded files as needed to provide the service. The live configuration, data regions, and provider log, backup, and retention periods have not been independently verified.")}
+          {t("The public website is served through Vercel. The application and API services run on Render. Supabase PostgreSQL stores account and library records; Redis-compatible infrastructure, when configured, supports sessions and temporary security or rate-limit data. Backblaze B2 is used to store uploaded audio files. These providers may process request and connection information needed to deliver and protect the service. The precise regions and provider log, backup, and retention periods have not been independently verified.")}
         </p>
         <p>
           {t("Optional LRCLIB lookups send track and artist search terms and, where supplied, album or duration metadata or a search query from the app server to LRCLIB. Cover and artist lookups may send track and artist names to MusicBrainz, artist, title, or album metadata to TheAudioDB, or artist names to Wikipedia; some run automatically while resolving artwork or a profile. MusicBrainz and Cover Art Archive also receive server requests to resolve cover art. Uploaded audio files are not sent to these lookup providers. Shared result caches may retain normalized names, provider IDs, URLs, statuses, and timestamps without an account ID. The browser may load images directly from TheAudioDB or Cover Art Archive and fonts from Google Fonts; those providers can receive your IP address and ordinary browser request information.")}
@@ -79,7 +79,7 @@ export default function PrivacyPolicyContent() {
       <section className="credits-source">
         <h2>{t("Retention and deletion")}</h2>
         <p>
-          {t("Account and library information is kept while your account is active. Account deletion first attempts to invalidate sessions, then requests deletion of account-referenced objects from Supabase Storage, and then attempts to remove the account's primary database records. Failure at a step can leave partial work and require a retry; this is not a promise of immediate physical erasure from provider systems. After a successful server response, the browser attempts to clear cached LRCLIB lyrics and offline data for that account, but this can fail and only affects the browser used for deletion. Shared artwork caches may retain normalized names and result URLs without an account ID; their cleanup period is not verified. Backups and provider logs are outside this flow, and their retention periods have not been confirmed.")}
+          {t("Account and library information is kept while your account is active. Account deletion attempts to invalidate sessions, removes the account's primary database records, and records storage-cleanup obligations. This does not confirm physical deletion of uploaded audio from Backblaze B2 or of other stored objects; the production physical-cleanup process is not currently active. After a successful server response, the browser attempts to clear cached LRCLIB lyrics and offline data for that account, but this can fail and only affects the browser used for deletion. Offline copies on other devices are not reached. Shared artwork caches may retain normalized names and result URLs without an account ID; their cleanup period is not verified. Provider backups and logs are outside this flow, and their retention periods have not been confirmed.")}
         </p>
       </section>
 
@@ -87,7 +87,7 @@ export default function PrivacyPolicyContent() {
         <h2>{t("Your choices and requests")}</h2>
         <p>
           {t("You can update or remove account information in settings, including an optional email or profile photo, change or add a password, link or unlink Google, and request account deletion. To ask about or exercise rights available under the LGPD and other applicable privacy laws, contact the maintainer at")}{" "}
-          <a href="mailto:vervfy.dev@proton.me">vervfy.dev@proton.me</a>.
+          <a href="mailto:privacy@vervfy.com">privacy@vervfy.com</a>.
         </p>
         <p>
           {t("We may ask for information reasonably needed to verify that you control the account. The operator should confirm the controller's legal identity, applicable processing bases, and request procedures with Brazilian privacy counsel. You can also clear browser storage in your browser settings.")}
