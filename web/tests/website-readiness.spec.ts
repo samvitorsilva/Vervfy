@@ -126,6 +126,30 @@ test("homepage explains Vervfy publicly, translates its message, and links to si
   await expect(page.getByRole("link", { name: "Terms and Conditions" })).toBeInViewport();
 });
 
+test("homepage renders public content while the session check is pending", async ({ page }) => {
+  let resolveSession!: () => void;
+  const sessionResponse = new Promise<void>((resolve) => {
+    resolveSession = resolve;
+  });
+  await page.route("**/api/me", async (route) => {
+    await sessionResponse;
+    await route.fulfill({
+      status: 401,
+      contentType: "application/json",
+      body: '{"detail":"Not authenticated"}',
+    });
+  });
+
+  await page.goto("/");
+  await expect(page.getByRole("heading", { level: 1, name: "Vervfy — your personal music library, accessible from anywhere." })).toBeVisible();
+  await expect(page.locator(".homepage-page")).toBeVisible();
+  await expect(page.locator("audio")).toHaveCount(0);
+
+  resolveSession();
+  await expect(page.locator(".homepage-error")).toHaveCount(0);
+  await expect(page.getByRole("heading", { level: 1, name: "Vervfy — your personal music library, accessible from anywhere." })).toBeVisible();
+});
+
 test("homepage session-check error can be retried", async ({ page }) => {
   let attempts = 0;
   let retryRequested = false;
