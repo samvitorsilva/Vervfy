@@ -5,6 +5,30 @@ until migrations 0057/0058, disposable PostgreSQL tests, and the provider
 integration rehearsal have been separately reviewed. Both production gates stay
 closed during provisioning.
 
+## Required production migration order
+
+The database and Supabase Storage migrations have a deliberate dependency and
+must be applied as three separate stages:
+
+1. From the exact Alembic 0056 source, run the production migration runner's
+   read-only check and then authorize only
+   `0057_b2_account_deletion_outbox`. This creates the B2 outbox and its
+   default-closed gate.
+2. Apply
+   `supabase/migrations/20261227190147_storage_cleanup_api_permissions.sql`
+   through the Supabase admin migration path. Its preflight requires the 0057
+   B2 gate to exist and verifies it remains closed.
+3. From the exact Alembic 0057 source, run the production migration runner's
+   read-only check and then authorize
+   `0058_storage_cleanup_api_permissions`. It verifies that the Supabase
+   migration is recorded before installing the Auth allowlist and token hook.
+
+Do not target 0058 directly from 0056 or combine the Supabase SQL migration
+with the Alembic upgrade. Both physical-deletion gates must remain disabled
+through all three stages. Migration authorization does not authorize worker
+activation or object deletion.
+
+
 The worker runs inside the existing `vervfy-api` process. It does not need a
 separate Render service. Its database login and B2 application key must be
 separate from all upload, playback, and application credentials.
