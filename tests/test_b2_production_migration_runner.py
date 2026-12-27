@@ -716,21 +716,38 @@ class TestB2AccountDeletionPostgres(unittest.TestCase):
         cls.deletion_migrator_url = cls.url.set(
             username="vervfy_prod_migrator"
         ).render_as_string(hide_password=False)
+        with cls.engine.connect() as superuser_probe:
+            superuser_state = superuser_probe.exec_driver_sql("""
+                SELECT current_database(),
+                       (SELECT array_agg(version_num) FROM public.alembic_version),
+                       pg_catalog.pg_get_userbyid(c.relowner),
+                       c.relrowsecurity,c.relforcerowsecurity
+                FROM pg_catalog.pg_class AS c
+                WHERE c.oid='public.alembic_version'::regclass
+            """).one()
         probe_engine = sa.create_engine(cls.deletion_migrator_url)
         cls.addClassCleanup(probe_engine.dispose)
         with probe_engine.connect() as probe:
             migration_identity = probe.exec_driver_sql("""
-                SELECT session_user,current_user,current_setting('search_path'),
+                SELECT current_database(),session_user,current_user,
+                       current_setting('search_path'),
                        has_schema_privilege(current_user,'public','USAGE'),
+                       has_table_privilege(current_user,'public.alembic_version','SELECT'),
+                       pg_catalog.pg_get_userbyid(c.relowner),
+                       c.relrowsecurity,c.relforcerowsecurity,
                        to_regclass('public.alembic_version')::text,
-                       (SELECT version_num FROM public.alembic_version)
+                       (SELECT array_agg(version_num) FROM public.alembic_version)
+                FROM pg_catalog.pg_class AS c
+                WHERE c.oid='public.alembic_version'::regclass
             """).one()
-        if tuple(migration_identity) != (
-            "vervfy_prod_migrator", "vervfy_prod_migrator", "public", True,
-            "alembic_version", "0056_managed_storage_cleanup_gate",
+        if tuple(migration_identity)[1:] != (
+            "vervfy_prod_migrator", "vervfy_prod_migrator", "public", True, True,
+            "vervfy_prod_migrator", False, False, "alembic_version",
+            ["0056_managed_storage_cleanup_gate"],
         ):
             raise AssertionError(
-                f"0057 migration login does not see the expected 0056 state: {migration_identity!r}"
+                "0057 migration login does not see the expected 0056 state; "
+                f"superuser={superuser_state!r}, migrator={migration_identity!r}"
             )
         with patch.dict(
             os.environ,
