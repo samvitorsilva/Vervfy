@@ -1,4 +1,4 @@
-"""Verify the separately managed Supabase Storage cleanup permissions."""
+"""Install the allowlisted Auth principal and custom access-token hook."""
 
 import sqlalchemy as sa
 from alembic import op
@@ -9,7 +9,6 @@ branch_labels = None
 depends_on = None
 
 MIGRATOR = "vervfy_prod_migrator"
-WORKER = "storage_cleanup_worker"
 OWNER = "vervfy_storage_lifecycle_owner"
 SUPABASE_MIGRATION_VERSION = "20261227190147"
 SUPABASE_MIGRATION_NAME = "storage_cleanup_api_permissions"
@@ -36,123 +35,177 @@ def upgrade():
             "The tracked Supabase Storage permissions migration must be applied first"
         )
 
-    roles = bind.execute(sa.text("""
-        SELECT
-          (SELECT NOT rolsuper AND NOT rolbypassrls
-             FROM pg_catalog.pg_roles WHERE rolname=:worker) AS worker_restricted,
-          (SELECT NOT rolsuper AND NOT rolbypassrls AND NOT rolcanlogin
-             FROM pg_catalog.pg_roles WHERE rolname=:owner) AS owner_restricted,
-          pg_catalog.pg_has_role('authenticator',:worker,'SET') AS authenticator_can_assume,
-          pg_catalog.has_schema_privilege(:worker,'storage','USAGE') AS worker_storage_usage,
-          pg_catalog.has_schema_privilege(:owner,'storage','USAGE') AS owner_storage_usage,
-          pg_catalog.has_schema_privilege(:worker,'public','USAGE') AS worker_public_usage,
-          pg_catalog.has_table_privilege(:worker,'storage.objects','SELECT') AS worker_select,
-          pg_catalog.has_table_privilege(:worker,'storage.objects','DELETE') AS worker_delete,
-          pg_catalog.has_table_privilege(:worker,'storage.objects','INSERT') AS worker_insert,
-          pg_catalog.has_table_privilege(:worker,'storage.objects','UPDATE') AS worker_update,
-          pg_catalog.has_table_privilege(:worker,'storage.objects','TRUNCATE') AS worker_truncate,
-          pg_catalog.has_table_privilege(:worker,'storage.buckets','SELECT') AS worker_bucket_select,
-          pg_catalog.has_function_privilege(
-            :worker,'public.vervfy_storage_cleanup_object_delete_allowed(text,text)','EXECUTE'
-          ) AS worker_helper_execute,
-          pg_catalog.has_function_privilege(
-            :owner,'storage.allow_any_operation(text[])','EXECUTE'
-          ) AS owner_operation_helper_execute
-    """), {"worker": WORKER, "owner": OWNER}).mappings().one()
+    if not bind.execute(
+        sa.text("SELECT pg_catalog.pg_has_role(current_user,:owner,'SET')"),
+        {"owner": OWNER},
+    ).scalar_one():
+        raise RuntimeError("0058 migration login cannot SET ROLE to lifecycle owner")
+
+    op.execute(f"GRANT CREATE ON SCHEMA vervfy_storage TO {OWNER}")
+    op.execute(f"SET LOCAL ROLE {OWNER}")
+    op.execute("""
+        CREATE TABLE vervfy_storage.cleanup_principals (
+            user_id uuid PRIMARY KEY,
+            enabled boolean NOT NULL DEFAULT false,
+            created_at timestamptz NOT NULL DEFAULT pg_catalog.clock_timestamp(),
+            updated_at timestamptz NOT NULL DEFAULT pg_catalog.clock_timestamp()
+        )
+    """)
+    op.execute("""
+        ALTER TABLE vervfy_storage.cleanup_principals
+            ENABLE ROW LEVEL SECURITY
+    """)
+    op.execute("""
+        ALTER TABLE vervfy_storage.cleanup_principals
+            FORCE ROW LEVEL SECURITY
+    """)
+    op.execute("""
+        CREATE POLICY cleanup_principals_owner
+        ON vervfy_storage.cleanup_principals
+        TO vervfy_storage_lifecycle_owner
+        USING(true) WITH CHECK(true)
+    """)
+    op.execute("""
+        GRANT SELECT,INSERT,UPDATE,DELETE
+        ON vervfy_storage.cleanup_principals
+        TO vervfy_storage_lifecycle_owner
+    """)
+    op.execute("""
+        CREATE FUNCTION vervfy_storage.set_cleanup_principal(
+            p_user_id uuid,p_enabled boolean
+        ) RETURNS boolean
+        LANGUAGE plpgsql VOLATILE SECURITY DEFINER
+        SET search_path=pg_catalog,pg_temp AS $$
+        BEGIN
+            IF session_user<>'vervfy_prod_migrator'
+               OR p_user_id IS NULL OR p_enabled IS NULL THEN
+                RAISE EXCEPTION 'Cleanup principal changes require explicit migration authorization'
+                    USING ERRCODE='42501';
+            END IF;
+            INSERT INTO vervfy_storage.cleanup_principals(
+                user_id,enabled,updated_at
+            ) VALUES (
+                p_user_id,p_enabled,pg_catalog.clock_timestamp()
+            )
+            ON CONFLICT(user_id) DO UPDATE
+            SET enabled=EXCLUDED.enabled,
+                updated_at=pg_catalog.clock_timestamp();
+            RETURN p_enabled;
+        END
+        $$
+    """)
+    op.execute("""
+        REVOKE ALL ON FUNCTION
+            vervfy_storage.set_cleanup_principal(uuid,boolean)
+        FROM PUBLIC
+    """)
+    op.execute("""
+        GRANT EXECUTE ON FUNCTION
+            vervfy_storage.set_cleanup_principal(uuid,boolean)
+        TO vervfy_prod_migrator
+    """)
+    op.execute("""
+        CREATE FUNCTION public.vervfy_storage_cleanup_access_token_hook(event jsonb)
+        RETURNS jsonb
+        LANGUAGE plpgsql
+        SECURITY DEFINER
+        SET search_path=pg_catalog,pg_temp
+        AS $hook$
+        DECLARE
+            claims jsonb;
+            principal_enabled boolean;
+            principal_id uuid;
+            auth_method text;
+        BEGIN
+            claims := event->'claims';
+            IF claims IS NULL OR jsonb_typeof(claims)<>'object' THEN
+                RAISE EXCEPTION 'Invalid Auth access-token event';
+            END IF;
+
+            principal_id := NULLIF(event->>'user_id','')::uuid;
+            auth_method := event->>'authentication_method';
+
+            SELECT enabled INTO principal_enabled
+            FROM vervfy_storage.cleanup_principals
+            WHERE user_id=principal_id;
+
+            IF FOUND THEN
+                IF principal_enabled IS TRUE
+                   AND auth_method IN ('password','token_refresh')
+                   AND claims->>'is_anonymous'='false' THEN
+                    claims := pg_catalog.jsonb_set(
+                        claims,'{user_role}',
+                        pg_catalog.to_jsonb('storage_cleanup_worker'::text),true
+                    );
+                ELSE
+                    claims := claims - 'user_role';
+                END IF;
+            END IF;
+
+            RETURN pg_catalog.jsonb_build_object('claims',claims);
+        END
+        $hook$
+    """)
+    op.execute("""
+        REVOKE ALL ON FUNCTION
+            public.vervfy_storage_cleanup_access_token_hook(jsonb)
+        FROM PUBLIC,anon,authenticated,service_role
+    """)
+    op.execute("""
+        GRANT EXECUTE ON FUNCTION
+            public.vervfy_storage_cleanup_access_token_hook(jsonb)
+        TO supabase_auth_admin
+    """)
+    op.execute("RESET ROLE")
+    op.execute(f"REVOKE CREATE ON SCHEMA vervfy_storage FROM {OWNER}")
+
+    principal_table = bind.execute(sa.text("""
+        SELECT c.relrowsecurity,c.relforcerowsecurity,
+               pg_catalog.pg_get_userbyid(c.relowner) AS owner,
+               (SELECT count(*) FROM vervfy_storage.cleanup_principals) AS principal_count
+        FROM pg_catalog.pg_class c
+        WHERE c.oid='vervfy_storage.cleanup_principals'::regclass
+    """)).mappings().one()
     if (
-        not roles.worker_restricted
-        or not roles.owner_restricted
-        or not roles.authenticator_can_assume
-        or not roles.worker_storage_usage
-        or not roles.owner_storage_usage
-        or not roles.worker_select
-        or not roles.worker_delete
-        or roles.worker_insert
-        or roles.worker_update
-        or roles.worker_truncate
-        or roles.worker_bucket_select
-        or not roles.worker_helper_execute
-        or not roles.owner_operation_helper_execute
+        not principal_table.relrowsecurity
+        or not principal_table.relforcerowsecurity
+        or principal_table.owner != OWNER
+        or principal_table.principal_count != 0
     ):
         raise RuntimeError(
-            "Supabase Storage cleanup roles or grants are not least-privilege"
+            "Cleanup principal table must be owner-only, RLS-protected, and initially empty"
         )
 
-    membership = bind.execute(sa.text("""
-        SELECT m.admin_option,m.inherit_option,m.set_option
-        FROM pg_catalog.pg_auth_members m
-        JOIN pg_catalog.pg_roles parent ON parent.oid=m.roleid
-        JOIN pg_catalog.pg_roles member ON member.oid=m.member
-        WHERE parent.rolname=:worker AND member.rolname='authenticator'
-    """), {"worker": WORKER}).one_or_none()
-    if membership is None or tuple(membership) != (False, False, True):
-        raise RuntimeError(
-            "authenticator must have SET-only membership in storage_cleanup_worker"
-        )
-
-    table = bind.execute(sa.text("""
-        SELECT relrowsecurity
-        FROM pg_catalog.pg_class
-        WHERE oid='storage.objects'::regclass
-    """)).scalar_one_or_none()
-    if table is not True:
-        raise RuntimeError("Supabase Storage objects RLS is not enabled")
-
-    helper = bind.execute(sa.text("""
+    hook = bind.execute(sa.text("""
         SELECT pg_catalog.pg_get_userbyid(p.proowner) AS owner,
-               p.prosecdef,
-               pg_catalog.pg_get_functiondef(p.oid) AS definition
+               p.prosecdef
         FROM pg_catalog.pg_proc p
         WHERE p.oid=pg_catalog.to_regprocedure(
-            'public.vervfy_storage_cleanup_object_delete_allowed(text,text)'
+            'public.vervfy_storage_cleanup_access_token_hook(jsonb)'
         )
     """)).mappings().one_or_none()
     if (
-        helper is None
-        or helper.owner != OWNER
-        or not helper.prosecdef
-        or "storage_cleanup_worker" not in helper.definition
-        or "statement_timestamp()" not in helper.definition
-        or "claim_token" not in helper.definition
-        or "lease_until" not in helper.definition
-        or "31daf7cc-8563-411f-94c7-944d607d1ef1" not in helper.definition
+        hook is None
+        or hook.owner != OWNER
+        or not hook.prosecdef
+        or not bind.execute(sa.text("""
+            SELECT pg_catalog.has_function_privilege(
+                'supabase_auth_admin',
+                'public.vervfy_storage_cleanup_access_token_hook(jsonb)',
+                'EXECUTE'
+            )
+        """)).scalar_one()
     ):
-        raise RuntimeError(
-            "Storage cleanup authorization helper ownership or claim fencing is invalid"
-        )
+        raise RuntimeError("Supabase Auth cleanup-token hook is not least-privilege")
 
-    policies = bind.execute(sa.text("""
-        SELECT policyname,cmd,roles::text[] AS roles,qual
-        FROM pg_catalog.pg_policies
-        WHERE schemaname='storage' AND tablename='objects'
-          AND policyname IN (
-            'storage_cleanup_worker_select_managed',
-            'storage_cleanup_worker_delete_managed'
-          )
-        ORDER BY policyname
-    """)).mappings().all()
-    by_name = {row.policyname: row for row in policies}
-    select_policy = by_name.get("storage_cleanup_worker_select_managed")
-    delete_policy = by_name.get("storage_cleanup_worker_delete_managed")
-    if (
-        len(policies) != 2
-        or select_policy is None
-        or select_policy.cmd != "SELECT"
-        or "storage_cleanup_worker" not in select_policy.roles
-        or "cleanup_object_delete_allowed" not in select_policy.qual
-        or "allow_any_operation" not in select_policy.qual
-        or "delete_many" not in select_policy.qual
-        or "get_authenticated_info" not in select_policy.qual
-        or delete_policy is None
-        or delete_policy.cmd != "DELETE"
-        or "storage_cleanup_worker" not in delete_policy.roles
-        or "cleanup_object_delete_allowed" not in delete_policy.qual
-        or "allow_only_operation" not in delete_policy.qual
-        or "delete_many" not in delete_policy.qual
-    ):
-        raise RuntimeError(
-            "Storage cleanup SELECT/DELETE policies are not narrowly operation-scoped"
+    if not bind.execute(sa.text("""
+        SELECT pg_catalog.has_function_privilege(
+            'vervfy_prod_migrator',
+            'vervfy_storage.set_cleanup_principal(uuid,boolean)',
+            'EXECUTE'
         )
+    """)).scalar_one():
+        raise RuntimeError("Migration login cannot manage the cleanup principal allowlist")
 
     gates = bind.execute(sa.text("""
         SELECT
@@ -167,5 +220,5 @@ def upgrade():
 
 def downgrade():
     raise RuntimeError(
-        "0058 is forward-only: revoke and recover physical cleanup permissions manually"
+        "0058 is forward-only: revoke the Auth hook and cleanup principal manually"
     )
