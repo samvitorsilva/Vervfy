@@ -885,6 +885,30 @@ def _check_account_deletion_preflight(
                 "The tracked Supabase Storage cleanup permissions migration must be applied between 0057 and 0058"
             )
 
+        lifecycle_ddl = connection.execute(text("""
+            SELECT
+              pg_catalog.has_schema_privilege(
+                  'vervfy_storage_lifecycle_owner','vervfy_storage','USAGE'
+              ),
+              pg_catalog.has_schema_privilege(
+                  'vervfy_storage_lifecycle_owner','vervfy_storage','CREATE'
+              ),
+              pg_catalog.has_schema_privilege(
+                  'vervfy_storage_lifecycle_owner','public','USAGE'
+              ),
+              pg_catalog.has_schema_privilege(
+                  'vervfy_storage_lifecycle_owner','public','CREATE'
+              ),
+              pg_catalog.has_schema_privilege(
+                  'supabase_auth_admin','public','USAGE'
+              )
+        """)).one()
+        if tuple(lifecycle_ddl) != (True, True, True, True, True):
+            raise MigrationBlocked(
+                "0058 requires the DBA schema-privilege preflight for the "
+                "lifecycle owner and Supabase Auth"
+            )
+
 
 def _verify_b2_account_deletion_outbox_postflight(
     connection: Connection,
@@ -960,6 +984,9 @@ def _verify_account_deletion_postflight(connection: Connection) -> None:
                pg_catalog.has_function_privilege(
                    'authenticated',
                    'public.vervfy_storage_cleanup_access_token_hook(jsonb)','EXECUTE'
+               ),
+               pg_catalog.has_schema_privilege(
+                   'supabase_auth_admin','public','USAGE'
                )
         FROM pg_catalog.pg_proc p
         WHERE p.oid=pg_catalog.to_regprocedure(
@@ -967,9 +994,25 @@ def _verify_account_deletion_postflight(connection: Connection) -> None:
         )
     """)).one_or_none()
     if hook is None or tuple(hook) != (
-        "vervfy_storage_lifecycle_owner", True, True, False
+        "vervfy_storage_lifecycle_owner", True, True, False, True
     ):
         raise MigrationBlocked("Supabase cleanup-token hook postflight differs")
+
+    helper = connection.execute(text("""
+        SELECT pg_catalog.pg_get_functiondef(p.oid)
+        FROM pg_catalog.pg_proc p
+        WHERE p.oid=pg_catalog.to_regprocedure(
+            'public.vervfy_storage_cleanup_object_delete_allowed(text,text)'
+        )
+    """)).scalar_one_or_none()
+    if (
+        helper is None
+        or "supabase_storage_admin" not in helper
+        or "authenticator" in helper
+    ):
+        raise MigrationBlocked(
+            "Storage cleanup helper does not verify the Storage API connection identity"
+        )
 
 
 def _verify_upload_job_worker_access_postflight(connection: Connection) -> None:
