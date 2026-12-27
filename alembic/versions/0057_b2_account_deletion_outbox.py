@@ -108,6 +108,23 @@ def upgrade():
         raise RuntimeError("0057 requires the public application schema")
     _verify_roles(bind)
 
+    # These privileges are pre-provisioned by a DBA because the restricted
+    # migration login is deliberately not the owner of vervfy_storage.
+    # Fail before creating anything if either prerequisite is missing.
+    lifecycle_prerequisites = bind.execute(sa.text("""
+        SELECT
+          pg_catalog.has_schema_privilege(:owner,'vervfy_storage','CREATE'),
+          pg_catalog.has_table_privilege(
+              :owner,'vervfy_storage.recording_claims','DELETE'
+          )
+    """), {"owner": LIFECYCLE_OWNER}).one()
+    if tuple(lifecycle_prerequisites) != (True, True):
+        raise RuntimeError(
+            "0057 requires DBA-preprovisioned CREATE on vervfy_storage and "
+            "DELETE on vervfy_storage.recording_claims for "
+            "vervfy_storage_lifecycle_owner"
+        )
+
     # The dedicated owner gets only the read surface needed to snapshot B2.
     op.execute(f"GRANT USAGE ON SCHEMA vervfy_b2 TO {OWNER}")
     op.execute(f"GRANT SELECT(owner,id,size,digest,state,version,content_type) ON vervfy_b2.objects TO {OWNER}")
@@ -655,12 +672,9 @@ def upgrade():
     # recording_claims intentionally has no FK to public.users because it
     # participates in the storage reservation protocol. Remove its
     # account-associated metadata through a narrow tenant-bound procedure.
-    op.execute(f"GRANT CREATE ON SCHEMA vervfy_storage TO {LIFECYCLE_OWNER}")
+    # CREATE and DELETE were provisioned by the DBA before this
+    # migration. The migration login has no grant option on this schema.
     op.execute(f"SET LOCAL ROLE {LIFECYCLE_OWNER}")
-    op.execute(
-        "GRANT DELETE ON vervfy_storage.recording_claims "
-        f"TO {LIFECYCLE_OWNER}"
-    )
     op.execute("""
         CREATE FUNCTION vervfy_storage.queue_account_storage_cleanup(
             p_owner text
@@ -761,8 +775,9 @@ def upgrade():
             vervfy_storage.guard_account_storage_insert()
     """)
     op.execute("RESET ROLE")
-    op.execute(f"REVOKE CREATE ON SCHEMA vervfy_storage FROM {LIFECYCLE_OWNER}")
 
+    # The DBA postflight removes the temporary schema CREATE privilege after
+    # this revision commits; DELETE remains narrowly scoped to claim cleanup.
     # Verify the gate is closed and runtime/worker roles have no direct access.
     op.execute(f"SET LOCAL ROLE {OWNER}")
     gate = bind.execute(sa.text(
