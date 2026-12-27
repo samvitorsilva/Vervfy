@@ -104,6 +104,11 @@ def upgrade():
             vervfy_storage.set_cleanup_principal(uuid,boolean)
         TO vervfy_prod_migrator
     """)
+    op.execute("RESET ROLE")
+    op.execute(f"REVOKE CREATE ON SCHEMA vervfy_storage FROM {OWNER}")
+
+    # The migrator owns CREATE on public; transfer the function to the
+    # lifecycle owner before granting Auth-only execution.
     op.execute("""
         CREATE FUNCTION public.vervfy_storage_cleanup_access_token_hook(event jsonb)
         RETURNS jsonb
@@ -121,14 +126,11 @@ def upgrade():
             IF claims IS NULL OR jsonb_typeof(claims)<>'object' THEN
                 RAISE EXCEPTION 'Invalid Auth access-token event';
             END IF;
-
             principal_id := NULLIF(event->>'user_id','')::uuid;
             auth_method := event->>'authentication_method';
-
             SELECT enabled INTO principal_enabled
             FROM vervfy_storage.cleanup_principals
             WHERE user_id=principal_id;
-
             IF FOUND THEN
                 IF principal_enabled IS TRUE
                    AND auth_method IN ('password','token_refresh')
@@ -141,11 +143,15 @@ def upgrade():
                     claims := claims - 'user_role';
                 END IF;
             END IF;
-
             RETURN pg_catalog.jsonb_build_object('claims',claims);
         END
         $hook$
     """)
+    op.execute(
+        "ALTER FUNCTION public.vervfy_storage_cleanup_access_token_hook(jsonb) "
+        f"OWNER TO {OWNER}"
+    )
+    op.execute(f"SET LOCAL ROLE {OWNER}")
     op.execute("""
         REVOKE ALL ON FUNCTION
             public.vervfy_storage_cleanup_access_token_hook(jsonb)
@@ -157,8 +163,9 @@ def upgrade():
         TO supabase_auth_admin
     """)
     op.execute("RESET ROLE")
-    op.execute(f"REVOKE CREATE ON SCHEMA vervfy_storage FROM {OWNER}")
 
+
+    op.execute(f"SET LOCAL ROLE {OWNER}")
     principal_table = bind.execute(sa.text("""
         SELECT c.relrowsecurity,c.relforcerowsecurity,
                pg_catalog.pg_get_userbyid(c.relowner) AS owner,
@@ -166,6 +173,7 @@ def upgrade():
         FROM pg_catalog.pg_class c
         WHERE c.oid='vervfy_storage.cleanup_principals'::regclass
     """)).mappings().one()
+    op.execute("RESET ROLE")
     if (
         not principal_table.relrowsecurity
         or not principal_table.relforcerowsecurity
@@ -207,6 +215,7 @@ def upgrade():
     """)).scalar_one():
         raise RuntimeError("Migration login cannot manage the cleanup principal allowlist")
 
+    op.execute(f"SET LOCAL ROLE {OWNER}")
     gates = bind.execute(sa.text("""
         SELECT
           (SELECT enabled FROM vervfy_storage.cleanup_gate WHERE singleton)
@@ -214,6 +223,7 @@ def upgrade():
           (SELECT enabled FROM vervfy_b2.account_deletion_gate WHERE singleton)
              AS b2_deletion_enabled
     """)).one()
+    op.execute("RESET ROLE")
     if tuple(gates) != (False, False):
         raise RuntimeError("0058 must leave both physical deletion gates closed")
 
