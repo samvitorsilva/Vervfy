@@ -341,17 +341,42 @@ def build_worker(env: Mapping[str, str] | None = None):
             "connect_timeout": 5,
         },
     )
-    client = build_b2_deletion_transport(
-        config.b2_key_id, config.b2_application_key
-    )
-    provider = B2DeletionProvider(client)
-    worker = B2AccountDeletionWorker(
-        engine,
-        provider,
-        batch_size=config.batch_size,
-        lease_seconds=config.lease_seconds,
-    )
-    return worker, engine, client, config
+    client = None
+    try:
+        with engine.connect() as connection:
+            identity = connection.execute(text("""
+                SELECT session_user,current_user,current_database()
+            """)).one()
+            gate = connection.execute(text("""
+                SELECT enabled
+                FROM vervfy_b2.account_deletion_gate
+                WHERE singleton
+            """)).scalar_one_or_none()
+        if tuple(identity) != (WORKER_ROLE, WORKER_ROLE, "postgres"):
+            raise WorkerConfigurationError(
+                "B2 deletion worker database identity is not verified"
+            )
+        if gate is not True:
+            raise WorkerConfigurationError(
+                "B2 account-deletion migration and activation gate must be installed and enabled"
+            )
+        client = build_b2_deletion_transport(
+            config.b2_key_id, config.b2_application_key
+        )
+        provider = B2DeletionProvider(client)
+        worker = B2AccountDeletionWorker(
+            engine,
+            provider,
+            batch_size=config.batch_size,
+            lease_seconds=config.lease_seconds,
+        )
+        return worker, engine, client, config
+    except BaseException:
+        engine.dispose()
+        close = getattr(client, "close", None)
+        if callable(close):
+            close()
+        raise
 
 
 def main():
