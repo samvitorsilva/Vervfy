@@ -788,13 +788,21 @@ def _check_upload_job_worker_access_preflight(connection: Connection) -> None:
     )
 
 
-def _check_account_deletion_preflight(connection: Connection) -> None:
-    """Verify the exact roles, ownership, and closed gate before 0057/0058."""
+def _check_account_deletion_preflight(
+    connection: Connection, target_revision: str
+) -> None:
+    """Verify the exact source revision and least-privilege prerequisites."""
+    start_revision = {
+        ACCOUNT_DELETION_OUTBOX_TARGET_REVISION: ACCOUNT_DELETION_START_REVISION,
+        ACCOUNT_DELETION_TARGET_REVISION: ACCOUNT_DELETION_PERMISSIONS_START_REVISION,
+    }[target_revision]
     revision = connection.execute(
         text("SELECT version_num FROM public.alembic_version")
     ).scalars().all()
-    if revision != [ACCOUNT_DELETION_START_REVISION]:
-        raise MigrationBlocked("Account-deletion migrations require the exact 0056 source")
+    if revision != [start_revision]:
+        raise MigrationBlocked(
+            f"Account-deletion target requires exact source {start_revision}"
+        )
 
     roles = connection.execute(text("""
         SELECT rolname,rolcanlogin,rolsuper,rolbypassrls,rolcreatedb,
@@ -859,18 +867,58 @@ def _check_account_deletion_preflight(connection: Connection) -> None:
     if cleanup_gate is not False:
         raise MigrationBlocked("Supabase physical storage cleanup gate must remain closed")
 
-    migration = connection.execute(text("""
-        SELECT name FROM supabase_migrations.schema_migrations
-        WHERE version='20261227190147'
+    if target_revision == ACCOUNT_DELETION_TARGET_REVISION:
+        connection.exec_driver_sql("SET LOCAL ROLE vervfy_b2_deletion_owner")
+        b2_gate = connection.execute(text("""
+            SELECT enabled FROM vervfy_b2.account_deletion_gate WHERE singleton
+        """)).scalar_one_or_none()
+        connection.exec_driver_sql("RESET ROLE")
+        if b2_gate is not False:
+            raise MigrationBlocked("B2 account-deletion gate must remain closed")
+
+        migration = connection.execute(text("""
+            SELECT name FROM supabase_migrations.schema_migrations
+            WHERE version='20261227190147'
+        """)).scalar_one_or_none()
+        if migration != "storage_cleanup_api_permissions":
+            raise MigrationBlocked(
+                "The tracked Supabase Storage cleanup permissions migration must be applied between 0057 and 0058"
+            )
+
+
+def _verify_b2_account_deletion_outbox_postflight(
+    connection: Connection,
+) -> None:
+    """Verify 0057 installed its outbox and left physical deletion disabled."""
+    revision = connection.execute(
+        text("SELECT version_num FROM public.alembic_version")
+    ).scalars().all()
+    if revision != [ACCOUNT_DELETION_OUTBOX_TARGET_REVISION]:
+        raise MigrationBlocked("0057 outbox postflight revision differs")
+
+    connection.exec_driver_sql("SET LOCAL ROLE vervfy_b2_deletion_owner")
+    gate = connection.execute(text("""
+        SELECT enabled FROM vervfy_b2.account_deletion_gate WHERE singleton
     """)).scalar_one_or_none()
-    if migration != "storage_cleanup_api_permissions":
-        raise MigrationBlocked(
-            "The tracked Supabase Storage cleanup permissions migration must be applied first"
+    worker_execute = connection.execute(text("""
+        SELECT pg_catalog.has_function_privilege(
+            'b2_deletion_worker',
+            'vervfy_b2.claim_account_deletion_items(integer,integer)','EXECUTE'
         )
+    """)).scalar_one()
+    runtime_execute = connection.execute(text("""
+        SELECT pg_catalog.has_function_privilege(
+            'app_runtime',
+            'vervfy_b2.claim_account_deletion_items(integer,integer)','EXECUTE'
+        )
+    """)).scalar_one()
+    connection.exec_driver_sql("RESET ROLE")
+    if gate is not False or not worker_execute or runtime_execute:
+        raise MigrationBlocked("0057 outbox privileges or closed deletion gate differ")
 
 
 def _verify_account_deletion_postflight(connection: Connection) -> None:
-    """Confirm 0058 installed both closed-gate cleanup paths without activation."""
+    """Confirm 0058 installed the Supabase allowlist and kept both gates closed."""
     revision = connection.execute(
         text("SELECT version_num FROM public.alembic_version")
     ).scalars().all()
@@ -894,11 +942,6 @@ def _verify_account_deletion_postflight(connection: Connection) -> None:
     b2_gate = connection.execute(text("""
         SELECT enabled FROM vervfy_b2.account_deletion_gate WHERE singleton
     """)).scalar_one_or_none()
-    outbox = connection.execute(text("""
-        SELECT
-          (SELECT count(*) FROM vervfy_b2.account_deletion_requests),
-          (SELECT count(*) FROM vervfy_b2.account_deletion_items)
-    """)).one()
     connection.exec_driver_sql("RESET ROLE")
 
     if (cleanup_gate, b2_gate) != (False, False):
@@ -927,9 +970,6 @@ def _verify_account_deletion_postflight(connection: Connection) -> None:
         "vervfy_storage_lifecycle_owner", True, True, False
     ):
         raise MigrationBlocked("Supabase cleanup-token hook postflight differs")
-
-    if tuple(outbox) != (0, 0):
-        raise MigrationBlocked("Account-deletion outbox must start empty")
 
 
 def _verify_upload_job_worker_access_postflight(connection: Connection) -> None:
