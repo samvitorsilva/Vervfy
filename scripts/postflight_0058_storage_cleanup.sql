@@ -48,17 +48,20 @@ BEGIN
         RAISE EXCEPTION 'Supabase Auth cannot resolve the custom access-token hook';
     END IF;
 
-    IF NOT pg_catalog.pg_has_role(
-        'vervfy_prod_migrator','vervfy_storage_lifecycle_owner','SET'
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_catalog.pg_auth_members
+        WHERE roleid='vervfy_storage_lifecycle_owner'::regrole
+          AND member='vervfy_prod_migrator'::regrole
+          AND grantor='postgres'::regrole
+          AND NOT admin_option AND NOT inherit_option AND set_option
     ) THEN
-        RAISE EXCEPTION 'Temporary lifecycle SET ROLE membership is missing';
+        RAISE EXCEPTION 'Persistent 0046 lifecycle-owner SET membership is missing';
     END IF;
 END
 $preflight$;
 
 REVOKE CREATE ON SCHEMA vervfy_storage FROM vervfy_storage_lifecycle_owner;
 REVOKE CREATE ON SCHEMA public FROM vervfy_storage_lifecycle_owner;
-REVOKE vervfy_storage_lifecycle_owner FROM vervfy_prod_migrator;
 
 DO $verify$
 BEGIN
@@ -66,10 +69,18 @@ BEGIN
         'vervfy_storage_lifecycle_owner','vervfy_storage','CREATE'
     ) OR pg_catalog.has_schema_privilege(
         'vervfy_storage_lifecycle_owner','public','CREATE'
-    ) OR pg_catalog.pg_has_role(
-        'vervfy_prod_migrator','vervfy_storage_lifecycle_owner','SET'
     ) THEN
-        RAISE EXCEPTION '0058 temporary lifecycle CREATE/membership grants remain';
+        RAISE EXCEPTION '0058 temporary lifecycle CREATE grants remain';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_catalog.pg_auth_members
+        WHERE roleid='vervfy_storage_lifecycle_owner'::regrole
+          AND member='vervfy_prod_migrator'::regrole
+          AND grantor='postgres'::regrole
+          AND NOT admin_option AND NOT inherit_option AND set_option
+    ) THEN
+        RAISE EXCEPTION 'Persistent 0046 lifecycle-owner SET membership was altered';
     END IF;
 END
 $verify$;
