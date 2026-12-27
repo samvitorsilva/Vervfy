@@ -16,12 +16,13 @@ secret.
 3. Run `scripts/preflight_0058_storage_cleanup.sql` as `supabase_admin`.
    It requires exact Alembic 0057, confirms both physical deletion gates are
    closed, and temporarily grants CREATE on `public` and `vervfy_storage`
-   to the restricted lifecycle owner.
+   plus SET ROLE membership to the restricted lifecycle owner.
 4. Apply Alembic `0058_storage_cleanup_api_permissions` using the direct
    `vervfy_prod_migrator` login. Its preflight verifies those DBA grants.
 5. After the production migration runner succeeds, run
    `scripts/postflight_0058_storage_cleanup.sql` as `supabase_admin`.
-   It revokes both temporary CREATE grants and verifies they are absent.
+   It revokes both temporary CREATE grants and the temporary SET ROLE
+   membership, then verifies they are absent.
 6. In Supabase Dashboard, open **Authentication → Hooks → Custom Access Token**.
    Select the Postgres function
    `public.vervfy_storage_cleanup_access_token_hook` and save the hook.
