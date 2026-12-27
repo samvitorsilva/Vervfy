@@ -41,6 +41,7 @@ def validate_chain():
     chain = list(script.walk_revisions())
     later_revisions = {
         "0056_managed_storage_cleanup_gate",
+        "0057_b2_account_deletion_outbox",
         "0055_listening_duration",
         "0054_b2_track_lookup_requires_live_track",
         "0053_upload_job_worker",
