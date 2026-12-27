@@ -499,7 +499,7 @@ def upgrade():
         ) RETURNS void LANGUAGE plpgsql VOLATILE SECURITY DEFINER
         SET search_path=pg_catalog,pg_temp AS $
         BEGIN
-            IF p_failure_code NOT IN (
+            IF p_failure_code IS NULL OR p_failure_code NOT IN (
                 'provider_timeout','provider_rejected','unexpected_version',
                 'incomplete_listing','identity_mismatch','database_conflict',
                 'lease_expired','manual_review'
@@ -533,7 +533,7 @@ def upgrade():
         ) RETURNS void LANGUAGE plpgsql VOLATILE SECURITY DEFINER
         SET search_path=pg_catalog,pg_temp AS $
         BEGIN
-            IF p_failure_code NOT IN (
+            IF p_failure_code IS NULL OR p_failure_code NOT IN (
                 'provider_rejected','unexpected_version','incomplete_listing',
                 'identity_mismatch','database_conflict','manual_review'
             ) THEN
@@ -589,6 +589,7 @@ def upgrade():
         "TO vervfy_prod_migrator"
     )
     op.execute("RESET ROLE")
+    op.execute(f"GRANT USAGE ON SCHEMA vervfy_b2 TO {WORKER}")
 
     # The migration login owns public.users and the B2 ledger tables, so it
     # attaches the triggers. The function owner then removes the temporary
