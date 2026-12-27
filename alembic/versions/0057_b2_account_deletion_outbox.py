@@ -182,8 +182,23 @@ def upgrade():
             digest text NOT NULL CHECK(digest ~ '^[a-f0-9]{64}$'),
             content_type text NOT NULL,
             source_state text NOT NULL CHECK(source_state IN ('held','ready')),
-            status text NOT NULL CHECK(status IN ('pending','held')),
+            status text NOT NULL CHECK(
+                status IN ('pending','leased','deleting','verifying','retry','done','held')
+            ),
+            attempt_count smallint NOT NULL DEFAULT 0
+                CHECK(attempt_count BETWEEN 0 AND 100),
+            next_attempt_at timestamptz NOT NULL DEFAULT pg_catalog.clock_timestamp(),
+            last_attempt_at timestamptz,
+            lease_token uuid,
+            lease_expires_at timestamptz,
+            verified_absent_at timestamptz,
+            failure_code text CHECK(failure_code IS NULL OR failure_code IN (
+                'provider_timeout','provider_rejected','unexpected_version',
+                'incomplete_listing','identity_mismatch','database_conflict',
+                'lease_expired','manual_review'
+            )),
             created_at timestamptz NOT NULL DEFAULT pg_catalog.clock_timestamp(),
+            updated_at timestamptz NOT NULL DEFAULT pg_catalog.clock_timestamp(),
             PRIMARY KEY(request_id,object_id),
             UNIQUE(object_key,provider_version_id),
             CHECK(object_key ~ '^media/[0-9a-f-]{36}$'),
@@ -192,10 +207,29 @@ def upgrade():
                 OR
                 (source_state='ready' AND provider_version_id IS NOT NULL
                  AND length(provider_version_id) BETWEEN 1 AND 1024
-                 AND provider_version_id<>'null' AND status='pending')
-            )
+                 AND provider_version_id<>'null'
+                 AND status IN ('pending','leased','deleting','verifying','retry','done'))
+            ),
+            CHECK(
+                (status IN ('leased','deleting','verifying')
+                 AND lease_token IS NOT NULL AND lease_expires_at IS NOT NULL)
+                OR
+                (status NOT IN ('leased','deleting','verifying')
+                 AND lease_token IS NULL AND lease_expires_at IS NULL)
+            ),
+            CHECK((status='done') = (verified_absent_at IS NOT NULL))
         )
     """)
+    op.execute(
+        "CREATE INDEX account_deletion_items_ready "
+        "ON vervfy_b2.account_deletion_items(status,next_attempt_at,created_at) "
+        "WHERE status IN ('pending','retry')"
+    )
+    op.execute(
+        "CREATE INDEX account_deletion_items_expired_lease "
+        "ON vervfy_b2.account_deletion_items(lease_expires_at) "
+        "WHERE status IN ('leased','deleting','verifying')"
+    )
     for table in ("account_deletion_gate","account_deletion_requests","account_deletion_items"):
         op.execute(f"REVOKE ALL ON vervfy_b2.{table} FROM PUBLIC")
         op.execute(f"ALTER TABLE vervfy_b2.{table} ENABLE ROW LEVEL SECURITY")
