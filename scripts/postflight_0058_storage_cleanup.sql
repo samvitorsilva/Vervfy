@@ -7,8 +7,8 @@ DO $preflight$
 DECLARE
     revision text[];
 BEGIN
-    IF current_user <> 'supabase_admin' THEN
-        RAISE EXCEPTION '0058 DDL postflight requires supabase_admin';
+    IF current_user <> 'postgres' THEN
+        RAISE EXCEPTION '0058 DDL postflight requires postgres';
     END IF;
 
     SELECT array_agg(version_num ORDER BY version_num)
