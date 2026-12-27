@@ -210,28 +210,33 @@ def test_stale_completion_lease_never_reports_success(monkeypatch):
 
 
 
-def _set_database_urls(monkeypatch, worker_url):
+def _set_database_urls(monkeypatch, worker_url, ca_path):
     monkeypatch.setenv("VERVFY_ENVIRONMENT", "production")
     monkeypatch.setenv(
         "DATABASE_URL",
         "postgresql://app_runtime:app-secret@db.llxmskxxchpmeavorusj.supabase.co:5432/postgres",
     )
     monkeypatch.setenv("VERVFY_STORAGE_CLEANUP_DATABASE_URL", worker_url)
+    monkeypatch.setenv("VERVFY_STORAGE_CLEANUP_CA_FILE", str(ca_path))
 
 
-def test_cleanup_database_url_uses_dedicated_role_and_verified_tls(monkeypatch):
+def test_cleanup_database_url_uses_dedicated_role_and_verified_tls(monkeypatch, tmp_path):
     from scripts.storage_cleanup_worker import _cleanup_database_url
 
+    ca_path = tmp_path / "test-ca.pem"
+    ca_path.write_text("test CA bundle")
     _set_database_urls(
         monkeypatch,
-        "postgresql://storage_cleanup_worker:cleanup-secret@db.llxmskxxchpmeavorusj.supabase.co:5432/postgres",
+        "postgresql://storage_cleanup_worker:cleanup-secret@db.llxmskxxchpmeavorusj.supabase.co:5432/postgres?sslmode=verify-full&sslrootcert="
+        + str(ca_path),
+        ca_path,
     )
 
     url = _cleanup_database_url()
 
     assert url.drivername == "postgresql+psycopg"
     assert url.username == "storage_cleanup_worker"
-    assert url.host == "db.example"
+    assert url.host == "db.llxmskxxchpmeavorusj.supabase.co"
     assert url.database == "postgres"
     assert url.query["sslmode"] == "verify-full"
     assert url.query["gssencmode"] == "disable"
@@ -249,7 +254,9 @@ def test_cleanup_database_url_uses_dedicated_role_and_verified_tls(monkeypatch):
 def test_cleanup_database_url_rejects_wrong_role_or_database(monkeypatch, worker_url):
     from scripts.storage_cleanup_worker import _cleanup_database_url
 
-    _set_database_urls(monkeypatch, worker_url)
+    ca_path = tmp_path / "test-ca.pem"
+    ca_path.write_text("test CA bundle")
+    _set_database_urls(monkeypatch, worker_url, ca_path)
 
     with pytest.raises(RuntimeError, match="dedicated direct production login"):
         _cleanup_database_url()
