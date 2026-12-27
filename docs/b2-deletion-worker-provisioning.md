@@ -23,8 +23,8 @@ physical-deletion gates closed throughout:
    B2 gate to exist and verifies it remains closed.
 5. Run `scripts/preflight_0058_storage_cleanup.sql` as `supabase_admin`.
    This temporarily grants the lifecycle owner CREATE on `public` and
-   `vervfy_storage`, plus SET ROLE membership for the migration login; the
-   migration login cannot grant these privileges itself.
+   `vervfy_storage`, and verifies the persistent 0046 SET ROLE membership.
+   The migration login cannot grant the schema privileges itself.
 6. From the exact Alembic 0057 source, run the production migration runner's
    read-only check and then authorize
    `0058_storage_cleanup_api_permissions`. It verifies the Supabase
@@ -54,7 +54,8 @@ After the read-only 0056 preflight and before authorizing 0057, a database
 administrator must run
 `scripts/preflight_0057_storage_lifecycle.sql` in the production SQL editor.
 It requires the exact 0056 revision, verifies the existing schema/table and
-restricted lifecycle role, and grants only:
+restricted lifecycle role, grants only four temporary privileges, and verifies
+the persistent 0046 lifecycle-owner membership:
 
 - temporary `CREATE` on `vervfy_storage` to
   `vervfy_storage_lifecycle_owner`, needed to create its SECURITY DEFINER
