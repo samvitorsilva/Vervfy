@@ -6,6 +6,7 @@ uses a fresh transaction and the claim token.
 """
 from __future__ import annotations
 
+import base64
 import logging
 import os
 from dataclasses import dataclass
@@ -96,6 +97,15 @@ def build_worker(env=None):
     api_key = values.get("VERVFY_STORAGE_CLEANUP_API_KEY", "").strip()
     if not api_key or api_key == values.get("SUPABASE_SERVICE_KEY", "").strip():
         raise RuntimeError("A separate storage cleanup API credential is required")
+    try:
+        parts = api_key.split(".")
+        claims = json.loads(
+            base64.urlsafe_b64decode(parts[1] + "=" * (-len(parts[1]) % 4))
+        )
+    except (IndexError, ValueError, TypeError, json.JSONDecodeError):
+        raise RuntimeError("Storage cleanup API credential must be a scoped JWT") from None
+    if not isinstance(claims, dict) or claims.get("role") != "storage_cleanup_worker":
+        raise RuntimeError("Storage cleanup API credential must use the restricted storage_cleanup_worker role")
     poll_raw = values.get("VERVFY_STORAGE_CLEANUP_POLL_SECONDS", "60").strip()
     try:
         poll_seconds = int(poll_raw)
