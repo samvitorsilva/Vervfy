@@ -15,8 +15,8 @@ Supabase object deletion. Browser offline cleanup follows API success.
 
 Physical production deletion remains disabled:
 
-- B2 migration 0057 and its dedicated worker are still draft-only on
-  `fix/b2-account-deletion-cleanup`; the migration is not production-authorized,
+- B2 migration 0057 and its dedicated worker remain draft-only on
+  `work/account-deletion-clean-port`; neither 0057 nor 0058 is production-authorized,
   no B2 deletion worker is deployed, and the B2 deletion gate remains closed.
   Existing account deletion must not be described as physically removing B2 audio.
 - Account deletion now has a tenant-scoped cleanup step for
