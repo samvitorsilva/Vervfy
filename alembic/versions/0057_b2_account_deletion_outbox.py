@@ -110,19 +110,23 @@ def upgrade():
 
     # These privileges are pre-provisioned by a DBA because the restricted
     # migration login is deliberately not the owner of vervfy_storage.
-    # Fail before creating anything if either prerequisite is missing.
+    # Fail before creating anything if any prerequisite is missing.
     lifecycle_prerequisites = bind.execute(sa.text("""
         SELECT
           pg_catalog.has_schema_privilege(:owner,'vervfy_storage','CREATE'),
           pg_catalog.has_table_privilege(
               :owner,'vervfy_storage.recording_claims','DELETE'
-          )
+          ),
+          pg_catalog.has_schema_privilege(current_user,'vervfy_storage','USAGE'),
+          pg_catalog.has_table_privilege(
+              current_user,'vervfy_storage.objects','TRIGGER'
+          ),
+          pg_catalog.pg_has_role(current_user,:owner,'SET')
     """), {"owner": LIFECYCLE_OWNER}).one()
-    if tuple(lifecycle_prerequisites) != (True, True):
+    if tuple(lifecycle_prerequisites) != (True, True, True, True, True):
         raise RuntimeError(
-            "0057 requires DBA-preprovisioned CREATE on vervfy_storage and "
-            "DELETE on vervfy_storage.recording_claims for "
-            "vervfy_storage_lifecycle_owner"
+            "0057 requires DBA-preprovisioned lifecycle CREATE/DELETE, "
+            "temporary migrator USAGE/TRIGGER, and SET ROLE membership"
         )
 
     # The dedicated owner gets only the read surface needed to snapshot B2.
@@ -768,16 +772,29 @@ def upgrade():
         "REVOKE ALL ON FUNCTION "
         "vervfy_storage.guard_account_storage_insert() FROM PUBLIC"
     )
+    # The lifecycle owner owns the trigger function, but not the objects table.
+    # Grant EXECUTE only long enough for the migration login to attach the
+    # trigger using its DBA-provisioned schema USAGE and table TRIGGER grants.
+    op.execute(
+        "GRANT EXECUTE ON FUNCTION "
+        "vervfy_storage.guard_account_storage_insert() TO vervfy_prod_migrator"
+    )
+    op.execute("RESET ROLE")
     op.execute("""
         CREATE TRIGGER storage_account_owner_insert_guard
         BEFORE INSERT ON vervfy_storage.objects
         FOR EACH ROW EXECUTE FUNCTION
             vervfy_storage.guard_account_storage_insert()
     """)
+    op.execute(f"SET LOCAL ROLE {LIFECYCLE_OWNER}")
+    op.execute(
+        "REVOKE EXECUTE ON FUNCTION "
+        "vervfy_storage.guard_account_storage_insert() FROM vervfy_prod_migrator"
+    )
     op.execute("RESET ROLE")
 
-    # The DBA postflight removes the temporary schema CREATE privilege after
-    # this revision commits; DELETE remains narrowly scoped to claim cleanup.
+    # The DBA postflight removes temporary schema/table/role grants after this
+    # revision commits; lifecycle-owner DELETE remains narrowly scoped.
     # Verify the gate is closed and runtime/worker roles have no direct access.
     op.execute(f"SET LOCAL ROLE {OWNER}")
     gate = bind.execute(sa.text(
