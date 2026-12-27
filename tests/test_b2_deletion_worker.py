@@ -227,13 +227,20 @@ class WorkerProcessingTests(unittest.TestCase):
         self.assertLessEqual(worker._retry_seconds(1000), 3600)
 
     def test_run_forever_returns_when_lifespan_stop_is_requested(self):
-        worker = B2AccountDeletionWorker(FakeEngine(), FakeProvider())
+        class CountingWorker(B2AccountDeletionWorker):
+            calls = 0
+
+            def run_once(self):
+                self.calls += 1
+                return 0
+
+        worker = CountingWorker(FakeEngine(), FakeProvider())
         stop_event = threading.Event()
         stop_event.set()
 
         worker.run_forever(poll_seconds=0.01, stop_event=stop_event)
 
-        self.assertEqual(worker.run_once(), 0)
+        self.assertEqual(worker.calls, 0)
 
     def test_run_forever_rejects_unbounded_poll_configuration(self):
         worker = B2AccountDeletionWorker(FakeEngine(), FakeProvider())
