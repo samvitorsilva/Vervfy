@@ -1,3 +1,6 @@
+import base64
+import json
+import time
 import uuid
 
 import httpx
@@ -13,6 +16,11 @@ PATH = (
     f"v2/{NAMESPACE}/nate/audio/"
     "abcdefab-cdef-4abc-8def-abcdefabcdef.mp3"
 )
+
+
+class FakeCleanupAuth:
+    def get_access_token(self):
+        return "header.payload.signature"
 
 
 def _adapter(monkeypatch, handler):
@@ -39,7 +47,7 @@ def _adapter(monkeypatch, handler):
 
     monkeypatch.setattr(storage_lifecycle, "_client", client)
     adapter = storage_lifecycle.SupabaseStorageDeletionAdapter(
-        binding, api_key="sb_publishable_test", authorization_token="header.payload.signature"
+        binding, api_key="sb_publishable_test", token_provider=FakeCleanupAuth()
     )
     adapter._test_client_options = client_options
     return adapter
@@ -212,5 +220,5 @@ def test_cleanup_adapter_rejects_privileged_project_secret_key():
         storage_lifecycle.SupabaseStorageDeletionAdapter(
             binding,
             api_key="sb_secret_never_allowed",
-            authorization_token="header.payload.signature",
+            token_provider=FakeCleanupAuth(),
         )
