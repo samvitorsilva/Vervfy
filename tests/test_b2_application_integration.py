@@ -435,10 +435,19 @@ class B2ApplicationIntegrationTests(unittest.TestCase):
             response = server.track_playback_lease(track, request, {"id": "a"})
             self.assertEqual(response.status_code, 200)
 
-            response = server.track_playback_lease(
-                "unmapped", request, {"id": "a"}, purpose="offline"
-            )
-            self.assertIn(b"/supabase", response.body)
+            fallback.reset_mock()
+            with self.assertRaises(HTTPException) as unmapped_offline_denied:
+                server.track_playback_lease(
+                    "unmapped", request, {"id": "a"}, purpose="offline"
+                )
+            self.assertEqual(unmapped_offline_denied.exception.status_code, 404)
+            fallback.assert_not_called()
+
+            with self.assertRaises(HTTPException) as invalid_purpose:
+                server.track_playback_lease(
+                    track, request, {"id": "a"}, purpose="unexpected"
+                )
+            self.assertEqual(invalid_purpose.exception.status_code, 404)
 
             with patch.dict("os.environ", {"VERVFY_B2_OFFLINE_ENABLED": "1"}):
                 response = server.track_playback_lease(
