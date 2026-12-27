@@ -193,6 +193,18 @@ class WorkerProcessingTests(unittest.TestCase):
         self.assertIn("mark_account_deletion_verifying", sql)
         self.assertIn("mark_account_deletion_done", sql)
         self.assertEqual(len(provider.targets), 1)
+        claim_params = next(
+            params for statement, params in engine.statements
+            if "claim_account_deletion_items" in statement
+        )
+        self.assertEqual(claim_params["batch_size"], 1)
+        self.assertEqual(claim_params["lease_seconds"], 600)
+
+    def test_worker_rejects_batch_claims_and_short_leases(self):
+        with self.assertRaises(ValueError):
+            B2AccountDeletionWorker(FakeEngine(), FakeProvider(), batch_size=2)
+        with self.assertRaises(ValueError):
+            B2AccountDeletionWorker(FakeEngine(), FakeProvider(), lease_seconds=599)
 
     def test_unknown_provider_exception_is_retried_without_marking_done(self):
         row = self.row()
