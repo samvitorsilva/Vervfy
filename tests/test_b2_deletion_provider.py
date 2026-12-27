@@ -1,0 +1,285 @@
+"""Unit tests for exact-version B2 deletion and its isolated transport."""
+
+from __future__ import annotations
+
+import uuid
+import unittest
+from types import SimpleNamespace
+
+from b2_deletion_provider import (
+    B2DeletionHold,
+    B2DeletionProvider,
+    B2DeletionRetry,
+    B2DeletionTarget,
+)
+from b2_deletion_s3 import B2DeletionS3Boundary
+from b2_storage import BUCKET, ENDPOINT
+
+
+def target():
+    object_id = uuid.uuid4()
+    return B2DeletionTarget(
+        object_id=object_id,
+        object_key=f"media/{object_id}",
+        version_id="b2-version-1",
+        size=1024,
+        digest="a" * 64,
+        content_type="audio/mpeg",
+    )
+
+
+def listing(*, versions=(), markers=(), truncated=False, next_key=None, next_version=None, status=200):
+    return {
+        "ResponseMetadata": {"HTTPStatusCode": status},
+        "IsTruncated": truncated,
+        "Versions": list(versions),
+        "DeleteMarkers": list(markers),
+        "NextKeyMarker": next_key,
+        "NextVersionIdMarker": next_version,
+    }
+
+
+def version(item, *, version_id=None, size=None, key=None):
+    return {
+        "Key": key or item.object_key,
+        "VersionId": version_id or item.version_id,
+        "Size": item.size if size is None else size,
+    }
+
+
+class FakeClient:
+    def __init__(self, listings, delete_result=None, delete_error=None):
+        self.listings = list(listings)
+        self.delete_result = delete_result or {
+            "ResponseMetadata": {"HTTPStatusCode": 200},
+            "VersionId": "b2-version-1",
+        }
+        self.delete_error = delete_error
+        self.list_calls = []
+        self.delete_calls = []
+
+    def list_object_versions(self, **kwargs):
+        self.list_calls.append(kwargs)
+        result = self.listings.pop(0)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    def delete_object(self, **kwargs):
+        self.delete_calls.append(kwargs)
+        if self.delete_error is not None:
+            raise self.delete_error
+        return self.delete_result
+
+
+class B2DeletionProviderTests(unittest.TestCase):
+    def test_exact_version_is_deleted_and_absence_is_rechecked(self):
+        item = target()
+        client = FakeClient([
+            listing(versions=[version(item)]),
+            listing(),
+        ])
+        self.assertTrue(B2DeletionProvider(client).delete_and_verify(item))
+        self.assertEqual(
+            client.delete_calls,
+            [{"Bucket": BUCKET, "Key": item.object_key, "VersionId": item.version_id}],
+        )
+        self.assertEqual(len(client.list_calls), 2)
+        self.assertEqual(client.list_calls[0]["Prefix"], item.object_key)
+
+    def test_already_absent_is_verified_without_delete(self):
+        item = target()
+        client = FakeClient([listing()])
+        self.assertTrue(B2DeletionProvider(client).delete_and_verify(item))
+        self.assertEqual(client.delete_calls, [])
+
+    def test_ambiguous_delete_is_reconciled_as_success_if_absent(self):
+        item = target()
+        client = FakeClient(
+            [listing(versions=[version(item)]), listing()],
+            delete_error=TimeoutError("synthetic timeout"),
+        )
+        self.assertTrue(B2DeletionProvider(client).delete_and_verify(item))
+
+    def test_ambiguous_delete_retries_if_exact_version_remains(self):
+        item = target()
+        client = FakeClient(
+            [listing(versions=[version(item)]), listing(versions=[version(item)])],
+            delete_error=TimeoutError("synthetic timeout"),
+        )
+        with self.assertRaises(B2DeletionRetry):
+            B2DeletionProvider(client).delete_and_verify(item)
+
+    def test_additional_version_is_held_without_deletion(self):
+        item = target()
+        client = FakeClient([
+            listing(versions=[
+                version(item),
+                version(item, version_id="unexpected-version"),
+            ])
+        ])
+        with self.assertRaises(B2DeletionHold):
+            B2DeletionProvider(client).delete_and_verify(item)
+        self.assertEqual(client.delete_calls, [])
+
+    def test_wrong_version_or_size_is_held(self):
+        item = target()
+        for row in (
+            version(item, version_id="other-version"),
+            version(item, size=item.size + 1),
+        ):
+            with self.subTest(row=row):
+                client = FakeClient([listing(versions=[row])])
+                with self.assertRaises(B2DeletionHold):
+                    B2DeletionProvider(client).delete_and_verify(item)
+                self.assertEqual(client.delete_calls, [])
+
+    def test_delete_marker_is_held(self):
+        item = target()
+        client = FakeClient([
+            listing(markers=[{"Key": item.object_key, "VersionId": "marker-1"}])
+        ])
+        with self.assertRaises(B2DeletionHold):
+            B2DeletionProvider(client).delete_and_verify(item)
+        self.assertEqual(client.delete_calls, [])
+
+    def test_complete_pagination_is_required(self):
+        item = target()
+        client = FakeClient([
+            listing(
+                versions=[version(item)],
+                truncated=True,
+                next_key=item.object_key,
+                next_version="page-marker",
+            ),
+            listing(),
+            listing(),
+        ])
+        self.assertTrue(B2DeletionProvider(client).delete_and_verify(item))
+        self.assertEqual(len(client.list_calls), 3)
+        self.assertEqual(client.list_calls[1]["KeyMarker"], item.object_key)
+        self.assertEqual(client.list_calls[1]["VersionIdMarker"], "page-marker")
+
+    def test_incomplete_pagination_is_held(self):
+        item = target()
+        client = FakeClient([
+            listing(versions=[version(item)], truncated=True, next_key=None)
+        ])
+        with self.assertRaises(B2DeletionHold):
+            B2DeletionProvider(client).delete_and_verify(item)
+        self.assertEqual(client.delete_calls, [])
+
+    def test_provider_listing_failure_is_retryable(self):
+        item = target()
+        client = FakeClient([TimeoutError("synthetic timeout")])
+        with self.assertRaises(B2DeletionRetry):
+            B2DeletionProvider(client).delete_and_verify(item)
+
+    def test_delete_marker_response_is_held(self):
+        item = target()
+        client = FakeClient(
+            [listing(versions=[version(item)])],
+            delete_result={
+                "ResponseMetadata": {"HTTPStatusCode": 200},
+                "VersionId": item.version_id,
+                "DeleteMarker": True,
+            },
+        )
+        with self.assertRaises(B2DeletionHold):
+            B2DeletionProvider(client).delete_and_verify(item)
+
+    def test_target_identity_and_metadata_are_validated(self):
+        item = target()
+        with self.assertRaises(B2DeletionHold):
+            B2DeletionTarget.validate(
+                B2DeletionTarget(
+                    item.object_id, "media/not-the-uuid", item.version_id,
+                    item.size, item.digest, item.content_type
+                )
+            )
+        with self.assertRaises(B2DeletionHold):
+            B2DeletionTarget.validate(
+                B2DeletionTarget(
+                    item.object_id, item.object_key, "null",
+                    item.size, item.digest, item.content_type
+                )
+            )
+
+
+class B2DeletionTransportBoundaryTests(unittest.TestCase):
+    def setUp(self):
+        self.boundary = B2DeletionS3Boundary()
+        self.item = target()
+
+    def model(self, name):
+        return SimpleNamespace(name=name)
+
+    def test_allows_only_exact_key_version_listing(self):
+        self.boundary.check_scope(
+            {"Bucket": BUCKET, "Prefix": self.item.object_key, "MaxKeys": 1000},
+            self.model("ListObjectVersions"),
+        )
+        self.boundary.begin_call(self.model("ListObjectVersions"))
+        self.boundary.before_send(
+            SimpleNamespace(url=ENDPOINT + "/" + BUCKET, method="GET")
+        )
+
+    def test_rejects_bucket_wide_or_wrong_key_listing(self):
+        for prefix in ("media/", "media/other", self.item.object_key + "/child"):
+            with self.subTest(prefix=prefix), self.assertRaises(Exception):
+                self.boundary.check_scope(
+                    {"Bucket": BUCKET, "Prefix": prefix},
+                    self.model("ListObjectVersions"),
+                )
+
+    def test_allows_only_version_pinned_delete(self):
+        self.boundary.check_scope(
+            {
+                "Bucket": BUCKET,
+                "Key": self.item.object_key,
+                "VersionId": self.item.version_id,
+            },
+            self.model("DeleteObject"),
+        )
+        self.boundary.begin_call(self.model("DeleteObject"))
+        self.boundary.before_send(
+            SimpleNamespace(
+                url=ENDPOINT + "/" + BUCKET + "/" + self.item.object_key,
+                method="DELETE",
+            )
+        )
+
+    def test_rejects_unversioned_delete_and_extra_parameters(self):
+        invalid = (
+            {"Bucket": BUCKET, "Key": self.item.object_key},
+            {
+                "Bucket": BUCKET,
+                "Key": self.item.object_key,
+                "VersionId": self.item.version_id,
+                "MFA": "unexpected",
+            },
+            {
+                "Bucket": "another-bucket",
+                "Key": self.item.object_key,
+                "VersionId": self.item.version_id,
+            },
+        )
+        for params in invalid:
+            with self.subTest(params=params), self.assertRaises(Exception):
+                self.boundary.check_scope(params, self.model("DeleteObject"))
+
+    def test_rejects_other_operations_and_endpoint_escape(self):
+        with self.assertRaises(Exception):
+            self.boundary.begin_call(self.model("PutObject"))
+        self.boundary.begin_call(self.model("DeleteObject"))
+        with self.assertRaises(Exception):
+            self.boundary.before_send(
+                SimpleNamespace(
+                    url="https://example.invalid/" + BUCKET + "/" + self.item.object_key,
+                    method="DELETE",
+                )
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()
