@@ -793,6 +793,26 @@ def upgrade():
     )
     op.execute("RESET ROLE")
 
+    trigger_contract = bind.execute(sa.text("""
+        SELECT
+          EXISTS (
+            SELECT 1 FROM pg_catalog.pg_trigger
+            WHERE tgrelid='vervfy_storage.objects'::regclass
+              AND tgname='storage_account_owner_insert_guard'
+              AND NOT tgisinternal
+              AND tgenabled <> 'D'
+          ),
+          pg_catalog.has_function_privilege(
+            'vervfy_prod_migrator',
+            'vervfy_storage.guard_account_storage_insert()','EXECUTE'
+          )
+    """)).one()
+    if tuple(trigger_contract) != (True, False):
+        raise RuntimeError(
+            "0057 storage insert guard must be installed with no lingering "
+            "migration-login function EXECUTE grant"
+        )
+
     # The DBA postflight removes temporary schema/table/role grants after this
     # revision commits; lifecycle-owner DELETE remains narrowly scoped.
     # Verify the gate is closed and runtime/worker roles have no direct access.
