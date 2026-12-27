@@ -44,7 +44,7 @@ def upgrade():
              FROM pg_catalog.pg_roles WHERE rolname=:owner) AS owner_restricted,
           pg_catalog.pg_has_role('authenticator',:worker,'SET') AS authenticator_can_assume,
           pg_catalog.has_schema_privilege(:worker,'storage','USAGE') AS worker_storage_usage,
-          pg_catalog.has_schema_privilege(:owner,'storage','USAGE') AS owner_storage_usage,
+          pg_catalog.has_schema_privilege(:owner,'storage','USAGE') AS owner_storage_usage,\n          pg_catalog.has_schema_privilege(:worker,'public','USAGE') AS worker_public_usage,
           pg_catalog.has_table_privilege(:worker,'storage.objects','SELECT') AS worker_select,
           pg_catalog.has_table_privilege(:worker,'storage.objects','DELETE') AS worker_delete,
           pg_catalog.has_table_privilege(:worker,'storage.objects','INSERT') AS worker_insert,
@@ -52,7 +52,7 @@ def upgrade():
           pg_catalog.has_table_privilege(:worker,'storage.objects','TRUNCATE') AS worker_truncate,
           pg_catalog.has_table_privilege(:worker,'storage.buckets','SELECT') AS worker_bucket_select,
           pg_catalog.has_function_privilege(
-            :worker,'vervfy_storage.cleanup_object_delete_allowed(text,text)','EXECUTE'
+            :worker,'public.vervfy_storage_cleanup_object_delete_allowed(text,text)','EXECUTE'
           ) AS worker_helper_execute,
           pg_catalog.has_function_privilege(
             :owner,'storage.allow_any_operation(text[])','EXECUTE'
