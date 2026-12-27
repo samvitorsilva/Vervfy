@@ -7,25 +7,34 @@ closed during provisioning.
 
 ## Required production migration order
 
-The database and Supabase Storage migrations have a deliberate dependency and
-must be applied as three separate stages:
+The Alembic and Supabase Storage changes are deliberately staged. Keep both
+physical-deletion gates closed throughout:
 
 1. From the exact Alembic 0056 source, run the production migration runner's
-   read-only check and then authorize only
-   `0057_b2_account_deletion_outbox`. This creates the B2 outbox and its
-   default-closed gate.
-2. Apply
+   read-only check.
+2. Run `scripts/preflight_0057_storage_lifecycle.sql` as the DBA, then
+   authorize only `0057_b2_account_deletion_outbox` with the direct
+   `vervfy_prod_migrator` login.
+3. After the 0057 production postflight succeeds, run
+   `scripts/postflight_0057_storage_lifecycle.sql` as the DBA.
+4. Apply
    `supabase/migrations/20261227190147_storage_cleanup_api_permissions.sql`
    through the Supabase admin migration path. Its preflight requires the 0057
    B2 gate to exist and verifies it remains closed.
-3. From the exact Alembic 0057 source, run the production migration runner's
+5. Run `scripts/preflight_0058_storage_cleanup.sql` as `supabase_admin`.
+   This temporarily grants the lifecycle owner CREATE on `public` and
+   `vervfy_storage`; the migration login cannot grant these privileges itself.
+6. From the exact Alembic 0057 source, run the production migration runner's
    read-only check and then authorize
-   `0058_storage_cleanup_api_permissions`. It verifies that the Supabase
-   migration is recorded before installing the Auth allowlist and token hook.
+   `0058_storage_cleanup_api_permissions`. It verifies the Supabase
+   migration and temporary DBA grants before creating the Auth allowlist and
+   token hook.
+7. After the 0058 production postflight succeeds, run
+   `scripts/postflight_0058_storage_cleanup.sql` as `supabase_admin` to
+   revoke both temporary CREATE grants.
 
 Do not target 0058 directly from 0056 or combine the Supabase SQL migration
-with the Alembic upgrade. Both physical-deletion gates must remain disabled
-through all three stages. Migration authorization does not authorize worker
+with an Alembic upgrade. Migration authorization does not authorize worker
 activation or object deletion.
 
 ## 0057 storage-lifecycle DBA prerequisites
@@ -50,12 +59,14 @@ restricted lifecycle role, and grants only:
   account-owner insert guard without changing table ownership.
 
 Then run the Alembic 0057 migration using the direct migration login. The
-migration fails closed if either prerequisite is missing. Immediately after
-the migration commits, run
+migration fails closed if any of the four prerequisites is missing.
+Immediately after the migration commits, run
 `scripts/postflight_0057_storage_lifecycle.sql` as the database administrator.
 It requires exact revision 0057, verifies the new routines are owned by the
-lifecycle owner and the B2 gate remains closed, revokes temporary schema
-`CREATE`, and verifies that the narrow table `DELETE` privilege remains.
+lifecycle owner and the B2 gate remains closed, revokes the temporary lifecycle
+schema `CREATE`, migrator schema `USAGE`, table `TRIGGER`, and role-membership
+grants, and verifies the lifecycle owner's narrow table `DELETE` privilege
+remains.
 
 Both SQL scripts are transactional and abort on a revision or privilege
 mismatch. Do not run the preflight on a database other than the intended
