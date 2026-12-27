@@ -169,7 +169,8 @@ def upgrade():
             owner text NOT NULL UNIQUE,
             status text NOT NULL DEFAULT 'pending'
                 CHECK(status IN ('pending','processing','completed','held')),
-            created_at timestamptz NOT NULL DEFAULT pg_catalog.clock_timestamp()
+            created_at timestamptz NOT NULL DEFAULT pg_catalog.clock_timestamp(),
+            updated_at timestamptz NOT NULL DEFAULT pg_catalog.clock_timestamp()
         )
     """)
     op.execute("""
@@ -313,6 +314,262 @@ def upgrade():
         END
         $$
     """)
+
+    op.execute("""
+        CREATE FUNCTION vervfy_b2.refresh_account_deletion_request(p_request_id uuid)
+        RETURNS void LANGUAGE plpgsql VOLATILE SECURITY DEFINER
+        SET search_path=pg_catalog,pg_temp AS $
+        BEGIN
+            UPDATE vervfy_b2.account_deletion_requests r
+               SET status=CASE
+                   WHEN EXISTS(
+                       SELECT 1 FROM vervfy_b2.account_deletion_items i
+                       WHERE i.request_id=p_request_id AND i.status='held'
+                   ) THEN 'held'
+                   WHEN NOT EXISTS(
+                       SELECT 1 FROM vervfy_b2.account_deletion_items i
+                       WHERE i.request_id=p_request_id AND i.status<>'done'
+                   ) THEN 'completed'
+                   WHEN EXISTS(
+                       SELECT 1 FROM vervfy_b2.account_deletion_items i
+                       WHERE i.request_id=p_request_id
+                         AND i.status IN ('leased','deleting','verifying')
+                   ) THEN 'processing'
+                   ELSE 'pending'
+               END,
+               updated_at=pg_catalog.clock_timestamp()
+             WHERE r.id=p_request_id;
+        END
+        $
+    """)
+    op.execute("""
+        CREATE FUNCTION vervfy_b2.claim_account_deletion_items(
+            p_limit integer, p_lease_seconds integer
+        ) RETURNS TABLE(
+            request_id uuid, owner text, object_id uuid, object_key text,
+            provider_version_id text, size bigint, digest text,
+            content_type text, lease_token uuid
+        ) LANGUAGE plpgsql VOLATILE SECURITY DEFINER
+        SET search_path=pg_catalog,pg_temp AS $
+        DECLARE gate_enabled boolean;
+        BEGIN
+            IF p_limit IS NULL OR p_limit NOT BETWEEN 1 AND 50
+               OR p_lease_seconds IS NULL OR p_lease_seconds NOT BETWEEN 30 AND 900 THEN
+                RAISE EXCEPTION 'Invalid B2 deletion lease request'
+                    USING ERRCODE='22023';
+            END IF;
+            SELECT enabled INTO STRICT gate_enabled
+              FROM vervfy_b2.account_deletion_gate WHERE singleton;
+            IF NOT gate_enabled THEN
+                RAISE EXCEPTION 'B2 account deletion is disabled'
+                    USING ERRCODE='55000';
+            END IF;
+
+            UPDATE vervfy_b2.account_deletion_items i
+               SET status='held', lease_token=NULL, lease_expires_at=NULL,
+                   failure_code='manual_review',
+                   updated_at=pg_catalog.clock_timestamp()
+             WHERE i.attempt_count>=100
+               AND (
+                   i.status IN ('pending','retry')
+                   OR (i.status IN ('leased','deleting','verifying')
+                       AND i.lease_expires_at<=pg_catalog.clock_timestamp())
+               );
+            UPDATE vervfy_b2.account_deletion_requests r
+               SET status='held', updated_at=pg_catalog.clock_timestamp()
+             WHERE r.id IN (
+                 SELECT DISTINCT i.request_id
+                 FROM vervfy_b2.account_deletion_items i
+                 WHERE i.status='held' AND i.failure_code='manual_review'
+             );
+
+            RETURN QUERY
+            WITH candidates AS (
+                SELECT i.request_id,i.object_id
+                FROM vervfy_b2.account_deletion_items i
+                WHERE i.source_state='ready'
+                  AND i.attempt_count<100
+                  AND (
+                      (i.status IN ('pending','retry')
+                       AND i.next_attempt_at<=pg_catalog.clock_timestamp())
+                      OR
+                      (i.status IN ('leased','deleting','verifying')
+                       AND i.lease_expires_at<=pg_catalog.clock_timestamp())
+                  )
+                ORDER BY i.next_attempt_at,i.created_at
+                LIMIT p_limit
+                FOR UPDATE OF i SKIP LOCKED
+            ),
+            claimed AS (
+                UPDATE vervfy_b2.account_deletion_items i
+                   SET status='leased',
+                       lease_token=pg_catalog.gen_random_uuid(),
+                       lease_expires_at=pg_catalog.clock_timestamp()
+                           + pg_catalog.make_interval(secs=>p_lease_seconds),
+                       attempt_count=i.attempt_count+1,
+                       last_attempt_at=pg_catalog.clock_timestamp(),
+                       failure_code=CASE
+                           WHEN i.status IN ('leased','deleting','verifying')
+                           THEN 'lease_expired'
+                           ELSE i.failure_code
+                       END,
+                       updated_at=pg_catalog.clock_timestamp()
+                  FROM candidates c
+                 WHERE i.request_id=c.request_id AND i.object_id=c.object_id
+                RETURNING i.*
+            ),
+            request_updates AS (
+                UPDATE vervfy_b2.account_deletion_requests r
+                   SET status='processing',updated_at=pg_catalog.clock_timestamp()
+                 WHERE r.id IN (SELECT DISTINCT c.request_id FROM claimed c)
+                RETURNING r.id
+            )
+            SELECT c.request_id,r.owner,c.object_id,c.object_key,
+                   c.provider_version_id,c.size,c.digest,c.content_type,c.lease_token
+            FROM claimed c
+            JOIN request_updates u ON u.id=c.request_id
+            JOIN vervfy_b2.account_deletion_requests r ON r.id=c.request_id;
+        END
+        $
+    """)
+    op.execute("""
+        CREATE FUNCTION vervfy_b2.mark_account_deletion_deleting(
+            p_request_id uuid,p_object_id uuid,p_lease_token uuid
+        ) RETURNS void LANGUAGE plpgsql VOLATILE SECURITY DEFINER
+        SET search_path=pg_catalog,pg_temp AS $
+        BEGIN
+            UPDATE vervfy_b2.account_deletion_items
+               SET status='deleting',updated_at=pg_catalog.clock_timestamp()
+             WHERE request_id=p_request_id AND object_id=p_object_id
+               AND status='leased' AND source_state='ready'
+               AND lease_token=p_lease_token
+               AND lease_expires_at>pg_catalog.clock_timestamp();
+            IF NOT FOUND THEN
+                RAISE EXCEPTION 'B2 deletion lease is stale'
+                    USING ERRCODE='55000';
+            END IF;
+        END
+        $
+    """)
+    op.execute("""
+        CREATE FUNCTION vervfy_b2.mark_account_deletion_verifying(
+            p_request_id uuid,p_object_id uuid,p_lease_token uuid
+        ) RETURNS void LANGUAGE plpgsql VOLATILE SECURITY DEFINER
+        SET search_path=pg_catalog,pg_temp AS $
+        BEGIN
+            UPDATE vervfy_b2.account_deletion_items
+               SET status='verifying',updated_at=pg_catalog.clock_timestamp()
+             WHERE request_id=p_request_id AND object_id=p_object_id
+               AND status='deleting' AND source_state='ready'
+               AND lease_token=p_lease_token
+               AND lease_expires_at>pg_catalog.clock_timestamp();
+            IF NOT FOUND THEN
+                RAISE EXCEPTION 'B2 deletion lease is stale'
+                    USING ERRCODE='55000';
+            END IF;
+        END
+        $
+    """)
+    op.execute("""
+        CREATE FUNCTION vervfy_b2.mark_account_deletion_done(
+            p_request_id uuid,p_object_id uuid,p_lease_token uuid
+        ) RETURNS void LANGUAGE plpgsql VOLATILE SECURITY DEFINER
+        SET search_path=pg_catalog,pg_temp AS $
+        BEGIN
+            UPDATE vervfy_b2.account_deletion_items
+               SET status='done',verified_absent_at=pg_catalog.clock_timestamp(),
+                   lease_token=NULL,lease_expires_at=NULL,failure_code=NULL,
+                   updated_at=pg_catalog.clock_timestamp()
+             WHERE request_id=p_request_id AND object_id=p_object_id
+               AND status='verifying' AND source_state='ready'
+               AND lease_token=p_lease_token
+               AND lease_expires_at>pg_catalog.clock_timestamp();
+            IF NOT FOUND THEN
+                RAISE EXCEPTION 'B2 deletion lease is stale'
+                    USING ERRCODE='55000';
+            END IF;
+            PERFORM vervfy_b2.refresh_account_deletion_request(p_request_id);
+        END
+        $
+    """)
+    op.execute("""
+        CREATE FUNCTION vervfy_b2.retry_account_deletion_item(
+            p_request_id uuid,p_object_id uuid,p_lease_token uuid,
+            p_failure_code text,p_retry_seconds integer
+        ) RETURNS void LANGUAGE plpgsql VOLATILE SECURITY DEFINER
+        SET search_path=pg_catalog,pg_temp AS $
+        BEGIN
+            IF p_failure_code NOT IN (
+                'provider_timeout','provider_rejected','unexpected_version',
+                'incomplete_listing','identity_mismatch','database_conflict',
+                'lease_expired','manual_review'
+            ) OR p_retry_seconds IS NULL OR p_retry_seconds NOT BETWEEN 5 AND 86400 THEN
+                RAISE EXCEPTION 'Invalid B2 deletion retry metadata'
+                    USING ERRCODE='22023';
+            END IF;
+            UPDATE vervfy_b2.account_deletion_items
+               SET status=CASE WHEN attempt_count>=100 THEN 'held' ELSE 'retry' END,
+                   next_attempt_at=pg_catalog.clock_timestamp()
+                       + pg_catalog.make_interval(secs=>p_retry_seconds),
+                   lease_token=NULL,lease_expires_at=NULL,
+                   failure_code=CASE WHEN attempt_count>=100
+                                     THEN 'manual_review' ELSE p_failure_code END,
+                   updated_at=pg_catalog.clock_timestamp()
+             WHERE request_id=p_request_id AND object_id=p_object_id
+               AND status IN ('leased','deleting','verifying')
+               AND lease_token=p_lease_token;
+            IF NOT FOUND THEN
+                RAISE EXCEPTION 'B2 deletion lease is stale'
+                    USING ERRCODE='55000';
+            END IF;
+            PERFORM vervfy_b2.refresh_account_deletion_request(p_request_id);
+        END
+        $
+    """)
+    op.execute("""
+        CREATE FUNCTION vervfy_b2.hold_account_deletion_item(
+            p_request_id uuid,p_object_id uuid,p_lease_token uuid,
+            p_failure_code text
+        ) RETURNS void LANGUAGE plpgsql VOLATILE SECURITY DEFINER
+        SET search_path=pg_catalog,pg_temp AS $
+        BEGIN
+            IF p_failure_code NOT IN (
+                'provider_rejected','unexpected_version','incomplete_listing',
+                'identity_mismatch','database_conflict','manual_review'
+            ) THEN
+                RAISE EXCEPTION 'Invalid B2 deletion hold reason'
+                    USING ERRCODE='22023';
+            END IF;
+            UPDATE vervfy_b2.account_deletion_items
+               SET status='held',lease_token=NULL,lease_expires_at=NULL,
+                   failure_code=p_failure_code,
+                   updated_at=pg_catalog.clock_timestamp()
+             WHERE request_id=p_request_id AND object_id=p_object_id
+               AND status IN ('leased','deleting','verifying')
+               AND lease_token=p_lease_token;
+            IF NOT FOUND THEN
+                RAISE EXCEPTION 'B2 deletion lease is stale'
+                    USING ERRCODE='55000';
+            END IF;
+            PERFORM vervfy_b2.refresh_account_deletion_request(p_request_id);
+        END
+        $
+    """)
+
+    b2_worker_functions = (
+        "vervfy_b2.claim_account_deletion_items(integer,integer)",
+        "vervfy_b2.mark_account_deletion_deleting(uuid,uuid,uuid)",
+        "vervfy_b2.mark_account_deletion_verifying(uuid,uuid,uuid)",
+        "vervfy_b2.mark_account_deletion_done(uuid,uuid,uuid)",
+        "vervfy_b2.retry_account_deletion_item(uuid,uuid,uuid,text,integer)",
+        "vervfy_b2.hold_account_deletion_item(uuid,uuid,uuid,text)",
+    )
+    op.execute(
+        "REVOKE ALL ON FUNCTION vervfy_b2.refresh_account_deletion_request(uuid) FROM PUBLIC"
+    )
+    for signature in b2_worker_functions:
+        op.execute(f"REVOKE ALL ON FUNCTION {signature} FROM PUBLIC")
+        op.execute(f"GRANT EXECUTE ON FUNCTION {signature} TO {WORKER}")
 
     # The trigger owner can read the protected B2 ledger only through the
     # reviewed tenant policies. It cannot mutate the immutable ledger. It
