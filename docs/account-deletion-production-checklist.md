@@ -15,6 +15,16 @@ Supabase object deletion. Browser offline cleanup follows API success.
 
 Physical production deletion remains disabled:
 
+- B2 migration 0057 and its dedicated worker are still draft-only on
+  `fix/b2-account-deletion-cleanup`; the migration is not production-authorized,
+  no B2 deletion worker is deployed, and the B2 deletion gate remains closed.
+  Existing account deletion must not be described as physically removing B2 audio.
+- Account deletion now has a tenant-scoped cleanup step for
+  `vervfy_storage.recording_claims`, a table without a user foreign key. The
+  procedure removes its title, artist, duration, and content-hash metadata in
+  the account transaction. The disposable PostgreSQL test verifies that another
+  tenant's synthetic claim remains untouched.
+
 - The one-shot `scripts/storage_cleanup_worker.py` and exact-path
   `SupabaseStorageDeletionAdapter` are implemented in the working branch.
   The worker defaults off and requires both explicit process opt-in and a
@@ -87,6 +97,8 @@ those obligations or mistake their presence for an incomplete account-row delete
    SELECT count(*) FROM favorites WHERE user_id = :test_user_id;
    SELECT count(*) FROM playlists WHERE user_id = :test_user_id;
    SELECT count(*) FROM upload_jobs WHERE user_id = :test_user_id;
+   SELECT count(*) FROM vervfy_storage.recording_claims
+   WHERE tenant_id = :test_user_id;
    SELECT count(*) FROM playlist_tracks
    WHERE playlist_id IN (:test_playlist_id_1, :test_playlist_id_2);
    ```
