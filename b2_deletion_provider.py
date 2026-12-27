@@ -51,7 +51,7 @@ class B2DeletionTarget:
             raise B2DeletionHold("B2 object size is outside the ledger limit")
         if not isinstance(value.digest, str) or re.fullmatch(r"[a-f0-9]{64}", value.digest) is None:
             raise B2DeletionHold("B2 object digest is invalid")
-        if value.content_type not in AUDIO_TYPES | {"image/webp"}:
+        if not isinstance(value.content_type, str) or value.content_type not in AUDIO_TYPES | {\n            "image/jpeg", "image/png", "image/webp", "image/avif"\n        }:
             raise B2DeletionHold("B2 object content type is unsupported")
         return value
 
@@ -76,6 +76,11 @@ class B2DeletionProvider:
             and not any(ord(char) < 32 or ord(char) == 127 for char in value)
         )
 
+    @staticmethod
+    def _http_status(response):
+        metadata = response.get("ResponseMetadata")
+        return metadata.get("HTTPStatusCode") if isinstance(metadata, dict) else None
+
     def _list_all_versions(self, target: B2DeletionTarget):
         versions = []
         seen_versions = set()
@@ -99,7 +104,7 @@ class B2DeletionProvider:
 
             if (
                 not isinstance(response, dict)
-                or response.get("ResponseMetadata", {}).get("HTTPStatusCode") != 200
+                or self._http_status(response) != 200
                 or type(response.get("IsTruncated")) is not bool
             ):
                 raise B2DeletionRetry("B2 version listing was not confirmed")
