@@ -198,6 +198,67 @@ class B2AccountDeletionPostgresTests(unittest.TestCase):
                 0,
             )
 
+    def test_concurrent_object_insert_is_snapshotted_or_rejected(self):
+        import concurrent.futures
+        import threading
+
+        object_id = uuid.uuid4()
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql("""
+                INSERT INTO public.users(
+                    id,username,username_key,password_hash,created_at
+                ) VALUES ('race-user','race-user','race-user','synthetic-hash',1)
+            """)
+
+        barrier = threading.Barrier(2)
+
+        def insert_object():
+            try:
+                with self.engine.begin() as connection:
+                    barrier.wait(timeout=10)
+                    connection.execute(sa.text("""
+                        INSERT INTO vervfy_b2.objects(
+                            id,owner,size,digest,state,version,content_type
+                        ) VALUES (
+                            :id,'race-user',1024,:digest,'ready',
+                            'b2-race-version','audio/mpeg'
+                        )
+                    """), {"id": object_id, "digest": "d" * 64})
+                return "inserted"
+            except DBAPIError:
+                return "rejected"
+
+        def delete_account():
+            with self.engine.begin() as connection:
+                barrier.wait(timeout=10)
+                connection.exec_driver_sql(
+                    "DELETE FROM public.users WHERE id='race-user'"
+                )
+            return "deleted"
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            insert_future = pool.submit(insert_object)
+            delete_future = pool.submit(delete_account)
+            insert_result = insert_future.result(timeout=20)
+            self.assertEqual(delete_future.result(timeout=20), "deleted")
+
+        with self.engine.connect() as connection:
+            self.assertEqual(
+                connection.execute(sa.text(
+                    "SELECT count(*) FROM public.users WHERE id='race-user'"
+                )).scalar_one(),
+                0,
+            )
+            object_count = connection.execute(sa.text("""
+                SELECT count(*) FROM vervfy_b2.objects WHERE id=:id
+            """), {"id": object_id}).scalar_one()
+            item_count = connection.execute(sa.text("""
+                SELECT count(*) FROM vervfy_b2.account_deletion_items
+                WHERE object_id=:id
+            """), {"id": object_id}).scalar_one()
+            self.assertEqual(insert_result, "inserted" if object_count else "rejected")
+            self.assertEqual(object_count, item_count)
+
     def test_worker_and_runtime_have_no_direct_outbox_table_access(self):
         with self.engine.connect() as connection:
             for role in ("app_runtime", "b2_deletion_worker",
