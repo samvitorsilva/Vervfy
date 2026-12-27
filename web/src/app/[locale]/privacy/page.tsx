@@ -1,6 +1,5 @@
 import { notFound } from "next/navigation";
 import PrivacyPolicyContent from "@/components/privacy-policy-content";
-import { LanguageProvider } from "@/lib/i18n";
 import { MARKETING_LOCALES, languageForMarketingLocale } from "@/lib/marketing-locales";
 import { pageMetadata } from "@/lib/page-metadata";
 
@@ -21,9 +20,5 @@ export default async function LocalizedPrivacyPolicyPage({ params }: Props) {
   const language = languageForMarketingLocale(locale);
   if (!language) notFound();
 
-  return (
-    <LanguageProvider initialLanguage={language} fixedLanguage>
-      <PrivacyPolicyContent />
-    </LanguageProvider>
-  );
+  return <PrivacyPolicyContent />;
 }

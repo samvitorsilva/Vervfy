@@ -5,6 +5,7 @@ import { useEffect, type ComponentType, type ReactNode } from "react";
 import ServiceWorkerRegistration from "@/components/service-worker-registration";
 import LaunchScreen from "@/components/launch-screen";
 import { LanguageProvider, type Language } from "@/lib/i18n";
+import type { LanguageDictionary } from "@/lib/language-dictionaries";
 import AnalyticsConsent from "@/components/analytics-consent";
 
 // React 19.3 ships this stable component; the installed React 19 type package lags it.
@@ -14,10 +15,12 @@ export default function RootProviders({
   children,
   initialLanguage,
   fixedLanguage = false,
+  initialDictionary,
 }: {
   children: ReactNode;
   initialLanguage: Language;
   fixedLanguage?: boolean;
+  initialDictionary: LanguageDictionary;
 }) {
   useEffect(() => {
     let openTimer: ReturnType<typeof setTimeout> | undefined;
@@ -46,7 +49,7 @@ export default function RootProviders({
   }, []);
 
   return (
-    <LanguageProvider initialLanguage={initialLanguage} fixedLanguage={fixedLanguage}>
+    <LanguageProvider initialLanguage={initialLanguage} initialDictionary={initialDictionary} fixedLanguage={fixedLanguage}>
       <ServiceWorkerRegistration />
       <LaunchScreen />
       <PageTransition name="page">{children}</PageTransition>

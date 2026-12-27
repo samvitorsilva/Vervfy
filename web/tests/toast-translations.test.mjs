@@ -3,12 +3,12 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
 const i18n = readFileSync(new URL("../src/lib/i18n.tsx", import.meta.url), "utf8");
+const loader = readFileSync(new URL("../src/lib/language-dictionaries.ts", import.meta.url), "utf8");
+const rootLayout = readFileSync(new URL("../src/app/layout.tsx", import.meta.url), "utf8");
+const portuguese = readFileSync(new URL("../src/lib/translations/pt.ts", import.meta.url), "utf8");
+const frenchSpanish = readFileSync(new URL("../src/lib/translations/fr-es.ts", import.meta.url), "utf8");
 const library = readFileSync(new URL("../src/components/library-app.tsx", import.meta.url), "utf8");
 const playback = readFileSync(new URL("../src/lib/playback-controller.ts", import.meta.url), "utf8");
-const split = i18n.indexOf("const frenchSpanishTranslations:");
-assert.ok(split > 0, "Expected translation dictionaries");
-const portuguese = i18n.slice(0, split);
-const frenchSpanish = i18n.slice(split);
 
 const notificationKeys = [
   "Cover updated.",
@@ -71,4 +71,17 @@ test("toast display translates raw controller messages and repeat mode uses expl
   assert.ok(!library.includes('notify(t(`Repeat: '));
   assert.ok(library.includes('next === "off" ? "Repeat: off" : next === "all" ? "Repeat: all" : "Repeat: one"'));
   assert.ok(playback.includes(JSON.stringify("The track could not start. Please try again.")));
+});
+
+test("locale dictionaries are split into lazy chunks and loaded for the server render", () => {
+  assert.ok(!i18n.includes("const translations:"));
+  assert.ok(!i18n.includes("const frenchSpanishTranslations:"));
+  assert.ok(loader.includes('await import("./translations/pt")'));
+  assert.ok(loader.includes('await import("./translations/fr-es")'));
+  assert.ok(rootLayout.includes("await loadLanguageDictionary(language)"));
+  assert.ok(rootLayout.includes("initialDictionary={dictionary}"));
+  const switchStart = i18n.indexOf("const nextDictionary = await loadLanguageDictionary(next)");
+  const switchEnd = i18n.indexOf("const t = useCallback", switchStart);
+  const switchCode = i18n.slice(switchStart, switchEnd);
+  assert.ok(switchCode.indexOf("setDictionary(nextDictionary)") < switchCode.indexOf("updateLanguage(next)"));
 });
