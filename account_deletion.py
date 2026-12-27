@@ -37,6 +37,14 @@ def delete_account_records(
             # recording_claims has no FK to users. Its tenant-bound SECURITY
             # DEFINER procedure removes titles, artists, durations and hashes;
             # the B2 trigger below separately snapshots immutable object IDs.
+            # Queue every tenant-owned Supabase object, including reservations
+            # and unreferenced uploads that reference-delete triggers cannot see.
+            session.execute(
+                text(
+                    "SELECT vervfy_storage.queue_account_storage_cleanup(:owner)"
+                ),
+                {"owner": user_id},
+            )
             session.execute(
                 text(
                     "SELECT vervfy_storage.delete_account_recording_claims(:owner)"
