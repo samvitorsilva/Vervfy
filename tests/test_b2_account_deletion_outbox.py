@@ -205,6 +205,16 @@ class B2AccountDeletionOutboxPostgresTests(unittest.TestCase):
                 """),
                 {"id": audio_and_artwork},
             )
+        # A previously ready object with unexpected provider state can be
+        # held for manual review without losing its immutable identity.
+        self.connection.execute(
+            sa.text("""
+                UPDATE vervfy_b2.account_deletion_items
+                SET status='held',failure_code='manual_review'
+                WHERE object_id=:id
+            """),
+            {"id": audio_and_artwork},
+        )
         # Held allocations have no provider version and cannot enter the
         # automatic deletion state machine.
         with self.assertRaises(sa.exc.DBAPIError), self.connection.begin_nested():
