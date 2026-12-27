@@ -1,0 +1,402 @@
+"""Dedicated B2 physical-deletion worker.
+
+The worker uses a separate database login and B2 application key. It has no
+direct table DML; all queue state changes go through narrowly scoped database
+procedures. Physical deletion is impossible while the database gate is closed.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import threading
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Mapping
+from uuid import UUID
+
+from sqlalchemy import create_engine, text
+from sqlalchemy.engine import URL, make_url
+from sqlalchemy.exc import DBAPIError, SQLAlchemyError
+from sqlalchemy.pool import NullPool
+
+from b2_deletion_provider import (
+    B2DeletionHold,
+    B2DeletionProvider,
+    B2DeletionRetry,
+    B2DeletionTarget,
+)
+from b2_deletion_s3 import build_b2_deletion_transport
+from b2_storage import B2Error
+from scripts.production_migration import PRODUCTION_PROJECT_REF
+
+
+log = logging.getLogger("vervfy.b2_deletion_worker")
+WORKER_ROLE = "b2_deletion_worker"
+FORBIDDEN_PG_ENV = (
+    "PGHOST",
+    "PGHOSTADDR",
+    "PGPORT",
+    "PGDATABASE",
+    "PGUSER",
+    "PGPASSWORD",
+    "PGOPTIONS",
+    "PGSERVICE",
+    "PGSERVICEFILE",
+    "PGSSLMODE",
+    "PGSSLROOTCERT",
+    "PGSSLCERT",
+    "PGSSLKEY",
+    "PGSSLCRL",
+    "PGSSLCRLDIR",
+    "PGTARGETSESSIONATTRS",
+)
+
+
+class WorkerDisabled(RuntimeError):
+    """The dedicated worker has not been explicitly enabled."""
+
+
+class WorkerConfigurationError(RuntimeError):
+    """The worker configuration does not match the reviewed production target."""
+
+
+@dataclass(frozen=True)
+class WorkerConfig:
+    database_url: URL
+    ca_file: Path
+    b2_key_id: str
+    b2_application_key: str
+    batch_size: int
+    lease_seconds: int
+    poll_seconds: int
+
+
+def _required(env: Mapping[str, str], name: str) -> str:
+    value = env.get(name, "").strip()
+    if not value:
+        raise WorkerConfigurationError(f"Required setting {name} is missing")
+    return value
+
+
+def load_worker_config(env: Mapping[str, str] | None = None) -> WorkerConfig:
+    values = os.environ if env is None else env
+    if values.get("VERVFY_ENVIRONMENT", "").strip().lower() != "production":
+        raise WorkerConfigurationError("B2 deletion worker is production-only")
+    if values.get("VERVFY_B2_DELETION_WORKER_ENABLED") != "1":
+        raise WorkerDisabled("B2 deletion worker is not explicitly enabled")
+    for name in FORBIDDEN_PG_ENV:
+        if values.get(name, "").strip():
+            raise WorkerConfigurationError(f"Unset {name}; use the dedicated database URL")
+
+    ca_file = Path(_required(values, "VERVFY_B2_DELETION_CA_FILE"))
+    if not ca_file.is_absolute():
+        raise WorkerConfigurationError("B2 deletion CA file must be an absolute path")
+    try:
+        resolved_ca = ca_file.resolve(strict=True)
+    except OSError:
+        raise WorkerConfigurationError("B2 deletion CA file is unavailable") from None
+    if not resolved_ca.is_file() or not os.access(resolved_ca, os.R_OK):
+        raise WorkerConfigurationError("B2 deletion CA file is not readable")
+
+    raw_url = _required(values, "VERVFY_B2_DELETION_DATABASE_URL")
+    try:
+        url = make_url(raw_url)
+    except (TypeError, ValueError):
+        raise WorkerConfigurationError("B2 deletion database URL is invalid") from None
+
+    expected_host = f"db.{PRODUCTION_PROJECT_REF}.supabase.co"
+    if (
+        url.drivername != "postgresql+psycopg"
+        or url.host != expected_host
+        or url.port != 5432
+        or url.database != "postgres"
+        or url.username != WORKER_ROLE
+        or not url.password
+    ):
+        raise WorkerConfigurationError(
+            "B2 deletion database URL must use the direct production worker login"
+        )
+    query = dict(url.query)
+    sslrootcert = Path(query.get("sslrootcert", ""))
+    if (
+        set(query) != {"sslmode", "sslrootcert"}
+        or query.get("sslmode") != "verify-full"
+        or not sslrootcert.is_absolute()
+        or sslrootcert.resolve() != resolved_ca
+    ):
+        raise WorkerConfigurationError(
+            "B2 deletion database URL must verify the configured CA bundle"
+        )
+
+    def bounded_int(name, default, low, high):
+        raw = values.get(name, str(default)).strip()
+        try:
+            number = int(raw)
+        except (TypeError, ValueError):
+            raise WorkerConfigurationError(f"{name} must be an integer") from None
+        if not low <= number <= high:
+            raise WorkerConfigurationError(f"{name} is outside its permitted range")
+        return number
+
+    deletion_key_id = _required(values, "VERVFY_B2_DELETION_KEY_ID")
+    deletion_application_key = _required(
+        values, "VERVFY_B2_DELETION_APPLICATION_KEY"
+    )
+    if (
+        deletion_key_id == values.get("VERVFY_B2_KEY_ID")
+        or deletion_application_key == values.get("VERVFY_B2_APPLICATION_KEY")
+    ):
+        raise WorkerConfigurationError(
+            "B2 deletion credentials must be separate from upload/playback credentials"
+        )
+
+    return WorkerConfig(
+        database_url=url,
+        ca_file=resolved_ca,
+        b2_key_id=deletion_key_id,
+        b2_application_key=deletion_application_key,
+        batch_size=bounded_int("VERVFY_B2_DELETION_BATCH_SIZE", 5, 1, 50),
+        lease_seconds=bounded_int("VERVFY_B2_DELETION_LEASE_SECONDS", 300, 30, 900),
+        poll_seconds=bounded_int("VERVFY_B2_DELETION_POLL_SECONDS", 30, 5, 300),
+    )
+
+
+class B2AccountDeletionWorker:
+    def __init__(self, engine, provider, *, batch_size=10, lease_seconds=120):
+        self.engine = engine
+        self.provider = provider
+        self.batch_size = batch_size
+        self.lease_seconds = lease_seconds
+
+    @staticmethod
+    def _gate_is_closed(exc: DBAPIError) -> bool:
+        original = getattr(exc, "orig", None)
+        sqlstate = getattr(original, "sqlstate", None) or getattr(original, "pgcode", None)
+        message = str(original) if original is not None else ""
+        return sqlstate == "55000" and "B2 account deletion is disabled" in message
+
+    def _claim(self):
+        try:
+            with self.engine.begin() as connection:
+                return connection.execute(
+                    text("""
+                        SELECT * FROM vervfy_b2.claim_account_deletion_items(
+                            :batch_size,:lease_seconds
+                        )
+                    """),
+                    {
+                        "batch_size": self.batch_size,
+                        "lease_seconds": self.lease_seconds,
+                    },
+                ).mappings().all()
+        except DBAPIError as exc:
+            if self._gate_is_closed(exc):
+                return []
+            raise
+
+    def _call(self, statement, params):
+        with self.engine.begin() as connection:
+            connection.execute(text(statement), params)
+
+    def _retry_seconds(self, attempt_count):
+        exponent = min(max(int(attempt_count) - 1, 0), 7)
+        return min(3600, 30 * (2 ** exponent))
+
+    def _process(self, row):
+        request_id = row["request_id"]
+        object_id = row["object_id"]
+        lease_token = row["lease_token"]
+        params = {
+            "request_id": request_id,
+            "object_id": object_id,
+            "lease_token": lease_token,
+        }
+        target = B2DeletionTarget(
+            object_id=UUID(str(object_id)),
+            object_key=row["object_key"],
+            version_id=row["provider_version_id"],
+            size=row["size"],
+            digest=row["digest"],
+            content_type=row["content_type"],
+        )
+
+        # Commit the lease transition before provider I/O. If this fails, do
+        # not make a provider request with a stale or unowned lease.
+        self._call(
+            "SELECT vervfy_b2.mark_account_deletion_deleting("
+            ":request_id,:object_id,:lease_token)",
+            params,
+        )
+
+        try:
+            verified = self.provider.delete_and_verify(target)
+            if verified is not True:
+                raise B2DeletionRetry("B2 absence was not verified")
+        except B2DeletionHold:
+            self._call(
+                "SELECT vervfy_b2.hold_account_deletion_item("
+                ":request_id,:object_id,:lease_token,'manual_review')",
+                params,
+            )
+            log.warning("B2 deletion item held for manual review")
+            return
+        except B2DeletionRetry:
+            self._call(
+                "SELECT vervfy_b2.retry_account_deletion_item("
+                ":request_id,:object_id,:lease_token,'provider_timeout',:retry_seconds)",
+                {
+                    **params,
+                    "retry_seconds": self._retry_seconds(row["attempt_count"]),
+                },
+            )
+            log.warning("B2 deletion item scheduled for retry")
+            return
+        except B2Error:
+            self._call(
+                "SELECT vervfy_b2.hold_account_deletion_item("
+                ":request_id,:object_id,:lease_token,'manual_review')",
+                params,
+            )
+            log.warning("B2 deletion item held after a boundary validation failure")
+            return
+        except Exception as exc:  # noqa: BLE001 - persist only a fixed failure category
+            self._call(
+                "SELECT vervfy_b2.retry_account_deletion_item("
+                ":request_id,:object_id,:lease_token,'provider_rejected',:retry_seconds)",
+                {
+                    **params,
+                    "retry_seconds": self._retry_seconds(row["attempt_count"]),
+                },
+            )
+            log.warning(
+                "B2 deletion item scheduled for retry (%s)", type(exc).__name__
+            )
+            return
+
+        # The provider adapter returns only after a complete fresh listing
+        # confirms that no version or delete marker remains for this exact key.
+        # Both state changes commit together.
+        with self.engine.begin() as connection:
+            connection.execute(
+                text("""
+                    SELECT vervfy_b2.mark_account_deletion_verifying(
+                        :request_id,:object_id,:lease_token
+                    )
+                """),
+                params,
+            )
+            connection.execute(
+                text("""
+                    SELECT vervfy_b2.mark_account_deletion_done(
+                        :request_id,:object_id,:lease_token
+                    )
+                """),
+                params,
+            )
+        log.info("B2 deletion item physically absent and verified")
+
+    def run_once(self) -> int:
+        rows = self._claim()
+        processed = 0
+        for row in rows:
+            self._process(row)
+            processed += 1
+        return processed
+
+    def run_forever(self, poll_seconds=30, stop_event=None):
+        """Poll until the host asks this worker to stop.
+
+        The event wait makes shutdown prompt and avoids leaving a sleeping
+        worker thread behind during an API lifespan restart.
+        """
+        if poll_seconds <= 0:
+            raise ValueError("poll_seconds must be positive")
+        stop_event = stop_event or threading.Event()
+        while not stop_event.is_set():
+            try:
+                processed = self.run_once()
+                if processed:
+                    log.info("B2 deletion worker processed %d item(s)", processed)
+            except SQLAlchemyError as exc:
+                log.warning(
+                    "B2 deletion worker database operation failed (%s)",
+                    type(exc).__name__,
+                )
+            except Exception as exc:  # noqa: BLE001 - keep worker alive without raw details
+                log.warning(
+                    "B2 deletion worker iteration failed (%s)",
+                    type(exc).__name__,
+                )
+            stop_event.wait(poll_seconds)
+
+
+def build_worker(env: Mapping[str, str] | None = None):
+    config = load_worker_config(env)
+    engine = create_engine(
+        config.database_url,
+        poolclass=NullPool,
+        connect_args={
+            "application_name": "vervfy-b2-deletion-worker",
+            "connect_timeout": 5,
+        },
+    )
+    client = None
+    try:
+        with engine.connect() as connection:
+            identity = connection.execute(text("""
+                SELECT session_user,current_user,current_database()
+            """)).one()
+            gate = connection.execute(text("""
+                SELECT enabled
+                FROM vervfy_b2.account_deletion_gate
+                WHERE singleton
+            """)).scalar_one_or_none()
+        if tuple(identity) != (WORKER_ROLE, WORKER_ROLE, "postgres"):
+            raise WorkerConfigurationError(
+                "B2 deletion worker database identity is not verified"
+            )
+        if gate is not True:
+            raise WorkerConfigurationError(
+                "B2 account-deletion migration and activation gate must be installed and enabled"
+            )
+        client = build_b2_deletion_transport(
+            config.b2_key_id, config.b2_application_key
+        )
+        provider = B2DeletionProvider(client)
+        worker = B2AccountDeletionWorker(
+            engine,
+            provider,
+            batch_size=config.batch_size,
+            lease_seconds=config.lease_seconds,
+        )
+        return worker, engine, client, config
+    except BaseException:
+        engine.dispose()
+        close = getattr(client, "close", None)
+        if callable(close):
+            close()
+        raise
+
+
+def main():
+    logging.basicConfig(
+        level=os.environ.get("VERVFY_B2_DELETION_LOG_LEVEL", "INFO").upper(),
+        format="%(asctime)s %(levelname)s %(name)s %(message)s",
+    )
+    try:
+        worker, engine, client, config = build_worker()
+    except WorkerDisabled:
+        log.info("B2 deletion worker remains disabled")
+        return
+    try:
+        worker.run_forever(config.poll_seconds)
+    finally:
+        engine.dispose()
+        close = getattr(client, "close", None)
+        if callable(close):
+            close()
+
+
+if __name__ == "__main__":
+    main()

@@ -8,6 +8,7 @@ provider bytes; ambiguous legacy claims remain held for reconciliation.
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import json
 import logging
@@ -15,6 +16,8 @@ import os
 import random
 import re
 import tempfile
+import threading
+import time
 import uuid
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -159,7 +162,10 @@ def _binding(user_id, path, *, legacy_read=False):
         return _validate(session, path, legacy_read=legacy_read)
 
 
-def _client(binding, *, verification_only=False, timeout=None):
+def _client(
+    binding, *, verification_only=False, timeout=None, api_key=None,
+    authorization_token=None,
+):
     require_provider(binding.provider_id)
     try:
         if local_storage_selected():
@@ -170,17 +176,23 @@ def _client(binding, *, verification_only=False, timeout=None):
         raise audio_store.StorageError(str(exc)) from None
     if not verification_only:
         audio_store.require_supabase_storage_available()
-    endpoint, key, bucket = audio_store._settings()
+    endpoint, configured_key, bucket = audio_store._settings()
+    key = api_key or configured_key
     if (endpoint, bucket) != (binding.endpoint, binding.bucket) or not key:
         raise audio_store.StorageError(
             "Storage settings changed after namespace validation"
         )
+    headers = {
+        **storage_auth_headers(key),
+        "Accept-Encoding": "identity",
+    }
+    if authorization_token is not None:
+        if not isinstance(authorization_token, str) or not authorization_token.strip():
+            raise audio_store.StorageError("Invalid Storage authorization token")
+        headers["Authorization"] = "Bearer " + authorization_token
     return httpx.AsyncClient(
         base_url=binding.endpoint + "/storage/v1",
-        headers={
-            **storage_auth_headers(key),
-            "Accept-Encoding": "identity",
-        },
+        headers=headers,
         timeout=timeout or httpx.Timeout(connect=5, read=10, write=10, pool=5),
         transport=audio_store._transport,
         follow_redirects=False,
@@ -224,12 +236,14 @@ def _run(factory):
 
 
 @asynccontextmanager
-async def _cleanup_network(binding):
+async def _cleanup_network(binding, *, api_key=None, authorization_token=None):
     """A cleanup request and its verification must fit inside the 60s SQL lease."""
     client = _client(
         binding,
         verification_only=True,
         timeout=httpx.Timeout(connect=2, read=4, write=4, pool=2),
+        api_key=api_key,
+        authorization_token=authorization_token,
     )
     try:
         async with asyncio.timeout(CLEANUP_NETWORK_DEADLINE_SECONDS):
@@ -271,8 +285,12 @@ async def _remote_object_absent(client, binding, path):
     raise audio_store.StorageError("Storage absence verification failed")
 
 
-async def _delete_and_verify(binding, path):
-    async with _cleanup_network(binding) as client:
+async def _delete_and_verify(
+    binding, path, *, api_key=None, authorization_token=None
+):
+    async with _cleanup_network(
+        binding, api_key=api_key, authorization_token=authorization_token
+    ) as client:
         if await _remote_object_absent(client, binding, path):
             return
 
@@ -308,12 +326,112 @@ async def _delete_and_verify(binding, path):
         )
 
 
-class SupabaseStorageDeletionAdapter:
-    """Exact-path Supabase deleter; deliberately not wired to the disabled worker."""
+class SupabaseCleanupAuth:
+    """Obtain a short-lived, allowlisted Auth JWT without the project signing secret."""
 
-    def __init__(self, binding):
-        require_provider(binding.provider_id)
+    def __init__(self, binding, *, api_key, email, password, user_id):
         self.binding = binding
+        self.api_key = api_key
+        if not isinstance(email, str) or not email.strip():
+            raise audio_store.StorageError("Cleanup Auth email is required")
+        if not isinstance(password, str) or not password:
+            raise audio_store.StorageError("Cleanup Auth password is required")
+        self.email = email
+        self.password = password
+        try:
+            self.user_id = str(uuid.UUID(str(user_id)))
+        except (TypeError, ValueError, AttributeError):
+            raise audio_store.StorageError(
+                "Cleanup Auth user identity is invalid"
+            ) from None
+        self._lock = threading.Lock()
+        self._token = None
+        self._expires_at = 0
+
+    def get_access_token(self):
+        now = time.time()
+        with self._lock:
+            if self._token and self._expires_at > now + 90:
+                return self._token
+            try:
+                with httpx.Client(
+                    base_url=self.binding.endpoint,
+                    headers={"apikey": self.api_key},
+                    timeout=httpx.Timeout(connect=5, read=8, write=5, pool=2),
+                    follow_redirects=False,
+                ) as client:
+                    response = client.post(
+                        "/auth/v1/token?grant_type=password",
+                        json={"email": self.email, "password": self.password},
+                    )
+                if response.status_code != 200:
+                    raise ValueError("Auth rejected cleanup login")
+                payload = response.json()
+                token = payload["access_token"]
+                if not isinstance(token, str):
+                    raise ValueError("Invalid access token")
+                parts = token.split(".")
+                if len(parts) != 3:
+                    raise ValueError("Invalid access token")
+                claims = json.loads(
+                    base64.urlsafe_b64decode(
+                        parts[1] + "=" * (-len(parts[1]) % 4)
+                    )
+                )
+                if not isinstance(claims, dict):
+                    raise ValueError("Invalid access token claims")
+                expiry = claims.get("exp")
+                if (
+                    claims.get("role") != "authenticated"
+                    or claims.get("user_role") != "storage_cleanup_worker"
+                    or claims.get("sub") != self.user_id
+                    or claims.get("is_anonymous") is not False
+                    or not isinstance(expiry, (int, float))
+                    or expiry <= time.time() + 30
+                ):
+                    raise ValueError("Cleanup Auth token claims are not authorized")
+            except (
+                httpx.HTTPError,
+                ValueError,
+                KeyError,
+                TypeError,
+                json.JSONDecodeError,
+            ):
+                raise audio_store.StorageError(
+                    "Supabase did not issue the allowlisted cleanup identity"
+                ) from None
+            self._token = token
+            self._expires_at = float(expiry)
+            return self._token
+
+
+class SupabaseStorageDeletionAdapter:
+    """Exact-path Supabase deleter using a restricted, Auth-issued service identity."""
+
+    def __init__(
+        self, binding, *, api_key=None, auth_email=None, auth_password=None,
+        auth_user_id=None, token_provider=None,
+    ):
+        require_provider(binding.provider_id)
+        if not isinstance(api_key, str) or not api_key.strip():
+            raise audio_store.StorageError(
+                "A non-privileged Supabase project API key is required"
+            )
+        if api_key.startswith("sb_secret_"):
+            raise audio_store.StorageError(
+                "Supabase secret keys must never be used for scoped cleanup"
+            )
+        self.binding = binding
+        self.api_key = api_key
+        self.token_provider = token_provider or SupabaseCleanupAuth(
+            binding,
+            api_key=api_key,
+            email=auth_email,
+            password=auth_password,
+            user_id=auth_user_id,
+        )
+        if not callable(getattr(self.token_provider, "get_access_token", None)):
+            raise audio_store.StorageError("A cleanup Auth token provider is required")
 
     def delete_if_present(self, path: str) -> None:
         namespace = re.escape(str(self.binding.namespace_id))
@@ -327,7 +445,11 @@ class SupabaseStorageDeletionAdapter:
             raise audio_store.StorageError(
                 "Invalid managed storage object identity"
             )
-        _run(lambda: _delete_and_verify(self.binding, path))
+        authorization_token = self.token_provider.get_access_token()
+        _run(lambda: _delete_and_verify(
+            self.binding, path, api_key=self.api_key,
+            authorization_token=authorization_token,
+        ))
 
 def _url(binding, path, *, read=False):
     return (

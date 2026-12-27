@@ -1,0 +1,104 @@
+import threading
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import pytest
+
+from account_deletion_runtime import AccountDeletionRuntime
+
+
+class Resource:
+    def __init__(self):
+        self.disposed = False
+        self.closed = False
+
+    def dispose(self):
+        self.disposed = True
+
+    def close(self):
+        self.closed = True
+
+
+class B2Worker:
+    def __init__(self):
+        self.stopped = threading.Event()
+
+    def run_forever(self, _poll_seconds, stop_event):
+        stop_event.wait()
+        self.stopped.set()
+
+
+class SupabaseWorker:
+    def __init__(self):
+        self.calls = 0
+
+    def run_once(self):
+        self.calls += 1
+        return False
+
+
+def test_runtime_starts_with_all_processors_disabled(monkeypatch):
+    monkeypatch.setenv("VERVFY_B2_DELETION_WORKER_ENABLED", "0")
+    monkeypatch.setenv("VERVFY_PHYSICAL_STORAGE_CLEANUP", "0")
+
+    runtime = AccountDeletionRuntime()
+    runtime.start()
+    assert runtime._workers == []
+    assert runtime._threads == []
+    runtime.stop()
+
+
+def test_runtime_builds_all_workers_before_starting_threads(monkeypatch):
+    monkeypatch.setenv("VERVFY_B2_DELETION_WORKER_ENABLED", "1")
+    monkeypatch.setenv("VERVFY_PHYSICAL_STORAGE_CLEANUP", "1")
+    b2_engine, b2_client = Resource(), Resource()
+    b2_worker = B2Worker()
+    config = SimpleNamespace(poll_seconds=1)
+
+    with (
+        patch(
+            "b2_deletion_worker.build_worker",
+            return_value=(b2_worker, b2_engine, b2_client, config),
+        ),
+        patch(
+            "scripts.storage_cleanup_worker.build_worker",
+            side_effect=RuntimeError("invalid Supabase worker configuration"),
+        ),
+    ):
+        runtime = AccountDeletionRuntime()
+        with pytest.raises(RuntimeError, match="invalid Supabase"):
+            runtime.start()
+
+    assert not b2_worker.stopped.is_set()
+    assert b2_engine.disposed
+    assert b2_client.closed
+    assert runtime._threads == []
+
+
+def test_runtime_stops_and_disposes_both_workers(monkeypatch):
+    monkeypatch.setenv("VERVFY_B2_DELETION_WORKER_ENABLED", "1")
+    monkeypatch.setenv("VERVFY_PHYSICAL_STORAGE_CLEANUP", "1")
+    b2_engine, b2_client = Resource(), Resource()
+    supabase_engine = Resource()
+    b2_worker = B2Worker()
+    supabase_worker = SupabaseWorker()
+    config = SimpleNamespace(poll_seconds=1)
+
+    with (
+        patch(
+            "b2_deletion_worker.build_worker",
+            return_value=(b2_worker, b2_engine, b2_client, config),
+        ),
+        patch(
+            "scripts.storage_cleanup_worker.build_worker",
+            return_value=(supabase_worker, supabase_engine, 1),
+        ),
+    ):
+        runtime = AccountDeletionRuntime()
+        runtime.start()
+        runtime.stop()
+
+    assert b2_worker.stopped.is_set()
+    assert b2_engine.disposed and b2_client.closed
+    assert supabase_engine.disposed
+    assert supabase_worker.calls >= 0

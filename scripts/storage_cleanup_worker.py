@@ -8,17 +8,20 @@ from __future__ import annotations
 
 import logging
 import os
-import sys
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
+from sqlalchemy.pool import NullPool
 from sqlalchemy.exc import ArgumentError
 from sqlalchemy.orm import sessionmaker
 
 log = logging.getLogger("vervfy.storage_cleanup_worker")
+
+from scripts.production_migration import PRODUCTION_PROJECT_REF
 
 FAILURE_CODES = {
     "storage_unavailable",
@@ -29,54 +32,221 @@ FAILURE_CODES = {
 }
 
 
-def _cleanup_database_url():
-    """Require an isolated cleanup credential, never the upload-worker secret."""
-    raw_url = os.environ.get("VERVFY_STORAGE_CLEANUP_DATABASE_URL", "").strip()
+def _cleanup_database_url(env=None):
+    """Require a dedicated direct-login role and explicit certificate verification."""
+    values = os.environ if env is None else env
+    for name in (
+        "PGHOST", "PGHOSTADDR", "PGPORT", "PGDATABASE", "PGUSER",
+        "PGPASSWORD", "PGOPTIONS", "PGSERVICE", "PGSERVICEFILE",
+        "PGSSLMODE", "PGSSLROOTCERT", "PGSSLCERT", "PGSSLKEY",
+        "PGSSLCRL", "PGSSLCRLDIR", "PGTARGETSESSIONATTRS",
+    ):
+        if values.get(name, "").strip():
+            raise RuntimeError(f"Unset {name}; use the dedicated cleanup database URL")
+    raw_url = values.get("VERVFY_STORAGE_CLEANUP_DATABASE_URL", "").strip()
     if not raw_url:
         raise RuntimeError("VERVFY_STORAGE_CLEANUP_DATABASE_URL is required")
     try:
         worker_url = make_url(raw_url)
-        application_url = make_url(os.environ.get("DATABASE_URL", ""))
     except (ArgumentError, TypeError, ValueError):
         raise RuntimeError("Storage cleanup database configuration is invalid") from None
 
     if worker_url.drivername == "postgresql":
         worker_url = worker_url.set(drivername="postgresql+psycopg")
-    if application_url.drivername == "postgresql":
-        application_url = application_url.set(drivername="postgresql+psycopg")
-
+    expected_host = f"db.{PRODUCTION_PROJECT_REF}.supabase.co"
     if (
-        worker_url.drivername != "postgresql+psycopg"
+        values.get("VERVFY_ENVIRONMENT", "").strip() != "production"
+        or worker_url.drivername != "postgresql+psycopg"
         or worker_url.username != "storage_cleanup_worker"
-        or worker_url.host != application_url.host
-        or worker_url.port != application_url.port
-        or worker_url.database != application_url.database
-        or application_url.username == "storage_cleanup_worker"
+        or worker_url.host != expected_host
+        or worker_url.port != 5432
+        or worker_url.database != "postgres"
+        or not worker_url.password
     ):
         raise RuntimeError(
-            "Storage cleanup database must use the dedicated cleanup login "
-            "on the application's PostgreSQL database"
+            "Storage cleanup database must use the dedicated direct production login"
         )
 
+    ca_path = Path(values.get("VERVFY_STORAGE_CLEANUP_CA_FILE", "").strip())
+    if not ca_path.is_absolute():
+        raise RuntimeError("Storage cleanup CA file must be an absolute path")
+    try:
+        ca_path = ca_path.resolve(strict=True)
+    except OSError:
+        raise RuntimeError("Storage cleanup CA file is unavailable") from None
+    if not ca_path.is_file() or not os.access(ca_path, os.R_OK):
+        raise RuntimeError("Storage cleanup CA file is not readable")
+
     query = dict(worker_url.query)
-    query["connect_timeout"] = "5"
-    if os.environ.get("VERVFY_ENVIRONMENT", "").strip() == "production":
-        query.update(sslmode="verify-full", gssencmode="disable")
-        query.setdefault("sslrootcert", "system")
+    if set(query) - {"sslmode", "sslrootcert", "gssencmode", "connect_timeout"}:
+        raise RuntimeError("Storage cleanup database URL has unsupported options")
+    if (
+        query.get("sslmode") != "verify-full"
+        or query.get("sslrootcert") != str(ca_path)
+        or query.get("gssencmode", "disable") != "disable"
+    ):
+        raise RuntimeError("Storage cleanup database TLS verification is incomplete")
+    query.update(
+        sslmode="verify-full",
+        sslrootcert=str(ca_path),
+        gssencmode="disable",
+        connect_timeout="5",
+    )
     return worker_url.set(query=query)
 
 
-def cleanup_session_factory():
-    """Create a one-shot pool using only the dedicated cleanup DB credential."""
+def build_worker(env=None):
+    """Build isolated resources only after the explicit production opt-in."""
+    values = os.environ if env is None else env
+    if values.get("VERVFY_PHYSICAL_STORAGE_CLEANUP", "").strip() != "1":
+        raise RuntimeError("Physical storage cleanup is disabled")
+    if values.get("VERVFY_ENVIRONMENT", "").strip() != "production":
+        raise RuntimeError("Physical storage cleanup is production-only")
+
+    api_key = (
+        values.get("VERVFY_STORAGE_CLEANUP_PROJECT_API_KEY", "").strip()
+        or values.get("SUPABASE_PUBLISHABLE_KEY", "").strip()
+        or values.get("SUPABASE_ANON_KEY", "").strip()
+    )
+    if (
+        not api_key
+        or api_key.startswith("sb_secret_")
+        or api_key == values.get("SUPABASE_SERVICE_KEY", "").strip()
+        or api_key == values.get("SUPABASE_SECRET_KEY", "").strip()
+    ):
+        raise RuntimeError(
+            "A non-privileged Supabase project API key is required for Storage cleanup"
+        )
+
+    auth_email = values.get("VERVFY_STORAGE_CLEANUP_AUTH_EMAIL", "").strip()
+    auth_password = values.get("VERVFY_STORAGE_CLEANUP_AUTH_PASSWORD", "")
+    auth_user_id = values.get("VERVFY_STORAGE_CLEANUP_AUTH_USER_ID", "").strip()
+    if not auth_email or not auth_password:
+        raise RuntimeError("A dedicated Supabase cleanup Auth account is required")
+    try:
+        auth_user_id = str(uuid.UUID(auth_user_id))
+    except (TypeError, ValueError, AttributeError):
+        raise RuntimeError("The cleanup Auth user ID must be a UUID") from None
+
+    poll_raw = values.get("VERVFY_STORAGE_CLEANUP_POLL_SECONDS", "60").strip()
+    try:
+        poll_seconds = int(poll_raw)
+    except ValueError:
+        raise RuntimeError("Storage cleanup poll interval must be an integer") from None
+    if not 10 <= poll_seconds <= 600:
+        raise RuntimeError("Storage cleanup poll interval is outside its permitted range")
+
+    from storage_lifecycle import configured_binding, SupabaseStorageDeletionAdapter
+
+    database_url = _cleanup_database_url(values)
+    binding = configured_binding()
     engine = create_engine(
-        _cleanup_database_url(),
-        pool_pre_ping=True,
-        pool_size=1,
-        max_overflow=0,
-        pool_timeout=5,
+        database_url,
+        poolclass=NullPool,
+        connect_args={"application_name": "vervfy-storage-cleanup-worker", "connect_timeout": 5},
         hide_parameters=True,
     )
-    return sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+    try:
+        with engine.connect() as connection:
+            identity = connection.execute(text("""
+                SELECT session_user,current_user,current_database()
+            """)).one()
+            enabled = connection.execute(text("""
+                SELECT vervfy_storage.cleanup_enabled(
+                    :namespace_id,:environment,:endpoint,:bucket
+                )
+            """), {
+                "namespace_id": binding.namespace_id,
+                "environment": binding.environment,
+                "endpoint": binding.endpoint,
+                "bucket": binding.bucket,
+            }).scalar_one()
+            api_access = connection.execute(text("""
+                SELECT
+                    pg_catalog.has_schema_privilege(
+                        'authenticated','storage','USAGE'
+                    ) AS authenticated_storage_usage,
+                    pg_catalog.has_table_privilege(
+                        'authenticated','storage.objects','SELECT'
+                    ) AS authenticated_objects_select,
+                    pg_catalog.has_table_privilege(
+                        'authenticated','storage.objects','DELETE'
+                    ) AS authenticated_objects_delete,
+                    c.relrowsecurity AS rls_enabled,
+                    EXISTS (
+                        SELECT 1
+                        FROM pg_catalog.pg_policies p
+                        WHERE p.schemaname='storage'
+                          AND p.tablename='objects'
+                          AND p.policyname='storage_cleanup_worker_select_managed'
+                          AND p.cmd='SELECT'
+                          AND p.roles::text[] @> ARRAY['authenticated']::text[]
+                          AND p.qual ILIKE '%vervfy_storage_cleanup_object_delete_allowed%'
+                          AND p.qual ILIKE '%allow_any_operation%'
+                          AND p.qual ILIKE '%delete_many%'
+                          AND p.qual ILIKE '%get_authenticated_info%'
+                    ) AS scoped_select_policy,
+                    EXISTS (
+                        SELECT 1
+                        FROM pg_catalog.pg_policies p
+                        WHERE p.schemaname='storage'
+                          AND p.tablename='objects'
+                          AND p.policyname='storage_cleanup_worker_delete_managed'
+                          AND p.cmd='DELETE'
+                          AND p.roles::text[] @> ARRAY['authenticated']::text[]
+                          AND p.qual ILIKE '%vervfy_storage_cleanup_object_delete_allowed%'
+                          AND p.qual ILIKE '%allow_only_operation%'
+                          AND p.qual ILIKE '%delete_many%'
+                    ) AS scoped_delete_policy,
+                    EXISTS (
+                        SELECT 1
+                        FROM pg_catalog.pg_policies p
+                        WHERE p.schemaname='storage'
+                          AND p.tablename='objects'
+                          AND p.policyname='storage_cleanup_identity_restrict_all'
+                          AND p.cmd='ALL'
+                          AND p.permissive='RESTRICTIVE'
+                          AND p.roles::text[] @> ARRAY['authenticated']::text[]
+                          AND p.qual ILIKE '%vervfy_storage_cleanup_object_delete_allowed%'
+                          AND p.qual ILIKE '%user_role%'
+                          AND p.with_check ILIKE '%user_role%'
+                    ) AS scoped_restrictive_policy,
+                    pg_catalog.has_function_privilege(
+                        'authenticated',
+                        'public.vervfy_storage_cleanup_object_delete_allowed(text,text)',
+                        'EXECUTE'
+                    ) AS authenticated_helper_execute,
+                    pg_catalog.has_function_privilege(
+                        'supabase_auth_admin',
+                        'public.vervfy_storage_cleanup_access_token_hook(jsonb)',
+                        'EXECUTE'
+                    ) AS auth_hook_execute
+                FROM pg_catalog.pg_class c
+                WHERE c.oid='storage.objects'::regclass
+            """)).mappings().one()
+        if tuple(identity) != ("storage_cleanup_worker", "storage_cleanup_worker", "postgres"):
+            raise RuntimeError("Storage cleanup database identity is not verified")
+        if enabled is not True:
+            raise RuntimeError("Managed Storage cleanup gate must be installed and enabled")
+        if not all(api_access.values()):
+            raise RuntimeError(
+                "Supabase Storage API role, table grants, RLS, or scoped SELECT/DELETE policies are incomplete"
+            )
+        sessions = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+        storage = SupabaseStorageDeletionAdapter(
+            binding,
+            api_key=api_key,
+            auth_email=auth_email,
+            auth_password=auth_password,
+            auth_user_id=auth_user_id,
+        )
+        # Fail startup unless Auth issues the allowlisted, short-lived identity.
+        storage.token_provider.get_access_token()
+        worker = CleanupWorker(sessions, binding, storage)
+        return worker, engine, poll_seconds
+    except BaseException:
+        engine.dispose()
+        raise
 
 
 class CleanupStorageFailure(RuntimeError):
@@ -256,17 +426,12 @@ class CleanupWorker:
 
 
 def main() -> None:
-    if not CleanupWorker._enabled():
-        raise RuntimeError("Physical storage cleanup is disabled")
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-    import storage_lifecycle
-
-    binding = storage_lifecycle.configured_binding()
-    sessions = cleanup_session_factory()
-    storage = storage_lifecycle.SupabaseStorageDeletionAdapter(binding)
-    worker = CleanupWorker(sessions, binding, storage)
-    processed = worker.run_once()
-    log.info("Cleanup one-shot finished (processed=%s)", processed)
+    worker, engine, _poll_seconds = build_worker()
+    try:
+        processed = worker.run_once()
+        log.info("Cleanup one-shot finished (processed=%s)", processed)
+    finally:
+        engine.dispose()
 
 
 if __name__ == "__main__":
