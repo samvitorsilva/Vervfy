@@ -867,6 +867,31 @@ def _check_account_deletion_preflight(
     if cleanup_gate is not False:
         raise MigrationBlocked("Supabase physical storage cleanup gate must remain closed")
 
+    if target_revision == ACCOUNT_DELETION_OUTBOX_TARGET_REVISION:
+        lifecycle_prerequisites = connection.execute(text("""
+            SELECT
+              pg_catalog.has_schema_privilege(
+                  'vervfy_storage_lifecycle_owner','vervfy_storage','CREATE'
+              ),
+              pg_catalog.has_table_privilege(
+                  'vervfy_storage_lifecycle_owner',
+                  'vervfy_storage.recording_claims','DELETE'
+              ),
+              pg_catalog.has_schema_privilege(
+                  current_user,'vervfy_storage','USAGE'
+              ),
+              pg_catalog.has_table_privilege(
+                  current_user,'vervfy_storage.objects','TRIGGER'
+              ),
+              pg_catalog.pg_has_role(
+                  current_user,'vervfy_storage_lifecycle_owner','SET'
+              )
+        """)).one()
+        if tuple(lifecycle_prerequisites) != (True, True, True, True, True):
+            raise MigrationBlocked(
+                "0057 requires the DBA lifecycle/trigger prerequisite grants"
+            )
+
     if target_revision == ACCOUNT_DELETION_TARGET_REVISION:
         connection.exec_driver_sql("SET LOCAL ROLE vervfy_b2_deletion_owner")
         b2_gate = connection.execute(text("""
