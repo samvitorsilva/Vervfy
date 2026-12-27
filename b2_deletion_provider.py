@@ -51,7 +51,9 @@ class B2DeletionTarget:
             raise B2DeletionHold("B2 object size is outside the ledger limit")
         if not isinstance(value.digest, str) or re.fullmatch(r"[a-f0-9]{64}", value.digest) is None:
             raise B2DeletionHold("B2 object digest is invalid")
-        if not isinstance(value.content_type, str) or value.content_type not in AUDIO_TYPES | {\n            "image/jpeg", "image/png", "image/webp", "image/avif"\n        }:
+        if not isinstance(value.content_type, str) or value.content_type not in AUDIO_TYPES | {
+            "image/jpeg", "image/png", "image/webp", "image/avif"
+        }:
             raise B2DeletionHold("B2 object content type is unsupported")
         return value
 
@@ -182,7 +184,7 @@ class B2DeletionProvider:
         if response is not None:
             if (
                 not isinstance(response, dict)
-                or response.get("ResponseMetadata", {}).get("HTTPStatusCode") != 200
+                or self._http_status(response) != 200
             ):
                 response = None
             elif response.get("DeleteMarker") is True:
