@@ -10,6 +10,7 @@ import base64
 import logging
 import os
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Protocol
 
 from sqlalchemy import create_engine, text
@@ -34,6 +35,14 @@ FAILURE_CODES = {
 def _cleanup_database_url(env=None):
     """Require a dedicated direct-login role and explicit certificate verification."""
     values = os.environ if env is None else env
+    for name in (
+        "PGHOST", "PGHOSTADDR", "PGPORT", "PGDATABASE", "PGUSER",
+        "PGPASSWORD", "PGOPTIONS", "PGSERVICE", "PGSERVICEFILE",
+        "PGSSLMODE", "PGSSLROOTCERT", "PGSSLCERT", "PGSSLKEY",
+        "PGSSLCRL", "PGSSLCRLDIR", "PGTARGETSESSIONATTRS",
+    ):
+        if values.get(name, "").strip():
+            raise RuntimeError(f"Unset {name}; use the dedicated cleanup database URL")
     raw_url = values.get("VERVFY_STORAGE_CLEANUP_DATABASE_URL", "").strip()
     if not raw_url:
         raise RuntimeError("VERVFY_STORAGE_CLEANUP_DATABASE_URL is required")
