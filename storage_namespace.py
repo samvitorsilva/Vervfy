@@ -123,6 +123,7 @@ def initialize_namespace(connection, binding: NamespaceBinding) -> NamespaceBind
             ("0041_user_storage_quota",),
             ("0055_listening_duration",),
             ("0056_managed_storage_cleanup_gate",),
+            ("0057_b2_account_deletion_outbox",),
         }
         if tuple(revision) not in supported_revisions:
             raise RuntimeError(
