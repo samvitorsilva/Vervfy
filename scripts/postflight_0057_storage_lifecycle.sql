@@ -27,15 +27,14 @@ BEGIN
       JOIN pg_catalog.pg_roles r ON r.oid=p.proowner
      WHERE n.nspname='vervfy_storage'
        AND r.rolname='vervfy_storage_lifecycle_owner'
+       AND p.prosecdef
        AND (
-          (p.proname='queue_account_storage_cleanup'
-           AND pg_catalog.pg_get_function_identity_arguments(p.oid)='p_owner text')
+          (p.proname IN ('queue_account_storage_cleanup',
+                         'delete_account_recording_claims')
+           AND p.pronargs=1
+           AND p.proargtypes[0]='text'::regtype::oid)
           OR
-          (p.proname='delete_account_recording_claims'
-           AND pg_catalog.pg_get_function_identity_arguments(p.oid)='p_owner text')
-          OR
-          (p.proname='guard_account_storage_insert'
-           AND pg_catalog.pg_get_function_identity_arguments(p.oid)='')
+          (p.proname='guard_account_storage_insert' AND p.pronargs=0)
        );
     IF routine_count <> 3 THEN
         RAISE EXCEPTION
