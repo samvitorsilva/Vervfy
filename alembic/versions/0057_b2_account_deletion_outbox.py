@@ -348,7 +348,7 @@ def upgrade():
         ) RETURNS TABLE(
             request_id uuid, owner text, object_id uuid, object_key text,
             provider_version_id text, size bigint, digest text,
-            content_type text, lease_token uuid
+            content_type text, attempt_count smallint, lease_token uuid
         ) LANGUAGE plpgsql VOLATILE SECURITY DEFINER
         SET search_path=pg_catalog,pg_temp AS $b2$
         DECLARE gate_enabled boolean;
@@ -425,7 +425,7 @@ def upgrade():
                 RETURNING r.id
             )
             SELECT c.request_id,r.owner,c.object_id,c.object_key,
-                   c.provider_version_id,c.size,c.digest,c.content_type,c.lease_token
+                   c.provider_version_id,c.size,c.digest,c.content_type,c.attempt_count,c.lease_token
             FROM claimed c
             JOIN request_updates u ON u.id=c.request_id
             JOIN vervfy_b2.account_deletion_requests r ON r.id=c.request_id;
