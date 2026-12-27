@@ -372,10 +372,11 @@ class SupabaseCleanupAuth:
                         parts[1] + "=" * (-len(parts[1]) % 4)
                     )
                 )
+                if not isinstance(claims, dict):
+                    raise ValueError("Invalid access token claims")
                 expiry = claims.get("exp")
                 if (
-                    not isinstance(claims, dict)
-                    or claims.get("role") != "authenticated"
+                    claims.get("role") != "authenticated"
                     or claims.get("user_role") != "storage_cleanup_worker"
                     or claims.get("sub") != self.user_id
                     or claims.get("is_anonymous") is not False
