@@ -282,7 +282,6 @@ class ProviderQuotaPostgresTests(unittest.TestCase):
             {
                 "DATABASE_URL": cls.migration_url,
                 "MIGRATION_DATABASE_URL": cls.migration_url,
-                "VERVFY_ENVIRONMENT": "staging",
             },
         ):
             command.upgrade(
@@ -332,7 +331,6 @@ class ProviderQuotaPostgresTests(unittest.TestCase):
             {
                 "DATABASE_URL": cls.deletion_migrator_url,
                 "MIGRATION_DATABASE_URL": cls.deletion_migrator_url,
-                "VERVFY_ENVIRONMENT": "staging",
             },
         ):
             command.upgrade(
