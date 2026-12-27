@@ -159,7 +159,10 @@ def _binding(user_id, path, *, legacy_read=False):
         return _validate(session, path, legacy_read=legacy_read)
 
 
-def _client(binding, *, verification_only=False, timeout=None, api_key=None):
+def _client(
+    binding, *, verification_only=False, timeout=None, api_key=None,
+    authorization_token=None,
+):
     require_provider(binding.provider_id)
     try:
         if local_storage_selected():
@@ -176,12 +179,17 @@ def _client(binding, *, verification_only=False, timeout=None, api_key=None):
         raise audio_store.StorageError(
             "Storage settings changed after namespace validation"
         )
+    headers = {
+        **storage_auth_headers(key),
+        "Accept-Encoding": "identity",
+    }
+    if authorization_token is not None:
+        if not isinstance(authorization_token, str) or not authorization_token.strip():
+            raise audio_store.StorageError("Invalid Storage authorization token")
+        headers["Authorization"] = "Bearer " + authorization_token
     return httpx.AsyncClient(
         base_url=binding.endpoint + "/storage/v1",
-        headers={
-            **storage_auth_headers(key),
-            "Accept-Encoding": "identity",
-        },
+        headers=headers,
         timeout=timeout or httpx.Timeout(connect=5, read=10, write=10, pool=5),
         transport=audio_store._transport,
         follow_redirects=False,
@@ -225,13 +233,14 @@ def _run(factory):
 
 
 @asynccontextmanager
-async def _cleanup_network(binding, *, api_key=None):
+async def _cleanup_network(binding, *, api_key=None, authorization_token=None):
     """A cleanup request and its verification must fit inside the 60s SQL lease."""
     client = _client(
         binding,
         verification_only=True,
         timeout=httpx.Timeout(connect=2, read=4, write=4, pool=2),
         api_key=api_key,
+        authorization_token=authorization_token,
     )
     try:
         async with asyncio.timeout(CLEANUP_NETWORK_DEADLINE_SECONDS):
@@ -273,8 +282,12 @@ async def _remote_object_absent(client, binding, path):
     raise audio_store.StorageError("Storage absence verification failed")
 
 
-async def _delete_and_verify(binding, path, *, api_key=None):
-    async with _cleanup_network(binding, api_key=api_key) as client:
+async def _delete_and_verify(
+    binding, path, *, api_key=None, authorization_token=None
+):
+    async with _cleanup_network(
+        binding, api_key=api_key, authorization_token=authorization_token
+    ) as client:
         if await _remote_object_absent(client, binding, path):
             return
 
@@ -313,14 +326,23 @@ async def _delete_and_verify(binding, path, *, api_key=None):
 class SupabaseStorageDeletionAdapter:
     """Exact-path Supabase deleter; deliberately not wired to the disabled worker."""
 
-    def __init__(self, binding, *, api_key=None):
+    def __init__(self, binding, *, api_key=None, authorization_token=None):
         require_provider(binding.provider_id)
         if not isinstance(api_key, str) or not api_key.strip():
             raise audio_store.StorageError(
-                "A dedicated storage cleanup API credential is required"
+                "A non-privileged Supabase project API key is required"
+            )
+        if api_key.startswith("sb_secret_"):
+            raise audio_store.StorageError(
+                "Supabase secret keys must never be used for scoped cleanup"
+            )
+        if not isinstance(authorization_token, str) or not authorization_token.strip():
+            raise audio_store.StorageError(
+                "A dedicated storage cleanup JWT is required"
             )
         self.binding = binding
         self.api_key = api_key
+        self.authorization_token = authorization_token
 
     def delete_if_present(self, path: str) -> None:
         namespace = re.escape(str(self.binding.namespace_id))
@@ -334,7 +356,10 @@ class SupabaseStorageDeletionAdapter:
             raise audio_store.StorageError(
                 "Invalid managed storage object identity"
             )
-        _run(lambda: _delete_and_verify(self.binding, path, api_key=self.api_key))
+        _run(lambda: _delete_and_verify(
+            self.binding, path, api_key=self.api_key,
+            authorization_token=self.authorization_token,
+        ))
 
 def _url(binding, path, *, read=False):
     return (
