@@ -82,6 +82,16 @@ class B2AccountDeletionOutboxPostgresTests(unittest.TestCase):
                 "GRANT SELECT,INSERT,UPDATE,DELETE ON public.alembic_version "
                 "TO vervfy_prod_migrator"
             )
+            # Simulate the separate DBA prerequisite stage. The migrator
+            # itself must not own the lifecycle schema or grant these rights.
+            connection.exec_driver_sql(
+                "GRANT CREATE ON SCHEMA vervfy_storage "
+                "TO vervfy_storage_lifecycle_owner"
+            )
+            connection.exec_driver_sql(
+                "GRANT DELETE ON vervfy_storage.recording_claims "
+                "TO vervfy_storage_lifecycle_owner"
+            )
 
         cls.migrator_engine = sa.create_engine(
             cls.url.set(username="vervfy_prod_migrator")
@@ -99,6 +109,29 @@ class B2AccountDeletionOutboxPostgresTests(unittest.TestCase):
             },
         ):
             command.upgrade(Config(str(ROOT / "alembic.ini")), CHAIN_HEAD)
+
+        # Simulate the DBA postflight: revoke only temporary schema CREATE.
+        # The lifecycle owner retains DELETE on recording_claims.
+        with cls.engine.begin() as connection:
+            connection.exec_driver_sql(
+                "REVOKE CREATE ON SCHEMA vervfy_storage "
+                "FROM vervfy_storage_lifecycle_owner"
+            )
+            privileges = connection.execute(sa.text("""
+                SELECT
+                  has_schema_privilege(
+                    'vervfy_storage_lifecycle_owner','vervfy_storage','CREATE'
+                  ),
+                  has_table_privilege(
+                    'vervfy_storage_lifecycle_owner',
+                    'vervfy_storage.recording_claims','DELETE'
+                  )
+            """)).one()
+            if tuple(privileges) != (False, True):
+                raise AssertionError(
+                    "0057 lifecycle privilege postflight did not match "
+                    "(CREATE=false, DELETE=true)"
+                )
 
         with cls.engine.connect() as connection:
             revision = connection.exec_driver_sql(
