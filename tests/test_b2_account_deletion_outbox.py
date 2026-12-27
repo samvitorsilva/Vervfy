@@ -109,7 +109,11 @@ class B2AccountDeletionOutboxPostgresTests(unittest.TestCase):
         self.connection = self.engine.connect()
         self.addCleanup(self.connection.close)
         self.transaction = self.connection.begin()
-        self.addCleanup(self.transaction.rollback)
+        self.addCleanup(self._rollback_transaction)
+
+    def _rollback_transaction(self):
+        if self.transaction.is_active:
+            self.transaction.rollback()
 
     def _delete_account(self, owner):
         self.connection.exec_driver_sql("SET LOCAL ROLE app_runtime")
