@@ -54,6 +54,7 @@ import google_oauth
 import password_reset
 import staging_guard
 import storage_lifecycle
+from account_deletion_runtime import AccountDeletionRuntime
 import upload_queue
 import connect_gateway
 from account_deletion import delete_account_records as _delete_account_records
@@ -143,10 +144,13 @@ def _load_or_create_secret_key() -> str:
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    deletion_runtime = AccountDeletionRuntime()
     try:
         await run_in_threadpool(startup)
+        deletion_runtime.start()
         yield
     finally:
+        deletion_runtime.stop()
         close_b2_adapter(_app)
         close_audio_store()
 
