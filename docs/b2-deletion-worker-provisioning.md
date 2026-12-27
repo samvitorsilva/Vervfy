@@ -19,9 +19,11 @@ physical-deletion gates closed throughout:
    `scripts/postflight_0057_storage_lifecycle.sql` as the DBA.
 4. Apply
    `supabase/migrations/20261227190147_storage_cleanup_api_permissions.sql`
-   through the Supabase admin migration path. Its preflight requires the 0057
-   B2 gate to exist and verifies it remains closed.
-5. Run `scripts/preflight_0058_storage_cleanup.sql` as `supabase_admin`.
+   from the Supabase SQL Editor or a direct connection as `postgres`. It
+   creates Storage policies through Supabase's supported policy-grant
+   mechanism without assuming or changing `supabase_storage_admin`. Its
+   preflight requires the 0057 B2 gate to exist and verifies it remains closed.
+5. Run `scripts/preflight_0058_storage_cleanup.sql` as `postgres`.
    This temporarily grants the lifecycle owner CREATE on `public` and
    `vervfy_storage`, and verifies the persistent 0046 SET ROLE membership.
    The migration login cannot grant the schema privileges itself.
@@ -31,7 +33,7 @@ physical-deletion gates closed throughout:
    migration and temporary DBA grants before creating the Auth allowlist and
    token hook.
 7. After the 0058 production postflight succeeds, run
-   `scripts/postflight_0058_storage_cleanup.sql` as `supabase_admin` to
+   `scripts/postflight_0058_storage_cleanup.sql` as `postgres` to
    revoke both temporary CREATE grants while preserving the persistent 0046
    SET ROLE membership.
 
