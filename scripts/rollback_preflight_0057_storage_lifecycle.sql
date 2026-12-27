@@ -35,7 +35,6 @@ REVOKE USAGE ON SCHEMA vervfy_storage
     FROM vervfy_prod_migrator;
 REVOKE TRIGGER ON TABLE vervfy_storage.objects
     FROM vervfy_prod_migrator;
-REVOKE vervfy_storage_lifecycle_owner FROM vervfy_prod_migrator;
 
 DO $verify$
 BEGIN
@@ -48,10 +47,18 @@ BEGIN
         'vervfy_prod_migrator','vervfy_storage','USAGE'
     ) OR pg_catalog.has_table_privilege(
         'vervfy_prod_migrator','vervfy_storage.objects','TRIGGER'
-    ) OR pg_catalog.pg_has_role(
-        'vervfy_prod_migrator','vervfy_storage_lifecycle_owner','SET'
     ) THEN
         RAISE EXCEPTION '0057 temporary grants remain after prerequisite rollback';
+    END IF;
+
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_catalog.pg_auth_members
+        WHERE roleid='vervfy_storage_lifecycle_owner'::regrole
+          AND member='vervfy_prod_migrator'::regrole
+          AND grantor='postgres'::regrole
+          AND NOT admin_option AND NOT inherit_option AND set_option
+    ) THEN
+        RAISE EXCEPTION 'Persistent 0046 lifecycle-owner SET membership is missing';
     END IF;
 END
 $verify$;
