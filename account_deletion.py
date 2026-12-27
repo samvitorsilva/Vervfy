@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 import storage_lifecycle
 from db import (
@@ -33,6 +33,16 @@ def delete_account_records(
         )
         if owner_id is None:
             raise HTTPException(status_code=404, detail="Account not found")
+        if session.bind.dialect.name == "postgresql":
+            # recording_claims has no FK to users. Its tenant-bound SECURITY
+            # DEFINER procedure removes titles, artists, durations and hashes;
+            # the B2 trigger below separately snapshots immutable object IDs.
+            session.execute(
+                text(
+                    "SELECT vervfy_storage.delete_account_recording_claims(:owner)"
+                ),
+                {"owner": user_id},
+            )
         # Database triggers queue cleanup in the same transaction.
         # Never physically delete storage objects before commit.
         playlist_ids = select(Playlist.id).where(Playlist.user_id == user_id)
