@@ -178,6 +178,26 @@ class B2AccountDeletionOutboxPostgresTests(unittest.TestCase):
         held = by_id[orphan_held]
         self.assertEqual(held.provider_version_id, None)
         self.assertEqual((held.source_state, held.status), ("held", "held"))
+        # A worker cannot claim success without a timestamp proving that a
+        # separate provider listing verified the exact object is absent.
+        with self.assertRaises(sa.exc.DBAPIError), self.connection.begin_nested():
+            self.connection.execute(
+                sa.text("""
+                    UPDATE vervfy_b2.account_deletion_items
+                    SET status='done' WHERE object_id=:id
+                """),
+                {"id": audio_and_artwork},
+            )
+        # Held allocations have no provider version and cannot enter the
+        # automatic deletion state machine.
+        with self.assertRaises(sa.exc.DBAPIError), self.connection.begin_nested():
+            self.connection.execute(
+                sa.text("""
+                    UPDATE vervfy_b2.account_deletion_items
+                    SET status='pending' WHERE object_id=:id
+                """),
+                {"id": orphan_held},
+            )
         self.assertFalse(
             self.connection.exec_driver_sql(
                 "SELECT EXISTS(SELECT 1 FROM public.users WHERE id='a')"
