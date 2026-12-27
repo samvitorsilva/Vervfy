@@ -133,9 +133,6 @@ class B2AccountDeletionOutboxPostgresTests(unittest.TestCase):
                 "REVOKE TRIGGER ON TABLE vervfy_storage.objects "
                 "FROM vervfy_prod_migrator"
             )
-            connection.exec_driver_sql(
-                "REVOKE vervfy_storage_lifecycle_owner FROM vervfy_prod_migrator"
-            )
             privileges = connection.execute(sa.text("""
                 SELECT
                   has_schema_privilege(
@@ -156,10 +153,10 @@ class B2AccountDeletionOutboxPostgresTests(unittest.TestCase):
                     'vervfy_storage_lifecycle_owner','SET'
                   )
             """)).one()
-            if tuple(privileges) != (False, True, False, False, False):
+            if tuple(privileges) != (False, True, False, False, True):
                 raise AssertionError(
                     "0057 lifecycle privilege postflight did not match "
-                    "(CREATE, DELETE, USAGE, TRIGGER, SET)=(false,true,false,false,false)"
+                    "(CREATE, DELETE, USAGE, TRIGGER, SET)=(false,true,false,false,true)"
                 )
 
         with cls.engine.connect() as connection:
