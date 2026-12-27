@@ -232,14 +232,16 @@ def upgrade():
         WHERE schemaname='storage' AND tablename='objects'
           AND policyname IN (
             'storage_cleanup_worker_select_managed',
-            'storage_cleanup_worker_delete_managed'
+            'storage_cleanup_worker_delete_managed',
+            'storage_cleanup_identity_restrict_all'
           )
     """)).mappings().all()
     by_name = {row.policyname: row for row in policies}
     select_policy = by_name.get("storage_cleanup_worker_select_managed")
     delete_policy = by_name.get("storage_cleanup_worker_delete_managed")
+    restrictive_policy = by_name.get("storage_cleanup_identity_restrict_all")
     if (
-        len(policies) != 2
+        len(policies) != 3
         or select_policy is None
         or select_policy.cmd != "SELECT"
         or "authenticated" not in select_policy.roles
@@ -253,6 +255,13 @@ def upgrade():
         or "vervfy_storage_cleanup_object_delete_allowed" not in delete_policy.qual
         or "allow_only_operation" not in delete_policy.qual
         or "delete_many" not in delete_policy.qual
+        or restrictive_policy is None
+        or restrictive_policy.cmd != "ALL"
+        or restrictive_policy.permissive != "RESTRICTIVE"
+        or "authenticated" not in restrictive_policy.roles
+        or "vervfy_storage_cleanup_object_delete_allowed" not in restrictive_policy.qual
+        or "user_role" not in restrictive_policy.qual
+        or "user_role" not in restrictive_policy.with_check
     ):
         raise RuntimeError("Storage cleanup RLS policies are not operation-scoped")
 
