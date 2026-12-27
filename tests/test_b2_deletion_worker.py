@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -224,6 +225,20 @@ class WorkerProcessingTests(unittest.TestCase):
         self.assertEqual(worker._retry_seconds(1), 30)
         self.assertEqual(worker._retry_seconds(2), 60)
         self.assertLessEqual(worker._retry_seconds(1000), 3600)
+
+    def test_run_forever_returns_when_lifespan_stop_is_requested(self):
+        worker = B2AccountDeletionWorker(FakeEngine(), FakeProvider())
+        stop_event = threading.Event()
+        stop_event.set()
+
+        worker.run_forever(poll_seconds=0.01, stop_event=stop_event)
+
+        self.assertEqual(worker.run_once(), 0)
+
+    def test_run_forever_rejects_unbounded_poll_configuration(self):
+        worker = B2AccountDeletionWorker(FakeEngine(), FakeProvider())
+        with self.assertRaises(ValueError):
+            worker.run_forever(poll_seconds=0)
 
 
 if __name__ == "__main__":
