@@ -818,7 +818,7 @@ export default function AccountSettings({
         confirmation: String(formData.get("confirmation") ?? ""),
       });
       clearCachedLyrics();
-      await clearPrivateArtworkCache();
+      await clearPrivateArtworkCache({ strict: true });
       try {
         await clearOfflineTracks(accountId);
       } catch (reason) {
