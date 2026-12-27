@@ -156,8 +156,8 @@ def load_worker_config(env: Mapping[str, str] | None = None) -> WorkerConfig:
         ca_file=resolved_ca,
         b2_key_id=deletion_key_id,
         b2_application_key=deletion_application_key,
-        batch_size=bounded_int("VERVFY_B2_DELETION_BATCH_SIZE", 5, 1, 50),
-        lease_seconds=bounded_int("VERVFY_B2_DELETION_LEASE_SECONDS", 300, 30, 900),
+        batch_size=bounded_int("VERVFY_B2_DELETION_BATCH_SIZE", 1, 1, 1),
+        lease_seconds=bounded_int("VERVFY_B2_DELETION_LEASE_SECONDS", 600, 600, 900),
         poll_seconds=bounded_int("VERVFY_B2_DELETION_POLL_SECONDS", 30, 5, 300),
     )
 
