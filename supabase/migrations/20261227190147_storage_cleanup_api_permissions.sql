@@ -53,6 +53,9 @@ $preflight$;
 
 GRANT USAGE ON SCHEMA storage TO vervfy_storage_lifecycle_owner;
 GRANT USAGE ON SCHEMA public TO supabase_storage_admin;
+-- Auth does not have public-schema USAGE by default; it must resolve the
+-- configured Postgres custom access-token hook in this schema.
+GRANT USAGE ON SCHEMA public TO supabase_auth_admin;
 -- The Storage helper functions retain their existing PUBLIC EXECUTE grants.
 -- Only schema USAGE is added; the cleanup roles receive no extra Storage helpers.
 GRANT CREATE ON SCHEMA public TO vervfy_storage_lifecycle_owner;
@@ -70,9 +73,10 @@ AS $cleanup$
 DECLARE
     claims jsonb;
 BEGIN
-    -- Storage API connections use authenticator as session_user and set the
-    -- JWT role in request.jwt.claims. Direct SQL logins cannot impersonate this.
-    IF session_user <> 'authenticator' THEN
+    -- Supabase Storage connects as supabase_storage_admin, then applies
+    -- the JWT role for each request. PostgREST's authenticator role is not
+    -- the Storage connection identity.
+    IF session_user <> 'supabase_storage_admin' THEN
         RETURN false;
     END IF;
 
@@ -191,6 +195,11 @@ DO $verify$
 DECLARE
     policy_count integer;
 BEGIN
+    IF NOT pg_catalog.has_schema_privilege(
+        'supabase_auth_admin','public','USAGE'
+    ) THEN
+        RAISE EXCEPTION 'Supabase Auth cannot resolve its public custom access-token hook';
+    END IF;
     IF NOT has_table_privilege('authenticated','storage.objects','SELECT')
        OR NOT has_table_privilege('authenticated','storage.objects','DELETE') THEN
         RAISE EXCEPTION 'Authenticated Storage API role lacks required object permissions';
