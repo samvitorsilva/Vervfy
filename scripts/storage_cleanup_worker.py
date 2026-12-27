@@ -400,6 +400,12 @@ class CleanupWorker:
                 "set VERVFY_PHYSICAL_STORAGE_CLEANUP=1 only after reviewed activation"
             )
 
+        # Refresh/validate the provider identity before leasing work. A token
+        # refresh must never consume the short database cleanup lease.
+        prepare = getattr(self.storage, "prepare", None)
+        if callable(prepare):
+            prepare()
+
         claim = self._claim()
         if claim is None:
             return False
