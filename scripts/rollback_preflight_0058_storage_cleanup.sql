@@ -43,6 +43,12 @@ BEGIN
         RAISE EXCEPTION '0058 temporary grants remain after prerequisite rollback';
     END IF;
 
+    IF NOT pg_catalog.pg_has_role(
+        current_user,'vervfy_storage_lifecycle_owner','SET'
+    ) THEN
+        RAISE EXCEPTION 'Postgres cannot SET ROLE to the lifecycle owner';
+    END IF;
+
     IF NOT EXISTS (
         SELECT 1 FROM pg_catalog.pg_auth_members
         WHERE roleid='vervfy_storage_lifecycle_owner'::regrole
