@@ -137,7 +137,7 @@ def upgrade():
         SET search_path=pg_catalog,pg_temp AS $$
         BEGIN
             PERFORM pg_catalog.pg_advisory_xact_lock(
-                pg_catalog.hashtextextended(NEW.owner, 0x564552564659)
+                pg_catalog.hashtextextended(NEW.owner, 94855734117977)
             );
             PERFORM 1 FROM public.users WHERE id=NEW.owner;
             IF NOT FOUND THEN
@@ -154,7 +154,7 @@ def upgrade():
         DECLARE request_id uuid;
         BEGIN
             PERFORM pg_catalog.pg_advisory_xact_lock(
-                pg_catalog.hashtextextended(OLD.id, 0x564552564659)
+                pg_catalog.hashtextextended(OLD.id, 94855734117977)
             );
             IF NOT EXISTS(
                 SELECT 1 FROM vervfy_b2.objects WHERE owner=OLD.id
