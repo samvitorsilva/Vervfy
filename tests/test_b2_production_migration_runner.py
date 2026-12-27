@@ -658,7 +658,7 @@ class B2ProductionMigrationPostgresTests(unittest.TestCase):
 
 
 
-class B2AccountDeletionPostgresTests(unittest.TestCase):
+class TestB2AccountDeletionPostgres(unittest.TestCase):
     """Run 0057 against a disposable full-chain database and synthetic accounts."""
 
     migration_target = "0056_managed_storage_cleanup_gate"
