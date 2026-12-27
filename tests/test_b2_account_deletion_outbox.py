@@ -671,6 +671,32 @@ class B2AccountDeletionOutboxPostgresTests(unittest.TestCase):
                 ).scalar_one()
             )
 
+    def test_gate_can_only_be_changed_by_migration_login(self):
+        # The dedicated migration login is the only principal allowed to
+        # activate the gate; the worker and application role cannot do so.
+        with self.migrator_engine.begin() as connection:
+            self.assertTrue(
+                connection.exec_driver_sql(
+                    "SELECT vervfy_b2.set_account_deletion_enabled(true)"
+                ).scalar_one()
+            )
+            self.assertTrue(
+                connection.exec_driver_sql(
+                    "SELECT enabled FROM vervfy_b2.account_deletion_gate WHERE singleton"
+                ).scalar_one()
+            )
+            self.assertFalse(
+                connection.exec_driver_sql(
+                    "SELECT vervfy_b2.set_account_deletion_enabled(false)"
+                ).scalar_one()
+            )
+
+        with self.assertRaises(sa.exc.DBAPIError), self.connection.begin_nested():
+            self.connection.exec_driver_sql("SET LOCAL ROLE b2_deletion_worker")
+            self.connection.exec_driver_sql(
+                "SELECT vervfy_b2.set_account_deletion_enabled(true)"
+            )
+
     def test_gate_stays_closed_and_worker_has_no_direct_table_access(self):
         self.assertFalse(
             self.connection.exec_driver_sql("""

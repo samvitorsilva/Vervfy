@@ -159,10 +159,36 @@ def upgrade():
     op.execute("""
         CREATE TABLE vervfy_b2.account_deletion_gate (
             singleton boolean PRIMARY KEY DEFAULT true CHECK(singleton),
-            enabled boolean NOT NULL DEFAULT false CHECK(enabled=false)
+            enabled boolean NOT NULL DEFAULT false
         )
     """)
     op.execute("INSERT INTO vervfy_b2.account_deletion_gate(singleton,enabled) VALUES(true,false)")
+    op.execute("""
+        CREATE FUNCTION vervfy_b2.set_account_deletion_enabled(p_enabled boolean)
+        RETURNS boolean LANGUAGE plpgsql VOLATILE SECURITY DEFINER
+        SET search_path=pg_catalog,pg_temp AS $b2$
+        BEGIN
+            IF session_user<>'vervfy_prod_migrator' OR p_enabled IS NULL THEN
+                RAISE EXCEPTION 'B2 deletion activation requires the migration login'
+                    USING ERRCODE='42501';
+            END IF;
+            UPDATE vervfy_b2.account_deletion_gate
+               SET enabled=p_enabled WHERE singleton;
+            IF NOT FOUND THEN
+                RAISE EXCEPTION 'B2 account deletion gate is missing'
+                    USING ERRCODE='55000';
+            END IF;
+            RETURN p_enabled;
+        END
+        $b2$
+    """)
+    op.execute(
+        "REVOKE ALL ON FUNCTION vervfy_b2.set_account_deletion_enabled(boolean) FROM PUBLIC"
+    )
+    op.execute(
+        "GRANT EXECUTE ON FUNCTION vervfy_b2.set_account_deletion_enabled(boolean) "
+        "TO vervfy_prod_migrator"
+    )
     op.execute("""
         CREATE TABLE vervfy_b2.account_deletion_requests (
             id uuid PRIMARY KEY DEFAULT pg_catalog.gen_random_uuid(),
@@ -764,6 +790,18 @@ def upgrade():
     """), {"worker": WORKER}).scalar_one()
     if not worker_functions_ok:
         raise RuntimeError("0057 B2 worker function grants are incomplete")
+
+    activation_access_ok = bind.execute(sa.text("""
+        SELECT
+          has_function_privilege(:migrator,
+            'vervfy_b2.set_account_deletion_enabled(boolean)','EXECUTE')
+          AND NOT has_function_privilege(:worker,
+            'vervfy_b2.set_account_deletion_enabled(boolean)','EXECUTE')
+          AND NOT has_function_privilege('app_runtime',
+            'vervfy_b2.set_account_deletion_enabled(boolean)','EXECUTE')
+    """), {"migrator": MIGRATOR, "worker": WORKER}).scalar_one()
+    if not activation_access_ok:
+        raise RuntimeError("0057 B2 gate activation is not restricted to the migration login")
 
 
 def downgrade():

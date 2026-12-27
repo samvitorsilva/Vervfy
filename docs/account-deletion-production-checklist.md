@@ -37,10 +37,10 @@ Physical production deletion remains disabled:
   immutable namespace flag remains `physical_cleanup_enabled=false`; its
   constraint and binding are not changed. Only `vervfy_prod_migrator` can
   toggle the separate gate.
-- Migration 0056 has passed the isolated PostgreSQL migration and ACL tests,
-  but it has **not** been applied to production. The gate has not been opened,
-  the worker has not been deployed or run, and no production object has been
-  physically deleted.
+- Production is currently at migration 0056. Its separate cleanup gate
+  is installed and remains closed. The dedicated Supabase cleanup worker has
+  not been deployed or run, and no automated production object deletion has
+  been performed.
 - `audio_store.delete`, `delete_quietly`, and nonempty `delete_many` remain
   fail-closed. Legacy and unverified objects remain held for review.
 
