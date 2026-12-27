@@ -39,7 +39,8 @@ BEGIN
         WHERE schemaname='storage' AND tablename='objects'
           AND policyname IN (
             'storage_cleanup_worker_select_managed',
-            'storage_cleanup_worker_delete_managed'
+            'storage_cleanup_worker_delete_managed',
+            'storage_cleanup_identity_restrict_all'
           )
     ) THEN
         RAISE EXCEPTION 'Cleanup Storage policy names already exist; inspect before migration';
@@ -169,6 +170,21 @@ USING (
     AND public.vervfy_storage_cleanup_object_delete_allowed(bucket_id,name)
 );
 
+CREATE POLICY storage_cleanup_identity_restrict_all
+ON storage.objects
+AS RESTRICTIVE
+FOR ALL
+TO authenticated
+USING (
+    (NULLIF(current_setting('request.jwt.claims',true),'')::jsonb->>'user_role')
+        IS DISTINCT FROM 'storage_cleanup_worker'
+    OR public.vervfy_storage_cleanup_object_delete_allowed(bucket_id,name)
+)
+WITH CHECK (
+    (NULLIF(current_setting('request.jwt.claims',true),'')::jsonb->>'user_role')
+        IS DISTINCT FROM 'storage_cleanup_worker'
+);
+
 RESET ROLE;
 
 DO $verify$
@@ -198,8 +214,16 @@ BEGIN
          AND qual ILIKE '%vervfy_storage_cleanup_object_delete_allowed%'
          AND qual ILIKE '%allow_only_operation%'
          AND qual ILIKE '%delete_many%')
+        OR
+        (policyname='storage_cleanup_identity_restrict_all'
+         AND cmd='ALL'
+         AND permissive='RESTRICTIVE'
+         AND roles::text[] @> ARRAY['authenticated']::text[]
+         AND qual ILIKE '%vervfy_storage_cleanup_object_delete_allowed%'
+         AND qual ILIKE '%user_role%'
+         AND with_check ILIKE '%user_role%')
       );
-    IF policy_count <> 2 THEN
+    IF policy_count <> 3 THEN
         RAISE EXCEPTION 'Scoped cleanup SELECT/DELETE policies failed verification';
     END IF;
     IF (SELECT enabled FROM vervfy_storage.cleanup_gate WHERE singleton) IS DISTINCT FROM false THEN
