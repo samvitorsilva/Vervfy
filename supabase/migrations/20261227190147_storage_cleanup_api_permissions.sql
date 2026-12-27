@@ -44,20 +44,20 @@ BEGIN
     ) THEN
         RAISE EXCEPTION 'Cleanup Storage policy names already exist; inspect before migration';
     END IF;
-    IF to_regprocedure('vervfy_storage.cleanup_object_delete_allowed(text,text)') IS NOT NULL THEN
+    IF to_regprocedure('public.vervfy_storage_cleanup_object_delete_allowed(text,text)') IS NOT NULL THEN
         RAISE EXCEPTION 'Cleanup Storage authorization helper already exists; inspect before migration';
     END IF;
 END
 $preflight$;
 
 GRANT USAGE ON SCHEMA storage TO vervfy_storage_lifecycle_owner, storage_cleanup_worker;
-GRANT USAGE ON SCHEMA vervfy_storage TO supabase_storage_admin;
+GRANT USAGE ON SCHEMA public TO storage_cleanup_worker, supabase_storage_admin;
 -- The Storage helper functions retain their existing PUBLIC EXECUTE grants.
 -- Only schema USAGE is added; the cleanup roles receive no extra Storage helpers.
-GRANT CREATE ON SCHEMA vervfy_storage TO vervfy_storage_lifecycle_owner;
+GRANT CREATE ON SCHEMA public TO vervfy_storage_lifecycle_owner;
 SET ROLE vervfy_storage_lifecycle_owner;
 
-CREATE FUNCTION vervfy_storage.cleanup_object_delete_allowed(
+CREATE FUNCTION public.vervfy_storage_cleanup_object_delete_allowed(
     p_bucket_id text,
     p_name text
 ) RETURNS boolean
@@ -129,12 +129,12 @@ BEGIN
 END
 $cleanup$;
 
-REVOKE ALL ON FUNCTION vervfy_storage.cleanup_object_delete_allowed(text,text) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION vervfy_storage.cleanup_object_delete_allowed(text,text)
+REVOKE ALL ON FUNCTION public.vervfy_storage_cleanup_object_delete_allowed(text,text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.vervfy_storage_cleanup_object_delete_allowed(text,text)
     TO storage_cleanup_worker, supabase_storage_admin;
 
 RESET ROLE;
-REVOKE CREATE ON SCHEMA vervfy_storage FROM vervfy_storage_lifecycle_owner;
+REVOKE CREATE ON SCHEMA public FROM vervfy_storage_lifecycle_owner;
 
 -- The API role may assume the restricted role only for this request. It does
 -- not inherit its privileges for ordinary API work.
@@ -157,7 +157,7 @@ USING (
         'object.delete_many',
         'object.get_authenticated_info'
     ]::text[])
-    AND vervfy_storage.cleanup_object_delete_allowed(bucket_id,name)
+    AND public.vervfy_storage_cleanup_object_delete_allowed(bucket_id,name)
 );
 
 CREATE POLICY storage_cleanup_worker_delete_managed
