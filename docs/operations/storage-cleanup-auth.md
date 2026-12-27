@@ -8,19 +8,20 @@ secret.
 
 1. Apply Alembic `0057_b2_account_deletion_outbox`.
 2. Apply the tracked Supabase migration
-   `20261227190147_storage_cleanup_api_permissions` through an execution path
-   running as `supabase_admin`. The ordinary `postgres` login cannot assume
-   `supabase_storage_admin`, which owns `storage.objects`; this migration
-   deliberately refuses to run under the wrong role. It grants
-   `supabase_auth_admin` the schema USAGE required to resolve the Auth hook.
-3. Run `scripts/preflight_0058_storage_cleanup.sql` as `supabase_admin`.
+   `20261227190147_storage_cleanup_api_permissions` from the Supabase SQL
+   Editor or a direct connection as `postgres`. It uses Supabase's supported
+   policy-grant mechanism to create policies on `storage.objects` without
+   assuming or changing the managed `supabase_storage_admin` role. It also
+   grants `supabase_auth_admin` the schema USAGE required to resolve the Auth
+   hook.
+3. Run `scripts/preflight_0058_storage_cleanup.sql` as `postgres`.
    It requires exact Alembic 0057, confirms both physical deletion gates are
    closed, and temporarily grants CREATE on `public` and `vervfy_storage`.
    It verifies the persistent 0046 SET ROLE membership without changing it.
 4. Apply Alembic `0058_storage_cleanup_api_permissions` using the direct
    `vervfy_prod_migrator` login. Its preflight verifies those DBA grants.
 5. After the production migration runner succeeds, run
-   `scripts/postflight_0058_storage_cleanup.sql` as `supabase_admin`.
+   `scripts/postflight_0058_storage_cleanup.sql` as `postgres`.
    It revokes both temporary CREATE grants and verifies they are absent,
    while preserving the persistent 0046 SET ROLE membership.
 6. In Supabase Dashboard, open **Authentication → Hooks → Custom Access Token**.
