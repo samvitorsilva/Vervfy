@@ -105,8 +105,7 @@ class B2AccountDeletionOutboxPostgresTests(unittest.TestCase):
             {
                 "DATABASE_URL": migration_url,
                 "MIGRATION_DATABASE_URL": migration_url,
-                "VERVFY_ENVIRONMENT": "staging",
-            },
+                            },
         ):
             command.upgrade(Config(str(ROOT / "alembic.ini")), CHAIN_HEAD)
 
