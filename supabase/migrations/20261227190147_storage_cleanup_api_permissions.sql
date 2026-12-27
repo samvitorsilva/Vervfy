@@ -19,7 +19,7 @@ BEGIN
         RAISE EXCEPTION 'Restricted cleanup roles are missing or over-privileged';
     END IF;
     IF NOT pg_catalog.pg_has_role(current_user,'vervfy_storage_lifecycle_owner','SET') THEN
-        RAISE EXCEPTION 'postgres cannot assume the lifecycle owner role';
+        RAISE EXCEPTION 'Supabase admin cannot assume the lifecycle owner role';
     END IF;
     IF NOT EXISTS (
         SELECT 1 FROM pg_catalog.pg_class
@@ -30,7 +30,8 @@ BEGIN
     IF to_regclass('vervfy_storage.cleanup_jobs') IS NULL
        OR to_regclass('vervfy_storage.cleanup_gate') IS NULL
        OR to_regclass('vervfy_storage.namespaces') IS NULL
-       OR to_regclass('vervfy_storage.objects') IS NULL THEN
+       OR to_regclass('vervfy_storage.objects') IS NULL
+       OR to_regclass('vervfy_b2.account_deletion_gate') IS NULL THEN
         RAISE EXCEPTION 'Apply Vervfy Alembic cleanup migrations before Storage permissions';
     END IF;
     IF EXISTS (
@@ -50,6 +51,7 @@ END
 $preflight$;
 
 GRANT USAGE ON SCHEMA storage TO vervfy_storage_lifecycle_owner, storage_cleanup_worker;
+GRANT USAGE ON SCHEMA vervfy_storage TO supabase_storage_admin;
 -- The Storage helper functions retain their existing PUBLIC EXECUTE grants.
 -- Only schema USAGE is added; the cleanup roles receive no extra Storage helpers.
 GRANT CREATE ON SCHEMA vervfy_storage TO vervfy_storage_lifecycle_owner;
@@ -129,7 +131,7 @@ $cleanup$;
 
 REVOKE ALL ON FUNCTION vervfy_storage.cleanup_object_delete_allowed(text,text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION vervfy_storage.cleanup_object_delete_allowed(text,text)
-    TO storage_cleanup_worker;
+    TO storage_cleanup_worker, supabase_storage_admin;
 
 RESET ROLE;
 REVOKE CREATE ON SCHEMA vervfy_storage FROM vervfy_storage_lifecycle_owner;
