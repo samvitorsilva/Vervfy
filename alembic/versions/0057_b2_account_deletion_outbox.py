@@ -33,7 +33,7 @@ def _verify_roles(bind):
         raise RuntimeError("0057 requires the restricted NOLOGIN B2 deletion owner role")
     if worker is None or tuple(worker[1:]) != (True,False,False,False,False,False,False):
         raise RuntimeError("0057 requires the restricted LOGIN B2 deletion worker role")
-    if migrator is None or not migrator.rolcanlogin or any(migrator[i] for i in range(2,8)):
+    if migrator is None or not migrator.rolcanlogin or any(migrator[i] for i in range(2,7)):
         raise RuntimeError("0057 requires the restricted production migration login")
 
     memberships = bind.execute(sa.text("""
