@@ -19,6 +19,10 @@ Physical production deletion remains disabled:
   `work/account-deletion-clean-port`; neither 0057 nor 0058 is production-authorized,
   no B2 deletion worker is deployed, and the B2 deletion gate remains closed.
   Existing account deletion must not be described as physically removing B2 audio.
+- B2 worker credential and role setup is documented in
+  `docs/b2-deletion-worker-provisioning.md`. It is a preparation guide only;
+  no production role, B2 key, or Render secret has been provisioned by this work.
+  The worker now claims one object at a time and requires a 600–900 second lease.
 - Account deletion now has a tenant-scoped cleanup step for
   `vervfy_storage.recording_claims`, a table without a user foreign key. The
   procedure removes its title, artist, duration, and content-hash metadata in
