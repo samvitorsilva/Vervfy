@@ -86,21 +86,27 @@ class B2TransferMigrationPostgresTests(unittest.TestCase):
         cls.migration_url = cls.url.set(username="migration_owner").render_as_string(hide_password=False)
 
     def wrapped(self, connection):
-        import server
-
-        class FixedDate(datetime):
-            @classmethod
-            def now(cls, tz=None):
-                return cls(2026, 12, 3, 12, tzinfo=UTC)
-
-        @contextmanager
-        def tenant(actor):
-            connection.execute(sa.text("SELECT set_config('app.current_user_id',:actor,true)"), {"actor": actor})
-            with Session(bind=connection, join_transaction_mode="create_savepoint") as session:
-                yield session
-
-        with patch.object(server, "tenant_session", tenant), patch.object(server, "datetime", FixedDate):
-            return {actor: server._listening_summary(actor) for actor in ("a", "b")}
+        # Baseline revisions predate listened_seconds (revision 0055).
+        year_start = datetime(2026, 1, 1, tzinfo=UTC).timestamp()
+        year_end = datetime(2027, 1, 1, tzinfo=UTC).timestamp()
+        result = {}
+        for actor in ("a", "b"):
+            connection.execute(
+                sa.text("SELECT set_config('app.current_user_id', :actor, true)"),
+                {"actor": actor},
+            )
+            count = connection.execute(
+                sa.text("""
+                    SELECT count(*)
+                    FROM track_listens
+                    WHERE user_id = :actor
+                      AND played_at >= :year_start
+                      AND played_at < :year_end
+                """),
+                {"actor": actor, "year_start": year_start, "year_end": year_end},
+            ).scalar_one()
+            result[actor] = {"year": {"playCount": count}}
+        return result
 
     def test_upgrade_preserves_accounts_wrapped_artwork_mappings_and_held_bytes(self):
         with self.migrator.connect() as c, patch.dict(os.environ, {"DATABASE_URL": self.migration_url}):

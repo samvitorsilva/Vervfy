@@ -7,13 +7,14 @@ import test_staging_migrations as staging
 
 
 class Storage0028To0031Rehearsal(unittest.TestCase):
+    migration_target = "0031_cleanup_retry_limits"
     @classmethod
     def setUpClass(cls):
         original_upgrade = staging.command.upgrade
         cls.boundary_verified = False
 
         def intercepted_upgrade(config, revision, *args, **kwargs):
-            if revision != "head":
+            if revision != "0031_cleanup_retry_limits":
                 return original_upgrade(config, revision, *args, **kwargs)
 
             # Existing setup has inserted synthetic account data.
@@ -37,7 +38,15 @@ class Storage0028To0031Rehearsal(unittest.TestCase):
                 config, "0031_cleanup_retry_limits", *args, **kwargs
             )
 
-        with patch.object(staging.command, "upgrade", intercepted_upgrade):
+        with (
+            patch.object(staging.command, "upgrade", intercepted_upgrade),
+            patch.object(
+                staging.StagingPostgresTests,
+                "migration_target",
+                "0031_cleanup_retry_limits",
+                create=True,
+            ),
+        ):
             staging.StagingPostgresTests.setUpClass()
 
         cls.engine = staging.StagingPostgresTests.engine

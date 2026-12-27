@@ -49,6 +49,7 @@ from storage_stale_audio import (
 
 
 class ProductionPreparationTests(unittest.TestCase):
+    migration_target = "0033_cleanup_claims_disabled"
     account_snapshot = staticmethod(fixtures.StagingPostgresTests.account_snapshot)
 
     @classmethod
@@ -56,7 +57,7 @@ class ProductionPreparationTests(unittest.TestCase):
         original_upgrade = command.upgrade
 
         def pre_0034_upgrade(config, revision, *args, **kwargs):
-            if revision != "head":
+            if revision != "0033_cleanup_claims_disabled":
                 return original_upgrade(config, revision, *args, **kwargs)
             original_upgrade(config, "0028_webauthn_enrollment", *args, **kwargs)
             with cls.engine.begin() as connection:
@@ -103,7 +104,14 @@ class ProductionPreparationTests(unittest.TestCase):
     def _seed_namespace_ledger_and_acl_drift(cls):
         with cls.engine.begin() as connection:
             for role in ("anon", "authenticated", "service_role"):
-                connection.exec_driver_sql(f"CREATE ROLE {role} NOLOGIN")
+                exists = connection.exec_driver_sql(
+                    "SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = %s",
+                    (role,),
+                ).scalar()
+                if not exists:
+                    connection.exec_driver_sql(
+                        f'CREATE ROLE "{role}" NOLOGIN'
+                    )
             connection.exec_driver_sql("""
                 INSERT INTO vervfy_storage.namespaces VALUES
                 (1,'31daf7cc-8563-411f-94c7-944d607d1ef1','production',

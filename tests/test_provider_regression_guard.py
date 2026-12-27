@@ -47,6 +47,7 @@ ALLOWED_EXTERNAL_HOSTS = {
     "fonts.googleapis.com",
     "fonts.gstatic.com",
     "github.com",
+    "eu.i.posthog.com",  # Reviewed EU PostHog analytics endpoint.
     "oauth2.googleapis.com",
     "jairproducoes.com.br",
     "kaimalachi.com",

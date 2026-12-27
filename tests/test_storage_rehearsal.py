@@ -95,7 +95,7 @@ class PopulatedRehearsalTests(unittest.TestCase):
         cls.engine.dispose()
         cls.url = sa.URL.create(
             "postgresql+psycopg",
-            username="test_admin",
+            username="supabase_admin",
             host="127.0.0.1",
             port=port,
             database="postgres",

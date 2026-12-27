@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import LegalDocument from "@/components/legal-document";
 import { useLanguage } from "@/lib/i18n";
 
@@ -15,7 +16,7 @@ export default function TermsContent() {
           <a href="mailto:vervfy.dev@proton.me">vervfy.dev@proton.me</a>.
         </p>
         <p>
-          <a href="/privacy">{t("Privacy Policy")}</a>{" "}
+          <Link href="/privacy">{t("Privacy Policy")}</Link>{" "}
           {t("explains what information Vervfy handles, how to make a privacy request, and how account deletion works.")}
         </p>
       </section>
