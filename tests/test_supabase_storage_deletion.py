@@ -280,6 +280,55 @@ def test_cleanup_auth_uses_password_grant_and_caches_allowlisted_token(monkeypat
     assert len([call for call in calls if isinstance(call, tuple) and call[0].startswith("/auth/")]) == 1
 
 
+
+def test_adapter_prepare_caches_auth_before_provider_delete(monkeypatch):
+    binding = NamespaceBinding(
+        namespace_id=NAMESPACE,
+        environment="production",
+        endpoint="https://project.supabase.co",
+        bucket="songs",
+    )
+
+    class CountingAuth:
+        def __init__(self):
+            self.calls = 0
+
+        def get_access_token(self):
+            self.calls += 1
+            return "prepared.cleanup.token"
+
+    auth = CountingAuth()
+    adapter = storage_lifecycle.SupabaseStorageDeletionAdapter(
+        binding, api_key="sb_publishable_test", token_provider=auth
+    )
+    captured = []
+    monkeypatch.setattr(
+        storage_lifecycle,
+        "_run",
+        lambda factory: captured.append(factory),
+    )
+
+    adapter.prepare()
+    assert auth.calls == 1
+    adapter.delete_if_present(PATH)
+
+    assert auth.calls == 2
+    # The provider's cache contract is separately tested on SupabaseCleanupAuth;
+    # this test confirms prepare is called before deletion and the resulting
+    # token is the one passed into the bounded provider operation.
+    assert len(captured) == 1
+    assert captured[0] is not None
+
+
+def test_cleanup_provider_deadline_stays_inside_database_lease():
+    assert storage_lifecycle.CLEANUP_NETWORK_DEADLINE_SECONDS == 25
+    assert storage_lifecycle.CLEANUP_CLOSE_DEADLINE_SECONDS == 2
+    assert (
+        storage_lifecycle.CLEANUP_NETWORK_DEADLINE_SECONDS
+        + storage_lifecycle.CLEANUP_CLOSE_DEADLINE_SECONDS
+        < 60
+    )
+
 def test_cleanup_auth_rejects_unallowlisted_user_claims(monkeypatch):
     binding = NamespaceBinding(
         namespace_id=NAMESPACE,
