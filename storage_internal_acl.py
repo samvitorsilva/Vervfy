@@ -37,6 +37,7 @@ ACL_CHECK_REVISIONS = SUPPORTED_REVISIONS | {
     "0054_b2_track_lookup_requires_live_track",
     "0055_listening_duration",
     "0056_managed_storage_cleanup_gate",
+    "0057_b2_account_deletion_outbox",
 }
 TARGETS = {
     "alembic_version": (),
