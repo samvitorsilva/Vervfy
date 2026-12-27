@@ -332,6 +332,10 @@ class SupabaseCleanupAuth:
     def __init__(self, binding, *, api_key, email, password, user_id):
         self.binding = binding
         self.api_key = api_key
+        if not isinstance(email, str) or not email.strip():
+            raise audio_store.StorageError("Cleanup Auth email is required")
+        if not isinstance(password, str) or not password:
+            raise audio_store.StorageError("Cleanup Auth password is required")
         self.email = email
         self.password = password
         try:
@@ -364,6 +368,8 @@ class SupabaseCleanupAuth:
                     raise ValueError("Auth rejected cleanup login")
                 payload = response.json()
                 token = payload["access_token"]
+                if not isinstance(token, str):
+                    raise ValueError("Invalid access token")
                 parts = token.split(".")
                 if len(parts) != 3:
                     raise ValueError("Invalid access token")
