@@ -804,7 +804,10 @@ class B2PostgresTests(unittest.TestCase):
                 "MIGRATION_DATABASE_URL": cls.migration_url,
             },
         ):
-            command.upgrade(Config(str(fixtures.ROOT / "alembic.ini")), "head")
+            command.upgrade(
+                Config(str(fixtures.ROOT / "alembic.ini")),
+                "0056_managed_storage_cleanup_gate",
+            )
         with cls.private.connect() as c:
             cls.policy_default_disabled = not c.exec_driver_sql(
                 "SELECT enabled FROM vervfy_b2.policy WHERE id=1"
