@@ -627,6 +627,42 @@ def upgrade():
         f"TO {LIFECYCLE_OWNER}"
     )
     op.execute("""
+        CREATE FUNCTION vervfy_storage.queue_account_storage_cleanup(
+            p_owner text
+        ) RETURNS integer
+        LANGUAGE plpgsql VOLATILE SECURITY DEFINER
+        SET search_path=pg_catalog,pg_temp AS $
+        DECLARE actor text:=current_setting('app.current_user_id',true);
+                queued_count integer;
+        BEGIN
+            IF actor IS NULL OR p_owner IS DISTINCT FROM actor THEN
+                RAISE EXCEPTION 'Account storage cleanup denied'
+                    USING ERRCODE='42501';
+            END IF;
+            INSERT INTO vervfy_storage.cleanup_jobs(
+                object_id,requested_by,state
+            )
+            SELECT id,actor,
+                   CASE WHEN classification='legacy'
+                          OR state IN ('reserved','uploading','hold')
+                        THEN 'held' ELSE 'pending' END
+              FROM vervfy_storage.objects
+             WHERE tenant_id=actor
+            ON CONFLICT(object_id) DO NOTHING;
+            GET DIAGNOSTICS queued_count=ROW_COUNT;
+            RETURN queued_count;
+        END
+        $
+    """)
+    op.execute(
+        "REVOKE ALL ON FUNCTION "
+        "vervfy_storage.queue_account_storage_cleanup(text) FROM PUBLIC"
+    )
+    op.execute(
+        "GRANT EXECUTE ON FUNCTION "
+        "vervfy_storage.queue_account_storage_cleanup(text) TO app_runtime"
+    )
+    op.execute("""
         CREATE FUNCTION vervfy_storage.delete_account_recording_claims(
             p_owner text
         ) RETURNS integer
