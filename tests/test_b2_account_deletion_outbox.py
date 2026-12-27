@@ -1,0 +1,250 @@
+"""Disposable PostgreSQL coverage for the B2 account-deletion outbox."""
+
+from __future__ import annotations
+
+import os
+import unittest
+import uuid
+from pathlib import Path
+from unittest.mock import patch
+
+import sqlalchemy as sa
+from alembic import command
+from alembic.config import Config
+
+ROOT = Path(__file__).resolve().parents[1]
+CHAIN_HEAD = "0057_b2_account_deletion_outbox"
+
+import sys
+sys.path.insert(0, str(ROOT / "tests"))
+import test_staging_migrations as fixtures
+
+
+class B2AccountDeletionOutboxPostgresTests(unittest.TestCase):
+    """Run 0057 as its intended login against an isolated PostgreSQL cluster."""
+
+    migration_target = "head"
+
+    @classmethod
+    def setUpClass(cls):
+        fixtures.StagingPostgresTests.setUpClass.__func__(cls)
+
+        # The shared staging fixture provisions the same non-login migration
+        # placeholder used by earlier migrations. Convert it only inside this
+        # disposable cluster to the direct login/ownership contract required
+        # by 0057. Production roles are never touched.
+        with cls.engine.begin() as connection:
+            connection.exec_driver_sql("""
+                CREATE ROLE vervfy_b2_deletion_owner NOLOGIN NOINHERIT
+                    NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION
+            """)
+            connection.exec_driver_sql("""
+                CREATE ROLE b2_deletion_worker LOGIN NOINHERIT
+                    NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION
+            """)
+            connection.exec_driver_sql("""
+                ALTER ROLE vervfy_prod_migrator LOGIN NOINHERIT
+                    NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION
+            """)
+            connection.exec_driver_sql("""
+                GRANT vervfy_b2_deletion_owner TO vervfy_prod_migrator
+                    WITH ADMIN FALSE, INHERIT FALSE, SET TRUE
+            """)
+            connection.exec_driver_sql(
+                "GRANT USAGE ON SCHEMA public TO vervfy_b2_deletion_owner, "
+                "vervfy_prod_migrator"
+            )
+            connection.exec_driver_sql(
+                "ALTER SCHEMA vervfy_b2 OWNER TO vervfy_prod_migrator"
+            )
+            for table in ("objects", "track_objects", "artwork_objects"):
+                connection.exec_driver_sql(
+                    f"ALTER TABLE vervfy_b2.{table} OWNER TO vervfy_prod_migrator"
+                )
+            connection.exec_driver_sql(
+                "ALTER TABLE public.users OWNER TO vervfy_prod_migrator"
+            )
+            connection.exec_driver_sql(
+                "GRANT SELECT,INSERT,UPDATE,DELETE ON public.alembic_version "
+                "TO vervfy_prod_migrator"
+            )
+
+        cls.migrator_engine = sa.create_engine(
+            cls.url.set(username="vervfy_prod_migrator")
+        )
+        cls.addClassCleanup(cls.migrator_engine.dispose)
+        migration_url = cls.url.set(
+            username="vervfy_prod_migrator"
+        ).render_as_string(hide_password=False)
+        with patch.dict(
+            os.environ,
+            {
+                "DATABASE_URL": migration_url,
+                "MIGRATION_DATABASE_URL": migration_url,
+                "VERVFY_ENVIRONMENT": "staging",
+            },
+        ):
+            command.upgrade(Config(str(ROOT / "alembic.ini")), CHAIN_HEAD)
+
+        with cls.engine.connect() as connection:
+            revision = connection.exec_driver_sql(
+                "SELECT version_num FROM public.alembic_version"
+            ).scalar_one()
+            if revision != CHAIN_HEAD:
+                raise AssertionError(f"Expected {CHAIN_HEAD}, got {revision}")
+
+    def setUp(self):
+        self.connection = self.engine.connect()
+        self.addCleanup(self.connection.close)
+        self.transaction = self.connection.begin()
+        self.addCleanup(self.transaction.rollback)
+
+    def _insert_object(self, object_id, *, state="ready", version="b2-version-1"):
+        self.connection.execute(
+            sa.text("""
+                INSERT INTO vervfy_b2.objects(
+                    id,owner,size,digest,state,version,content_type
+                ) VALUES (
+                    :id,'a',1024,:digest,:state,:version,'audio/mpeg'
+                )
+            """),
+            {
+                "id": object_id,
+                "digest": "a" * 64,
+                "state": state,
+                "version": version if state == "ready" else None,
+            },
+        )
+
+    def test_delete_snapshots_audio_artwork_orphans_and_held_objects_once(self):
+        audio_and_artwork = uuid.uuid4()
+        orphan_held = uuid.uuid4()
+        self._insert_object(audio_and_artwork)
+        self._insert_object(orphan_held, state="held", version=None)
+        self.connection.execute(
+            sa.text("""
+                INSERT INTO vervfy_b2.track_objects(owner,track_id,object_id)
+                VALUES ('a','embedded',:id)
+            """),
+            {"id": audio_and_artwork},
+        )
+        self.connection.execute(
+            sa.text("""
+                INSERT INTO vervfy_b2.artwork_objects(owner,track_id,object_id)
+                VALUES ('a','embedded',:id)
+            """),
+            {"id": audio_and_artwork},
+        )
+        # A NULL artwork tombstone is history, not a provider object.
+        self.connection.exec_driver_sql("""
+            INSERT INTO vervfy_b2.artwork_objects(owner,track_id,object_id)
+            VALUES ('a','embedded',NULL)
+        """)
+
+        self.connection.exec_driver_sql("DELETE FROM public.users WHERE id='a'")
+
+        request = self.connection.execute(
+            sa.text("""
+                SELECT id,status FROM vervfy_b2.account_deletion_requests
+                WHERE owner='a'
+            """)
+        ).one()
+        self.assertEqual(request.status, "pending")
+        items = self.connection.execute(
+            sa.text("""
+                SELECT object_id,object_key,provider_version_id,source_state,status
+                FROM vervfy_b2.account_deletion_items
+                WHERE request_id=:request_id ORDER BY object_id
+            """),
+            {"request_id": request.id},
+        ).all()
+        self.assertEqual(len(items), 2)
+        by_id = {row.object_id: row for row in items}
+        ready = by_id[audio_and_artwork]
+        self.assertEqual(ready.object_key, f"media/{audio_and_artwork}")
+        self.assertEqual(ready.provider_version_id, "b2-version-1")
+        self.assertEqual((ready.source_state, ready.status), ("ready", "pending"))
+        held = by_id[orphan_held]
+        self.assertEqual(held.provider_version_id, None)
+        self.assertEqual((held.source_state, held.status), ("held", "held"))
+        self.assertFalse(
+            self.connection.exec_driver_sql(
+                "SELECT EXISTS(SELECT 1 FROM public.users WHERE id='a')"
+            ).scalar_one()
+        )
+        # A later B2 insert for the deleted owner must be rejected.
+        with self.assertRaises(sa.exc.DBAPIError), self.connection.begin_nested():
+            self.connection.execute(
+                sa.text("""
+                    INSERT INTO vervfy_b2.objects(
+                        id,owner,size,digest,state,version,content_type
+                    ) VALUES (:id,'a',512,:digest,'held',NULL,'audio/mpeg')
+                """),
+                {"id": uuid.uuid4(), "digest": "b" * 64},
+            )
+
+    def test_account_without_b2_objects_creates_no_empty_request(self):
+        self.connection.exec_driver_sql("DELETE FROM public.users WHERE id='b'")
+        self.assertFalse(
+            self.connection.exec_driver_sql("""
+                SELECT EXISTS(
+                    SELECT 1 FROM vervfy_b2.account_deletion_requests WHERE owner='b'
+                )
+            """).scalar_one()
+        )
+
+    def test_account_delete_and_outbox_are_atomic_on_rollback(self):
+        object_id = uuid.uuid4()
+        self._insert_object(object_id)
+        self.connection.exec_driver_sql("DELETE FROM public.users WHERE id='a'")
+        self.assertEqual(
+            self.connection.execute(sa.text("""
+                SELECT count(*) FROM vervfy_b2.account_deletion_items
+            """)).scalar_one(),
+            1,
+        )
+        self.transaction.rollback()
+        with self.engine.connect() as connection:
+            self.assertTrue(
+                connection.exec_driver_sql(
+                    "SELECT EXISTS(SELECT 1 FROM public.users WHERE id='a')"
+                ).scalar_one()
+            )
+            self.assertFalse(
+                connection.exec_driver_sql("""
+                    SELECT EXISTS(
+                        SELECT 1 FROM vervfy_b2.account_deletion_requests WHERE owner='a'
+                    )
+                """).scalar_one()
+            )
+            self.assertFalse(
+                connection.exec_driver_sql("""
+                    SELECT EXISTS(
+                        SELECT 1 FROM vervfy_b2.account_deletion_items
+                    )
+                """).scalar_one()
+            )
+
+    def test_gate_stays_closed_and_worker_has_no_direct_table_access(self):
+        self.assertFalse(
+            self.connection.exec_driver_sql("""
+                SELECT enabled FROM vervfy_b2.account_deletion_gate
+                WHERE singleton
+            """).scalar_one()
+        )
+        for table in (
+            "account_deletion_gate",
+            "account_deletion_requests",
+            "account_deletion_items",
+        ):
+            self.assertFalse(
+                self.connection.execute(
+                    sa.text(
+                        "SELECT has_table_privilege('b2_deletion_worker',:table,'SELECT') "
+                        "OR has_table_privilege('b2_deletion_worker',:table,'INSERT') "
+                        "OR has_table_privilege('b2_deletion_worker',:table,'UPDATE') "
+                        "OR has_table_privilege('b2_deletion_worker',:table,'DELETE')"
+                    ),
+                    {"table": f"vervfy_b2.{table}"},
+                ).scalar_one()
+            )
