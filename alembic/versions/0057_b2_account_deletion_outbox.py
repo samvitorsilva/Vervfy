@@ -79,6 +79,47 @@ def upgrade():
     op.execute(f"GRANT SELECT(owner,track_id,object_id) ON vervfy_b2.track_objects TO {OWNER}")
     op.execute(f"GRANT SELECT(owner,track_id,object_id) ON vervfy_b2.artwork_objects TO {OWNER}")
     op.execute(f"GRANT SELECT(id) ON public.users TO {OWNER}")
+    owner_write_access = bind.execute(sa.text("""
+        SELECT
+          has_table_privilege(:owner,'vervfy_b2.objects','INSERT')
+          OR has_table_privilege(:owner,'vervfy_b2.objects','UPDATE')
+          OR has_table_privilege(:owner,'vervfy_b2.objects','DELETE')
+          OR has_table_privilege(:owner,'vervfy_b2.objects','TRUNCATE')
+          OR has_table_privilege(:owner,'vervfy_b2.track_objects','INSERT')
+          OR has_table_privilege(:owner,'vervfy_b2.track_objects','UPDATE')
+          OR has_table_privilege(:owner,'vervfy_b2.track_objects','DELETE')
+          OR has_table_privilege(:owner,'vervfy_b2.track_objects','TRUNCATE')
+          OR has_table_privilege(:owner,'vervfy_b2.artwork_objects','INSERT')
+          OR has_table_privilege(:owner,'vervfy_b2.artwork_objects','UPDATE')
+          OR has_table_privilege(:owner,'vervfy_b2.artwork_objects','DELETE')
+          OR has_table_privilege(:owner,'vervfy_b2.artwork_objects','TRUNCATE')
+          OR has_table_privilege(:owner,'public.users','UPDATE')
+    """), {"owner": OWNER}).scalar_one()
+    if owner_write_access:
+        raise RuntimeError(
+            "0057 B2 deletion owner must remain read-only on immutable ledger and users"
+        )
+    worker_data_access = bind.execute(sa.text("""
+        SELECT
+          has_table_privilege(:worker,'vervfy_b2.objects','SELECT')
+          OR has_table_privilege(:worker,'vervfy_b2.objects','INSERT')
+          OR has_table_privilege(:worker,'vervfy_b2.objects','UPDATE')
+          OR has_table_privilege(:worker,'vervfy_b2.objects','DELETE')
+          OR has_table_privilege(:worker,'vervfy_b2.track_objects','SELECT')
+          OR has_table_privilege(:worker,'vervfy_b2.track_objects','INSERT')
+          OR has_table_privilege(:worker,'vervfy_b2.track_objects','UPDATE')
+          OR has_table_privilege(:worker,'vervfy_b2.track_objects','DELETE')
+          OR has_table_privilege(:worker,'vervfy_b2.artwork_objects','SELECT')
+          OR has_table_privilege(:worker,'vervfy_b2.artwork_objects','INSERT')
+          OR has_table_privilege(:worker,'vervfy_b2.artwork_objects','UPDATE')
+          OR has_table_privilege(:worker,'vervfy_b2.artwork_objects','DELETE')
+          OR has_table_privilege(:worker,'public.users','SELECT')
+          OR has_table_privilege(:worker,'public.users','UPDATE')
+    """), {"worker": WORKER}).scalar_one()
+    if worker_data_access:
+        raise RuntimeError(
+            "0057 B2 deletion worker must not access account or immutable ledger tables"
+        )
     # FORCE RLS on the B2 ledger means table grants alone are insufficient.
     # These narrowly scoped identity-only policies expose no application rows.
     op.execute(f"CREATE POLICY b2_deletion_owner_objects ON vervfy_b2.objects FOR SELECT TO {OWNER} USING(true)")
@@ -252,12 +293,18 @@ def upgrade():
     for role in ("app_runtime", WORKER, LIFECYCLE_OWNER):
         access = bind.execute(sa.text("""
             SELECT
-              has_table_privilege(:role,'vervfy_b2.account_deletion_requests','SELECT')
+              has_table_privilege(:role,'vervfy_b2.account_deletion_gate','SELECT')
+              OR has_table_privilege(:role,'vervfy_b2.account_deletion_gate','INSERT')
+              OR has_table_privilege(:role,'vervfy_b2.account_deletion_gate','UPDATE')
+              OR has_table_privilege(:role,'vervfy_b2.account_deletion_gate','DELETE')
+              OR has_table_privilege(:role,'vervfy_b2.account_deletion_requests','SELECT')
               OR has_table_privilege(:role,'vervfy_b2.account_deletion_requests','INSERT')
               OR has_table_privilege(:role,'vervfy_b2.account_deletion_requests','UPDATE')
+              OR has_table_privilege(:role,'vervfy_b2.account_deletion_requests','DELETE')
               OR has_table_privilege(:role,'vervfy_b2.account_deletion_items','SELECT')
               OR has_table_privilege(:role,'vervfy_b2.account_deletion_items','INSERT')
               OR has_table_privilege(:role,'vervfy_b2.account_deletion_items','UPDATE')
+              OR has_table_privilege(:role,'vervfy_b2.account_deletion_items','DELETE')
         """), {"role": role}).scalar_one()
         if access:
             raise RuntimeError(f"0057 unexpected direct B2 deletion table access for {role}")
