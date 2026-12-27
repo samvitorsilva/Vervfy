@@ -229,7 +229,7 @@ export function getPrivateArtwork(accountId: string, source: string): Promise<Bl
 }
 
 /** Drop every account's private image data on logout/session invalidation. */
-export async function clearPrivateArtworkCache(): Promise<void> {
+export async function clearPrivateArtworkCache(options: { strict?: boolean } = {}): Promise<void> {
   cacheGeneration += 1;
   inFlight.clear();
   try {
@@ -241,8 +241,9 @@ export async function clearPrivateArtworkCache(): Promise<void> {
       transaction.onerror = () => reject(transaction.error ?? new Error("Could not clear artwork cache."));
       transaction.onabort = () => reject(transaction.error ?? new Error("Could not clear artwork cache."));
     });
-  } catch {
-    // Cache is best-effort; logout must continue if browser storage is unavailable.
+  } catch (reason) {
+    // Logout remains best-effort, but account deletion must report incomplete erasure.
+    if (options.strict) throw reason;
   }
 }
 
