@@ -173,8 +173,9 @@ def build_worker(env=None):
                           AND p.cmd='SELECT'
                           AND p.roles::text[] @> ARRAY['storage_cleanup_worker']::text[]
                           AND p.qual ILIKE '%cleanup_object_delete_allowed%'
-                          AND p.qual ILIKE '%allow_only_operation%'
+                          AND p.qual ILIKE '%allow_any_operation%'
                           AND p.qual ILIKE '%delete_many%'
+                          AND p.qual ILIKE '%get_authenticated_info%'
                     ) AS scoped_select_policy,
                     EXISTS (
                         SELECT 1
