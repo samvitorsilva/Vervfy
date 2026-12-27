@@ -42,7 +42,7 @@ class B2AccountDeletionPostgresTests(unittest.TestCase):
                     NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION
             """)
             connection.exec_driver_sql("""
-                CREATE ROLE vervfy_prod_migrator LOGIN NOINHERIT
+                ALTER ROLE vervfy_prod_migrator LOGIN NOINHERIT
                     NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION
             """)
             connection.exec_driver_sql("""
