@@ -33,7 +33,7 @@ def _verify_roles(bind):
         raise RuntimeError("0057 requires the restricted NOLOGIN B2 deletion owner role")
     if worker is None or tuple(worker[1:]) != (True,False,False,False,False,False,False):
         raise RuntimeError("0057 requires the restricted LOGIN B2 deletion worker role")
-    if migrator is None or not migrator.rolcanlogin or any(migrator[i] for i in range(2,7)):
+    if migrator is None or not migrator.rolcanlogin or any(migrator[i] for i in range(2,8)):
         raise RuntimeError("0057 requires the restricted production migration login")
 
     memberships = bind.execute(sa.text("""
@@ -72,6 +72,12 @@ def upgrade():
     op.execute(f"GRANT SELECT(owner,track_id,object_id) ON vervfy_b2.track_objects TO {OWNER}")
     op.execute(f"GRANT SELECT(owner,track_id,object_id) ON vervfy_b2.artwork_objects TO {OWNER}")
     op.execute(f"GRANT SELECT(id) ON public.users TO {OWNER}")
+    # FORCE RLS on the B2 ledger means table grants alone are insufficient.
+    # These narrowly scoped identity-only policies expose no application rows.
+    op.execute(f"CREATE POLICY b2_deletion_owner_objects ON vervfy_b2.objects FOR SELECT TO {OWNER} USING(true)")
+    op.execute(f"CREATE POLICY b2_deletion_owner_tracks ON vervfy_b2.track_objects FOR SELECT TO {OWNER} USING(true)")
+    op.execute(f"CREATE POLICY b2_deletion_owner_artwork ON vervfy_b2.artwork_objects FOR SELECT TO {OWNER} USING(true)")
+    op.execute(f"CREATE POLICY b2_deletion_owner_user_identity ON public.users FOR SELECT TO {OWNER} USING(true)")
     op.execute(f"GRANT CREATE ON SCHEMA vervfy_b2 TO {OWNER}")
     op.execute(f"SET LOCAL ROLE {OWNER}")
 
