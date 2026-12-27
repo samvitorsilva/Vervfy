@@ -113,9 +113,10 @@ def upgrade():
     """)
     op.execute("RESET ROLE")
 
-    # A separate DBA postflight revokes the temporary schema CREATE grants
-    # after this migration commits. The migrator cannot revoke grants it did
-    # not issue or control the schema.
+    # The DBA preflight grants temporary CREATE on public to the lifecycle
+    # owner. Create the Auth hook under that owner directly; the migration
+    # login never needs to own the function or hold broad public-schema DDL.
+    op.execute(f"SET LOCAL ROLE {OWNER}")
     op.execute("""
         CREATE FUNCTION public.vervfy_storage_cleanup_access_token_hook(event jsonb)
         RETURNS jsonb
@@ -154,10 +155,7 @@ def upgrade():
         END
         $hook$
     """)
-    op.execute(
-        "ALTER FUNCTION public.vervfy_storage_cleanup_access_token_hook(jsonb) "
-        f"OWNER TO {OWNER}"
-    )
+    op.execute("RESET ROLE")
     op.execute(f"SET LOCAL ROLE {OWNER}")
     op.execute("""
         REVOKE ALL ON FUNCTION
