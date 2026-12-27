@@ -274,14 +274,71 @@ class ProviderQuotaPostgresTests(unittest.TestCase):
                 "SELECT * FROM vervfy_storage.objects"
             ).one()
             cls.before_accounts = cls.account_snapshot(c)
+        # Apply the existing storage migrations under the staging migration
+        # owner first. Revision 0057 has a separate, production-shaped login and
+        # role graph, so provision that boundary before applying only 0057.
         with patch.dict(
             "os.environ",
             {
                 "DATABASE_URL": cls.migration_url,
                 "MIGRATION_DATABASE_URL": cls.migration_url,
+                "VERVFY_ENVIRONMENT": "staging",
             },
         ):
-            command.upgrade(Config(str(fixtures.ROOT / "alembic.ini")), "head")
+            command.upgrade(
+                Config(str(fixtures.ROOT / "alembic.ini")),
+                "0056_managed_storage_cleanup_gate",
+            )
+
+        with cls.engine.begin() as c:
+            c.exec_driver_sql("""
+                CREATE ROLE vervfy_b2_deletion_owner NOLOGIN NOINHERIT
+                    NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION
+            """)
+            c.exec_driver_sql("""
+                CREATE ROLE b2_deletion_worker LOGIN NOINHERIT
+                    NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION
+            """)
+            c.exec_driver_sql("""
+                ALTER ROLE vervfy_prod_migrator LOGIN NOINHERIT
+                    NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION
+            """)
+            c.exec_driver_sql("""
+                GRANT vervfy_b2_deletion_owner TO vervfy_prod_migrator
+                    WITH ADMIN FALSE, INHERIT FALSE, SET TRUE
+            """)
+            c.exec_driver_sql(
+                "GRANT USAGE ON SCHEMA public TO vervfy_b2_deletion_owner"
+            )
+            c.exec_driver_sql(
+                "ALTER SCHEMA vervfy_b2 OWNER TO vervfy_prod_migrator"
+            )
+            for table in (
+                "public.alembic_version",
+                "public.users",
+                "vervfy_b2.objects",
+                "vervfy_b2.track_objects",
+                "vervfy_b2.artwork_objects",
+            ):
+                c.exec_driver_sql(
+                    f"ALTER TABLE {table} OWNER TO vervfy_prod_migrator"
+                )
+
+        cls.deletion_migrator_url = cls.url.set(
+            username="vervfy_prod_migrator"
+        ).render_as_string(hide_password=False)
+        with patch.dict(
+            "os.environ",
+            {
+                "DATABASE_URL": cls.deletion_migrator_url,
+                "MIGRATION_DATABASE_URL": cls.deletion_migrator_url,
+                "VERVFY_ENVIRONMENT": "staging",
+            },
+        ):
+            command.upgrade(
+                Config(str(fixtures.ROOT / "alembic.ini")),
+                "0057_b2_account_deletion_outbox",
+            )
 
     def setUp(self):
         self.c = self.engine.connect()
