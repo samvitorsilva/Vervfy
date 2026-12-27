@@ -90,44 +90,72 @@ function clearOfflineTracks(accountId: string): Promise<void> {
     request.onblocked = () => reject(new Error("Offline storage is busy in another browser tab."));
     request.onsuccess = () => {
       const database = request.result;
-      if (!database.objectStoreNames.contains("offlineTracks")) {
+      const stores = ["kv", "offlineTracks"].filter((name) =>
+        database.objectStoreNames.contains(name),
+      );
+      if (stores.length === 0) {
         database.close();
-        resolve();
+        try {
+          if (window.localStorage.getItem("vervfy:offline-account") === accountId) {
+            window.localStorage.removeItem("vervfy:offline-account");
+          }
+          window.localStorage.removeItem("vervfy:b2-cache-session");
+          resolve();
+        } catch (reason) {
+          reject(reason instanceof Error ? reason : new Error("Could not clear offline session data."));
+        }
         return;
       }
 
       let transaction: IDBTransaction;
       try {
-        transaction = database.transaction("offlineTracks", "readwrite");
-        const cursorRequest = transaction.objectStore("offlineTracks").openCursor();
-        cursorRequest.onsuccess = () => {
-          try {
-            const cursor = cursorRequest.result;
-            if (!cursor) return;
-            const value: unknown = cursor.value;
-            if (
-              typeof value === "object" &&
-              value !== null &&
-              "accountId" in value &&
-              value.accountId === accountId
-            ) {
-              cursor.delete();
+        transaction = database.transaction(stores, "readwrite");
+        for (const storeName of stores) {
+          const cursorRequest = transaction.objectStore(storeName).openCursor();
+          cursorRequest.onsuccess = () => {
+            try {
+              const cursor = cursorRequest.result;
+              if (!cursor) return;
+              if (storeName === "kv") {
+                const key = cursor.key;
+                if (
+                  typeof key === "string" &&
+                  key.startsWith(`vervfy:offline:${accountId}:`)
+                ) {
+                  cursor.delete();
+                }
+              } else {
+                const value: unknown = cursor.value;
+                if (
+                  typeof value === "object" &&
+                  value !== null &&
+                  "accountId" in value &&
+                  value.accountId === accountId
+                ) {
+                  cursor.delete();
+                }
+              }
+              cursor.continue();
+            } catch (reason) {
+              try {
+                transaction.abort();
+              } catch {
+                // The transaction may already have completed.
+              }
+              database.close();
+              reject(reason instanceof Error ? reason : new Error("Could not clear offline storage."));
             }
-            cursor.continue();
-          } catch (reason) {
+          };
+          cursorRequest.onerror = () => {
             try {
               transaction.abort();
             } catch {
               // The transaction may already have completed.
             }
             database.close();
-            reject(reason instanceof Error ? reason : new Error("Could not clear offline storage."));
-          }
-        };
-        cursorRequest.onerror = () => {
-          database.close();
-          reject(cursorRequest.error ?? new Error("Could not clear offline storage."));
-        };
+            reject(cursorRequest.error ?? new Error("Could not clear offline storage."));
+          };
+        }
       } catch (reason) {
         database.close();
         reject(reason instanceof Error ? reason : new Error("Could not clear offline storage."));
@@ -135,7 +163,16 @@ function clearOfflineTracks(accountId: string): Promise<void> {
       }
       transaction.oncomplete = () => {
         database.close();
-        resolve();
+        try {
+          if (window.localStorage.getItem("vervfy:offline-account") === accountId) {
+            window.localStorage.removeItem("vervfy:offline-account");
+          }
+          // This AES-GCM key is shared by the active offline account session.
+          window.localStorage.removeItem("vervfy:b2-cache-session");
+          resolve();
+        } catch (reason) {
+          reject(reason instanceof Error ? reason : new Error("Could not clear offline session data."));
+        }
       };
       transaction.onerror = () => {
         database.close();
