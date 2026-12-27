@@ -72,6 +72,12 @@ services:
         value: "0"
       - key: VERVFY_UPLOAD_QUEUE_RECOVERY_READY
         value: "0"
+      # Physical account-deletion processors stay explicitly disabled until
+      # dedicated DB/provider credentials and migration gates are reviewed.
+      - key: VERVFY_B2_DELETION_WORKER_ENABLED
+        value: "0"
+      - key: VERVFY_PHYSICAL_STORAGE_CLEANUP
+        value: "0"
 
       # Security and storage rollout controls are managed in Render. In
       # particular, do not reset a production storage-write pause on Blueprint sync.
