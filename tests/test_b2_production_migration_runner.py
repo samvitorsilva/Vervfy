@@ -674,6 +674,12 @@ class TestB2AccountDeletionPostgres(unittest.TestCase):
         # migration_owner. For this isolated 0057 test, model production's
         # direct migration login owning the exact trigger targets and B2 schema.
         with cls.engine.begin() as connection:
+            connection.exec_driver_sql(
+                "ALTER TABLE public.alembic_version NO FORCE ROW LEVEL SECURITY"
+            )
+            connection.exec_driver_sql(
+                "ALTER TABLE public.alembic_version DISABLE ROW LEVEL SECURITY"
+            )
             connection.exec_driver_sql("""
                 CREATE ROLE vervfy_b2_deletion_owner NOLOGIN NOINHERIT
                     NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION
