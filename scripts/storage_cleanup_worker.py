@@ -15,10 +15,13 @@ from typing import Protocol
 
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
+from sqlalchemy.pool import NullPool
 from sqlalchemy.exc import ArgumentError
 from sqlalchemy.orm import sessionmaker
 
 log = logging.getLogger("vervfy.storage_cleanup_worker")
+
+from scripts.production_migration import PRODUCTION_PROJECT_REF
 
 FAILURE_CODES = {
     "storage_unavailable",
@@ -29,54 +32,98 @@ FAILURE_CODES = {
 }
 
 
-def _cleanup_database_url():
-    """Require an isolated cleanup credential, never the upload-worker secret."""
-    raw_url = os.environ.get("VERVFY_STORAGE_CLEANUP_DATABASE_URL", "").strip()
+def _cleanup_database_url(env=None):
+    """Require a dedicated direct-login role and explicit certificate verification."""
+    values = os.environ if env is None else env
+    raw_url = values.get("VERVFY_STORAGE_CLEANUP_DATABASE_URL", "").strip()
     if not raw_url:
         raise RuntimeError("VERVFY_STORAGE_CLEANUP_DATABASE_URL is required")
     try:
         worker_url = make_url(raw_url)
-        application_url = make_url(os.environ.get("DATABASE_URL", ""))
     except (ArgumentError, TypeError, ValueError):
         raise RuntimeError("Storage cleanup database configuration is invalid") from None
 
     if worker_url.drivername == "postgresql":
         worker_url = worker_url.set(drivername="postgresql+psycopg")
-    if application_url.drivername == "postgresql":
-        application_url = application_url.set(drivername="postgresql+psycopg")
-
+    expected_host = f"db.{PRODUCTION_PROJECT_REF}.supabase.co"
     if (
-        worker_url.drivername != "postgresql+psycopg"
+        values.get("VERVFY_ENVIRONMENT", "").strip() != "production"
+        or worker_url.drivername != "postgresql+psycopg"
         or worker_url.username != "storage_cleanup_worker"
-        or worker_url.host != application_url.host
-        or worker_url.port != application_url.port
-        or worker_url.database != application_url.database
-        or application_url.username == "storage_cleanup_worker"
+        or worker_url.host != expected_host
+        or worker_url.port != 5432
+        or worker_url.database != "postgres"
+        or not worker_url.password
     ):
         raise RuntimeError(
-            "Storage cleanup database must use the dedicated cleanup login "
-            "on the application's PostgreSQL database"
+            "Storage cleanup database must use the dedicated direct production login"
         )
 
+    ca_path = Path(values.get("VERVFY_STORAGE_CLEANUP_CA_FILE", "").strip())
+    if not ca_path.is_absolute():
+        raise RuntimeError("Storage cleanup CA file must be an absolute path")
+    try:
+        ca_path = ca_path.resolve(strict=True)
+    except OSError:
+        raise RuntimeError("Storage cleanup CA file is unavailable") from None
+    if not ca_path.is_file() or not os.access(ca_path, os.R_OK):
+        raise RuntimeError("Storage cleanup CA file is not readable")
+
     query = dict(worker_url.query)
-    query["connect_timeout"] = "5"
-    if os.environ.get("VERVFY_ENVIRONMENT", "").strip() == "production":
-        query.update(sslmode="verify-full", gssencmode="disable")
-        query.setdefault("sslrootcert", "system")
+    if set(query) - {"sslmode", "sslrootcert", "gssencmode", "connect_timeout"}:
+        raise RuntimeError("Storage cleanup database URL has unsupported options")
+    if (
+        query.get("sslmode") != "verify-full"
+        or query.get("sslrootcert") != str(ca_path)
+        or query.get("gssencmode", "disable") != "disable"
+    ):
+        raise RuntimeError("Storage cleanup database TLS verification is incomplete")
+    query.update(
+        sslmode="verify-full",
+        sslrootcert=str(ca_path),
+        gssencmode="disable",
+        connect_timeout="5",
+    )
     return worker_url.set(query=query)
 
 
-def cleanup_session_factory():
-    """Create a one-shot pool using only the dedicated cleanup DB credential."""
+def build_worker(env=None):
+    """Build isolated resources only after the explicit production opt-in."""
+    values = os.environ if env is None else env
+    if values.get("VERVFY_PHYSICAL_STORAGE_CLEANUP", "").strip() != "1":
+        raise RuntimeError("Physical storage cleanup is disabled")
+    if values.get("VERVFY_ENVIRONMENT", "").strip() != "production":
+        raise RuntimeError("Physical storage cleanup is production-only")
+
+    api_key = values.get("VERVFY_STORAGE_CLEANUP_API_KEY", "").strip()
+    if not api_key or api_key == values.get("SUPABASE_SERVICE_KEY", "").strip():
+        raise RuntimeError("A separate storage cleanup API credential is required")
+    poll_raw = values.get("VERVFY_STORAGE_CLEANUP_POLL_SECONDS", "60").strip()
+    try:
+        poll_seconds = int(poll_raw)
+    except ValueError:
+        raise RuntimeError("Storage cleanup poll interval must be an integer") from None
+    if not 10 <= poll_seconds <= 600:
+        raise RuntimeError("Storage cleanup poll interval is outside its permitted range")
+
+    from storage_lifecycle import configured_binding, SupabaseStorageDeletionAdapter
+
+    database_url = _cleanup_database_url(values)
     engine = create_engine(
-        _cleanup_database_url(),
-        pool_pre_ping=True,
-        pool_size=1,
-        max_overflow=0,
-        pool_timeout=5,
+        database_url,
+        poolclass=NullPool,
+        connect_args={"application_name": "vervfy-storage-cleanup-worker", "connect_timeout": 5},
         hide_parameters=True,
     )
-    return sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+    try:
+        sessions = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+        binding = configured_binding()
+        storage = SupabaseStorageDeletionAdapter(binding, api_key=api_key)
+        worker = CleanupWorker(sessions, binding, storage)
+        return worker, engine, poll_seconds
+    except BaseException:
+        engine.dispose()
+        raise
 
 
 class CleanupStorageFailure(RuntimeError):
