@@ -255,10 +255,31 @@ class B2AccountDeletionOutboxPostgresTests(unittest.TestCase):
         self.connection.execute(
             sa.text("""
                 SELECT vervfy_storage.claim_recording(
-                    :content,'Private test title','Private test artist',123.0
+                    :content,:title,:artist,123.0
                 )
             """),
-            {"content": "c" * 64},
+            {
+                "content": "c" * 64,
+                "title": "Private test title A",
+                "artist": "Private test artist A",
+            },
+        )
+        self.connection.execute(
+            sa.text("""
+                SELECT set_config('app.current_user_id','b',true)
+            """)
+        )
+        self.connection.execute(
+            sa.text("""
+                SELECT vervfy_storage.claim_recording(
+                    :content,:title,:artist,123.0
+                )
+            """),
+            {
+                "content": "d" * 64,
+                "title": "Private test title B",
+                "artist": "Private test artist B",
+            },
         )
         self.connection.exec_driver_sql("RESET ROLE")
 
@@ -280,7 +301,7 @@ class B2AccountDeletionOutboxPostgresTests(unittest.TestCase):
                     WHERE tenant_id='b'
                 """)
             ).scalar_one(),
-            0,
+            1,
         )
 
     def test_recording_claim_deletion_function_is_tenant_bound(self):
