@@ -17,12 +17,14 @@ physical-deletion gates closed throughout:
    `vervfy_prod_migrator` login.
 3. After the 0057 production postflight succeeds, run
    `scripts/postflight_0057_storage_lifecycle.sql` as the DBA.
-4. Apply
-   `supabase/migrations/20261227190147_storage_cleanup_api_permissions.sql`
-   from the Supabase SQL Editor or a direct connection as `postgres`. It
-   creates Storage policies through Supabase's supported policy-grant
-   mechanism without assuming or changing `supabase_storage_admin`. Its
-   preflight requires the 0057 B2 gate to exist and verifies it remains closed.
+4. Apply the tracked Supabase migration using the Supabase CLI migration
+   workflow (`supabase db push`) as `postgres`, after checking the pending
+   migration list so only reviewed migrations will run. This records the
+   version in `supabase_migrations.schema_migrations`, which the Alembic
+   runner verifies. The migration creates Storage policies through Supabase's
+   supported policy-grant mechanism without assuming or changing
+   `supabase_storage_admin`. Its preflight requires the 0057 B2 gate to exist
+   and verifies it remains closed.
 5. Run `scripts/preflight_0058_storage_cleanup.sql` as `postgres`.
    This temporarily grants the lifecycle owner CREATE on `public` and
    `vervfy_storage`, and verifies the persistent 0046 SET ROLE membership.
