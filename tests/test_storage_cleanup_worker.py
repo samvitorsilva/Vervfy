@@ -251,7 +251,7 @@ def test_cleanup_database_url_uses_dedicated_role_and_verified_tls(monkeypatch, 
         "postgresql://storage_cleanup_worker:wrong-db@db.llxmskxxchpmeavorusj.supabase.co:5432/other",
     ],
 )
-def test_cleanup_database_url_rejects_wrong_role_or_database(monkeypatch, worker_url):
+def test_cleanup_database_url_rejects_wrong_role_or_database(monkeypatch, worker_url, tmp_path):
     from scripts.storage_cleanup_worker import _cleanup_database_url
 
     ca_path = tmp_path / "test-ca.pem"
