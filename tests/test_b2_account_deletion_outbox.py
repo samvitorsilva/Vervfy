@@ -59,6 +59,10 @@ class B2AccountDeletionOutboxPostgresTests(unittest.TestCase):
                 GRANT vervfy_b2_deletion_owner TO vervfy_prod_migrator
                     WITH ADMIN FALSE, INHERIT FALSE, SET TRUE
             """)
+            connection.exec_driver_sql("""
+                GRANT vervfy_storage_lifecycle_owner TO vervfy_prod_migrator
+                    WITH ADMIN FALSE, INHERIT FALSE, SET TRUE
+            """)
             connection.exec_driver_sql(
                 "GRANT USAGE ON SCHEMA public TO vervfy_b2_deletion_owner"
             )
@@ -92,6 +96,12 @@ class B2AccountDeletionOutboxPostgresTests(unittest.TestCase):
                 "GRANT DELETE ON vervfy_storage.recording_claims "
                 "TO vervfy_storage_lifecycle_owner"
             )
+            connection.exec_driver_sql(
+                "GRANT USAGE ON SCHEMA vervfy_storage TO vervfy_prod_migrator"
+            )
+            connection.exec_driver_sql(
+                "GRANT TRIGGER ON TABLE vervfy_storage.objects TO vervfy_prod_migrator"
+            )
 
         cls.migrator_engine = sa.create_engine(
             cls.url.set(username="vervfy_prod_migrator")
@@ -109,12 +119,22 @@ class B2AccountDeletionOutboxPostgresTests(unittest.TestCase):
         ):
             command.upgrade(Config(str(ROOT / "alembic.ini")), CHAIN_HEAD)
 
-        # Simulate the DBA postflight: revoke only temporary schema CREATE.
-        # The lifecycle owner retains DELETE on recording_claims.
+        # Simulate the DBA postflight: remove every temporary migration
+        # capability while retaining only the lifecycle owner's claim DELETE.
         with cls.engine.begin() as connection:
             connection.exec_driver_sql(
                 "REVOKE CREATE ON SCHEMA vervfy_storage "
                 "FROM vervfy_storage_lifecycle_owner"
+            )
+            connection.exec_driver_sql(
+                "REVOKE USAGE ON SCHEMA vervfy_storage FROM vervfy_prod_migrator"
+            )
+            connection.exec_driver_sql(
+                "REVOKE TRIGGER ON TABLE vervfy_storage.objects "
+                "FROM vervfy_prod_migrator"
+            )
+            connection.exec_driver_sql(
+                "REVOKE vervfy_storage_lifecycle_owner FROM vervfy_prod_migrator"
             )
             privileges = connection.execute(sa.text("""
                 SELECT
@@ -124,12 +144,22 @@ class B2AccountDeletionOutboxPostgresTests(unittest.TestCase):
                   has_table_privilege(
                     'vervfy_storage_lifecycle_owner',
                     'vervfy_storage.recording_claims','DELETE'
+                  ),
+                  has_schema_privilege(
+                    'vervfy_prod_migrator','vervfy_storage','USAGE'
+                  ),
+                  has_table_privilege(
+                    'vervfy_prod_migrator','vervfy_storage.objects','TRIGGER'
+                  ),
+                  pg_catalog.pg_has_role(
+                    'vervfy_prod_migrator',
+                    'vervfy_storage_lifecycle_owner','SET'
                   )
             """)).one()
-            if tuple(privileges) != (False, True):
+            if tuple(privileges) != (False, True, False, False, False):
                 raise AssertionError(
                     "0057 lifecycle privilege postflight did not match "
-                    "(CREATE=false, DELETE=true)"
+                    "(CREATE, DELETE, USAGE, TRIGGER, SET)=(false,true,false,false,false)"
                 )
 
         with cls.engine.connect() as connection:
