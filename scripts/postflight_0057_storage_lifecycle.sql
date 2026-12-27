@@ -42,6 +42,20 @@ BEGIN
             'Expected three lifecycle-owner SECURITY DEFINER routines; found %',
             routine_count;
     END IF;
+
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_catalog.pg_trigger
+        WHERE tgrelid='vervfy_storage.objects'::regclass
+          AND tgname='storage_account_owner_insert_guard'
+          AND NOT tgisinternal
+          AND tgenabled <> 'D'
+    ) OR pg_catalog.has_function_privilege(
+        'vervfy_prod_migrator',
+        'vervfy_storage.guard_account_storage_insert()','EXECUTE'
+    ) THEN
+        RAISE EXCEPTION
+            'Storage insert guard is missing or migration EXECUTE privilege remains';
+    END IF;
 END
 $preflight$;
 
