@@ -56,6 +56,8 @@ class WorkerConfigTests(unittest.TestCase):
         self.assertEqual(config.database_url.host, f"db.{PRODUCTION_PROJECT_REF}.supabase.co")
         self.assertEqual(config.database_url.port, 5432)
         self.assertEqual(config.poll_seconds, 30)
+        self.assertEqual(config.batch_size, 5)
+        self.assertEqual(config.lease_seconds, 300)
 
     def test_rejects_pooler_and_wrong_database_role(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -68,6 +70,16 @@ class WorkerConfigTests(unittest.TestCase):
                 f"db.{PRODUCTION_PROJECT_REF}.supabase.co",
                 "aws-0-us-east-1.pooler.supabase.com",
             )
+            with self.assertRaises(WorkerConfigurationError):
+                load_worker_config(env)
+
+    def test_rejects_reuse_of_upload_playback_credentials(self):
+        with tempfile.TemporaryDirectory() as directory:
+            ca_file = Path(directory) / "root.crt"
+            ca_file.write_text("synthetic test CA")
+            env = valid_environment(ca_file)
+            env["VERVFY_B2_KEY_ID"] = env["VERVFY_B2_DELETION_KEY_ID"]
+            env["VERVFY_B2_APPLICATION_KEY"] = "different-upload-key"
             with self.assertRaises(WorkerConfigurationError):
                 load_worker_config(env)
 
@@ -178,7 +190,7 @@ class WorkerProcessingTests(unittest.TestCase):
         self.assertIn("mark_account_deletion_done", sql)
         self.assertEqual(len(provider.targets), 1)
 
-    def test_unexpected_provider_state_is_held(self):
+    def test_unknown_provider_exception_is_retried_without_marking_done(self):
         row = self.row()
         engine = FakeEngine([row])
         provider = FakeProvider(error=RuntimeError("unexpected provider state"))
