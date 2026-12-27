@@ -289,6 +289,25 @@ class ProviderQuotaPostgresTests(unittest.TestCase):
                 "0056_managed_storage_cleanup_gate",
             )
 
+        with cls.engine.connect() as c:
+            version_schemas = c.exec_driver_sql("""
+                SELECT n.nspname
+                FROM pg_catalog.pg_class AS r
+                JOIN pg_catalog.pg_namespace AS n ON n.oid=r.relnamespace
+                WHERE r.relname='alembic_version' AND r.relkind='r'
+                ORDER BY n.nspname
+            """).scalars().all()
+            version_rows = {}
+            for schema_name in version_schemas:
+                quoted_schema = schema_name.replace('"', '""')
+                version_rows[schema_name] = c.exec_driver_sql(
+                    f'SELECT version_num FROM "{quoted_schema}".alembic_version'
+                ).scalars().all()
+            if version_rows.get("public") != ["0056_managed_storage_cleanup_gate"]:
+                raise AssertionError(
+                    f"Unexpected Alembic revision table state after 0056 upgrade: {version_rows!r}"
+                )
+
         with cls.engine.begin() as c:
             c.exec_driver_sql("""
                 CREATE ROLE vervfy_b2_deletion_owner NOLOGIN NOINHERIT
