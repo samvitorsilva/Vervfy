@@ -142,6 +142,9 @@ GRANT storage_cleanup_worker TO authenticator
 GRANT USAGE ON SCHEMA storage TO storage_cleanup_worker;
 GRANT SELECT, DELETE ON TABLE storage.objects TO storage_cleanup_worker;
 
+-- Create the policies as the Storage table owner, not as the application role.
+SET ROLE supabase_storage_admin;
+
 CREATE POLICY storage_cleanup_worker_select_managed
 ON storage.objects
 FOR SELECT
@@ -164,6 +167,8 @@ USING (
     AND storage.allow_only_operation('object.delete_many')
     AND vervfy_storage.cleanup_object_delete_allowed(bucket_id,name)
 );
+
+RESET ROLE;
 
 DO $verify$
 DECLARE
