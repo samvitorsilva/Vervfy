@@ -63,6 +63,12 @@ class B2AccountDeletionOutboxPostgresTests(unittest.TestCase):
                 GRANT vervfy_storage_lifecycle_owner TO vervfy_prod_migrator
                     WITH ADMIN FALSE, INHERIT FALSE, SET TRUE
             """)
+            connection.exec_driver_sql("""
+                UPDATE pg_catalog.pg_auth_members
+                SET grantor='postgres'::regrole
+                WHERE roleid='vervfy_storage_lifecycle_owner'::regrole
+                  AND member='vervfy_prod_migrator'::regrole
+            """)
             connection.exec_driver_sql(
                 "GRANT USAGE ON SCHEMA public TO vervfy_b2_deletion_owner"
             )
@@ -119,8 +125,8 @@ class B2AccountDeletionOutboxPostgresTests(unittest.TestCase):
         ):
             command.upgrade(Config(str(ROOT / "alembic.ini")), CHAIN_HEAD)
 
-        # Simulate the DBA postflight: remove every temporary migration
-        # capability while retaining only the lifecycle owner's claim DELETE.
+        # Simulate the DBA postflight: remove temporary migration grants while
+        # retaining the 0046 SET membership and the lifecycle owner's claim DELETE.
         with cls.engine.begin() as connection:
             connection.exec_driver_sql(
                 "REVOKE CREATE ON SCHEMA vervfy_storage "
