@@ -8,12 +8,14 @@ secret.
 
 1. Apply Alembic `0057_b2_account_deletion_outbox`.
 2. Apply the tracked Supabase migration
-   `20261227190147_storage_cleanup_api_permissions` from the Supabase SQL
-   Editor or a direct connection as `postgres`. It uses Supabase's supported
-   policy-grant mechanism to create policies on `storage.objects` without
-   assuming or changing the managed `supabase_storage_admin` role. It also
-   grants `supabase_auth_admin` the schema USAGE required to resolve the Auth
-   hook.
+   `20261227190147_storage_cleanup_api_permissions` with the Supabase CLI
+   migration workflow (`supabase db push`) using the project database
+   connection as `postgres`. Check the pending migration list first so this
+   applies only reviewed migrations. The CLI records the version in
+   `supabase_migrations.schema_migrations`, which the Alembic runner verifies.
+   The migration uses Supabase's supported policy-grant mechanism to create
+   policies on `storage.objects` without assuming or changing the managed
+   `supabase_storage_admin` role.
 3. Run `scripts/preflight_0058_storage_cleanup.sql` as `postgres`.
    It requires exact Alembic 0057, confirms both physical deletion gates are
    closed, and temporarily grants CREATE on `public` and `vervfy_storage`.
