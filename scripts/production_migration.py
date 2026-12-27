@@ -883,8 +883,14 @@ def _check_account_deletion_preflight(
               pg_catalog.has_table_privilege(
                   current_user,'vervfy_storage.objects','TRIGGER'
               ),
-              pg_catalog.pg_has_role(
-                  current_user,'vervfy_storage_lifecycle_owner','SET'
+              EXISTS (
+                  SELECT 1 FROM pg_catalog.pg_auth_members m
+                  WHERE m.roleid='vervfy_storage_lifecycle_owner'::regrole
+                    AND m.member=current_user::regrole
+                    AND m.grantor='postgres'::regrole
+                    AND NOT m.admin_option
+                    AND NOT m.inherit_option
+                    AND m.set_option
               )
         """)).one()
         if tuple(lifecycle_prerequisites) != (True, True, True, True, True):
@@ -927,8 +933,14 @@ def _check_account_deletion_preflight(
               pg_catalog.has_schema_privilege(
                   'supabase_auth_admin','public','USAGE'
               ),
-              pg_catalog.pg_has_role(
-                  current_user,'vervfy_storage_lifecycle_owner','SET'
+              EXISTS (
+                  SELECT 1 FROM pg_catalog.pg_auth_members m
+                  WHERE m.roleid='vervfy_storage_lifecycle_owner'::regrole
+                    AND m.member=current_user::regrole
+                    AND m.grantor='postgres'::regrole
+                    AND NOT m.admin_option
+                    AND NOT m.inherit_option
+                    AND m.set_option
               )
         """)).one()
         if tuple(lifecycle_ddl) != (True, True, True, True, True, True):
