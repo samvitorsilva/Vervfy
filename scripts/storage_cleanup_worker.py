@@ -10,6 +10,7 @@ import base64
 import json
 import logging
 import os
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
@@ -104,18 +105,40 @@ def build_worker(env=None):
     if values.get("VERVFY_ENVIRONMENT", "").strip() != "production":
         raise RuntimeError("Physical storage cleanup is production-only")
 
-    api_key = values.get("VERVFY_STORAGE_CLEANUP_API_KEY", "").strip()
-    if not api_key or api_key == values.get("SUPABASE_SERVICE_KEY", "").strip():
-        raise RuntimeError("A separate storage cleanup API credential is required")
+    api_key = (
+        values.get("VERVFY_STORAGE_CLEANUP_PROJECT_API_KEY", "").strip()
+        or values.get("SUPABASE_PUBLISHABLE_KEY", "").strip()
+        or values.get("SUPABASE_ANON_KEY", "").strip()
+    )
+    if (
+        not api_key
+        or api_key.startswith("sb_secret_")
+        or api_key == values.get("SUPABASE_SERVICE_KEY", "").strip()
+        or api_key == values.get("SUPABASE_SECRET_KEY", "").strip()
+    ):
+        raise RuntimeError(
+            "A non-privileged Supabase project API key is required for Storage cleanup"
+        )
+
+    cleanup_jwt = values.get("VERVFY_STORAGE_CLEANUP_JWT", "").strip()
     try:
-        parts = api_key.split(".")
+        parts = cleanup_jwt.split(".")
+        if len(parts) != 3:
+            raise ValueError("invalid JWT shape")
         claims = json.loads(
             base64.urlsafe_b64decode(parts[1] + "=" * (-len(parts[1]) % 4))
         )
     except (IndexError, ValueError, TypeError, json.JSONDecodeError):
-        raise RuntimeError("Storage cleanup API credential must be a scoped JWT") from None
-    if not isinstance(claims, dict) or claims.get("role") != "storage_cleanup_worker":
-        raise RuntimeError("Storage cleanup API credential must use the restricted storage_cleanup_worker role")
+        raise RuntimeError("Storage cleanup authorization must be a scoped JWT") from None
+    if (
+        not isinstance(claims, dict)
+        or claims.get("role") != "storage_cleanup_worker"
+        or not isinstance(claims.get("exp"), (int, float))
+        or claims["exp"] <= time.time()
+    ):
+        raise RuntimeError(
+            "Storage cleanup JWT must be unexpired and use the restricted storage_cleanup_worker role"
+        )
     poll_raw = values.get("VERVFY_STORAGE_CLEANUP_POLL_SECONDS", "60").strip()
     try:
         poll_seconds = int(poll_raw)
@@ -199,7 +222,9 @@ def build_worker(env=None):
                 "Supabase Storage API role, table grants, RLS, or scoped SELECT/DELETE policies are incomplete"
             )
         sessions = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
-        storage = SupabaseStorageDeletionAdapter(binding, api_key=api_key)
+        storage = SupabaseStorageDeletionAdapter(
+            binding, api_key=api_key, authorization_token=cleanup_jwt
+        )
         worker = CleanupWorker(sessions, binding, storage)
         return worker, engine, poll_seconds
     except BaseException:
