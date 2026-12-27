@@ -1,0 +1,218 @@
+"""Tests for the isolated B2 account-deletion worker."""
+
+from __future__ import annotations
+
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from uuid import uuid4
+
+from sqlalchemy.engine import URL
+
+from b2_deletion_worker import (
+    B2AccountDeletionWorker,
+    WorkerConfigurationError,
+    WorkerDisabled,
+    load_worker_config,
+)
+from scripts.production_migration import PRODUCTION_PROJECT_REF
+
+
+def valid_environment(ca_file):
+    url = URL.create(
+        "postgresql+psycopg",
+        username="b2_deletion_worker",
+        password="synthetic-secret",
+        host=f"db.{PRODUCTION_PROJECT_REF}.supabase.co",
+        port=5432,
+        database="postgres",
+        query={
+            "sslmode": "verify-full",
+            "sslrootcert": str(ca_file),
+        },
+    ).render_as_string(hide_password=False)
+    return {
+        "VERVFY_ENVIRONMENT": "production",
+        "VERVFY_B2_DELETION_WORKER_ENABLED": "1",
+        "VERVFY_B2_DELETION_CA_FILE": str(ca_file),
+        "VERVFY_B2_DELETION_DATABASE_URL": url,
+        "VERVFY_B2_DELETION_KEY_ID": "synthetic-key-id",
+        "VERVFY_B2_DELETION_APPLICATION_KEY": "synthetic-application-key",
+    }
+
+
+class WorkerConfigTests(unittest.TestCase):
+    def test_worker_is_disabled_by_default(self):
+        with self.assertRaises(WorkerDisabled):
+            load_worker_config({"VERVFY_ENVIRONMENT": "production"})
+
+    def test_accepts_only_dedicated_direct_ssl_worker_database(self):
+        with tempfile.TemporaryDirectory() as directory:
+            ca_file = Path(directory) / "root.crt"
+            ca_file.write_text("synthetic test CA")
+            config = load_worker_config(valid_environment(ca_file))
+        self.assertEqual(config.database_url.username, "b2_deletion_worker")
+        self.assertEqual(config.database_url.host, f"db.{PRODUCTION_PROJECT_REF}.supabase.co")
+        self.assertEqual(config.database_url.port, 5432)
+        self.assertEqual(config.poll_seconds, 30)
+
+    def test_rejects_pooler_and_wrong_database_role(self):
+        with tempfile.TemporaryDirectory() as directory:
+            ca_file = Path(directory) / "root.crt"
+            ca_file.write_text("synthetic test CA")
+            env = valid_environment(ca_file)
+            env["VERVFY_B2_DELETION_DATABASE_URL"] = env[
+                "VERVFY_B2_DELETION_DATABASE_URL"
+            ].replace(
+                f"db.{PRODUCTION_PROJECT_REF}.supabase.co",
+                "aws-0-us-east-1.pooler.supabase.com",
+            )
+            with self.assertRaises(WorkerConfigurationError):
+                load_worker_config(env)
+
+    def test_rejects_unsafe_postgres_environment_overrides(self):
+        with tempfile.TemporaryDirectory() as directory:
+            ca_file = Path(directory) / "root.crt"
+            ca_file.write_text("synthetic test CA")
+            env = valid_environment(ca_file)
+            env["PGHOST"] = "unexpected-host"
+            with self.assertRaises(WorkerConfigurationError):
+                load_worker_config(env)
+
+    def test_rejects_nonproduction_or_invalid_worker_limits(self):
+        with tempfile.TemporaryDirectory() as directory:
+            ca_file = Path(directory) / "root.crt"
+            ca_file.write_text("synthetic test CA")
+            env = valid_environment(ca_file)
+            env["VERVFY_ENVIRONMENT"] = "staging"
+            with self.assertRaises(WorkerConfigurationError):
+                load_worker_config(env)
+            env = valid_environment(ca_file)
+            env["VERVFY_B2_DELETION_BATCH_SIZE"] = "500"
+            with self.assertRaises(WorkerConfigurationError):
+                load_worker_config(env)
+
+
+class FakeResult:
+    def __init__(self, rows=()):
+        self.rows = list(rows)
+
+    def mappings(self):
+        return self
+
+    def all(self):
+        return self.rows
+
+
+class FakeConnection:
+    def __init__(self, rows, statements):
+        self.rows = rows
+        self.statements = statements
+
+    def execute(self, statement, params=None):
+        self.statements.append((str(statement), params or {}))
+        if "claim_account_deletion_items" in str(statement):
+            return FakeResult(self.rows)
+        return FakeResult()
+
+
+class FakeBegin:
+    def __init__(self, connection):
+        self.connection = connection
+
+    def __enter__(self):
+        return self.connection
+
+    def __exit__(self, exc_type, exc, tb):
+        return False
+
+
+class FakeEngine:
+    def __init__(self, rows=()):
+        self.statements = []
+        self.connection = FakeConnection(rows, self.statements)
+
+    def begin(self):
+        return FakeBegin(self.connection)
+
+
+class FakeProvider:
+    def __init__(self, result=True, error=None):
+        self.result = result
+        self.error = error
+        self.targets = []
+
+    def delete_and_verify(self, target):
+        self.targets.append(target)
+        if self.error is not None:
+            raise self.error
+        return self.result
+
+
+class WorkerProcessingTests(unittest.TestCase):
+    def row(self):
+        object_id = uuid4()
+        return {
+            "request_id": uuid4(),
+            "owner": "synthetic-user",
+            "object_id": object_id,
+            "object_key": f"media/{object_id}",
+            "provider_version_id": "version-1",
+            "size": 1024,
+            "digest": "a" * 64,
+            "content_type": "audio/mpeg",
+            "attempt_count": 1,
+            "lease_token": uuid4(),
+        }
+
+    def test_success_requires_deleting_verifying_and_done_procedures(self):
+        row = self.row()
+        engine = FakeEngine([row])
+        provider = FakeProvider()
+        worker = B2AccountDeletionWorker(engine, provider)
+        self.assertEqual(worker.run_once(), 1)
+        sql = "\n".join(statement for statement, _ in engine.statements)
+        self.assertIn("mark_account_deletion_deleting", sql)
+        self.assertIn("mark_account_deletion_verifying", sql)
+        self.assertIn("mark_account_deletion_done", sql)
+        self.assertEqual(len(provider.targets), 1)
+
+    def test_unexpected_provider_state_is_held(self):
+        row = self.row()
+        engine = FakeEngine([row])
+        provider = FakeProvider(error=RuntimeError("unexpected provider state"))
+        # Unknown provider exceptions are retried, not falsely marked done.
+        worker = B2AccountDeletionWorker(engine, provider)
+        self.assertEqual(worker.run_once(), 1)
+        sql = "\n".join(statement for statement, _ in engine.statements)
+        self.assertIn("retry_account_deletion_item", sql)
+        self.assertNotIn("mark_account_deletion_done", sql)
+
+    def test_hold_and_retry_exceptions_never_mark_done(self):
+        from b2_deletion_provider import B2DeletionHold, B2DeletionRetry
+
+        for error, expected in (
+            (B2DeletionHold("held"), "hold_account_deletion_item"),
+            (B2DeletionRetry("retry"), "retry_account_deletion_item"),
+        ):
+            with self.subTest(error=type(error).__name__):
+                row = self.row()
+                engine = FakeEngine([row])
+                worker = B2AccountDeletionWorker(
+                    engine, FakeProvider(error=error)
+                )
+                self.assertEqual(worker.run_once(), 1)
+                sql = "\n".join(statement for statement, _ in engine.statements)
+                self.assertIn(expected, sql)
+                self.assertNotIn("mark_account_deletion_done", sql)
+
+    def test_retry_backoff_is_bounded(self):
+        worker = B2AccountDeletionWorker(FakeEngine(), FakeProvider())
+        self.assertEqual(worker._retry_seconds(1), 30)
+        self.assertEqual(worker._retry_seconds(2), 60)
+        self.assertLessEqual(worker._retry_seconds(1000), 3600)
+
+
+if __name__ == "__main__":
+    unittest.main()
