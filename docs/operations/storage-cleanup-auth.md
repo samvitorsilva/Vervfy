@@ -11,9 +11,18 @@ secret.
    `20261227190147_storage_cleanup_api_permissions` through an execution path
    running as `supabase_admin`. The ordinary `postgres` login cannot assume
    `supabase_storage_admin`, which owns `storage.objects`; this migration
-   deliberately refuses to run under the wrong role.
-3. Apply Alembic `0058_storage_cleanup_api_permissions`.
-4. In Supabase Dashboard, open **Authentication → Hooks → Custom Access Token**.
+   deliberately refuses to run under the wrong role. It also grants
+   `supabase_auth_admin` the schema USAGE required to resolve the Auth hook.
+3. Run `scripts/preflight_0058_storage_cleanup.sql` as `supabase_admin`.
+   It requires exact Alembic 0057, confirms both physical deletion gates are
+   closed, and temporarily grants CREATE on `public` and `vervfy_storage`
+   to the restricted lifecycle owner.
+4. Apply Alembic `0058_storage_cleanup_api_permissions` using the direct
+   `vervfy_prod_migrator` login. Its preflight verifies those DBA grants.
+5. Immediately after the production migration runner passes, run
+   `scripts/postflight_0058_storage_cleanup.sql` as `supabase_admin`.
+   It revokes both temporary CREATE grants and verifies they are absent.
+6. In Supabase Dashboard, open **Authentication → Hooks → Custom Access Token**.
    Select the Postgres function
    `public.vervfy_storage_cleanup_access_token_hook` and save the hook.
 5. Create a dedicated, confirmed Supabase Auth user for the cleanup process.
