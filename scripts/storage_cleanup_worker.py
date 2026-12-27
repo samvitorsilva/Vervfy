@@ -168,6 +168,18 @@ def build_worker(env=None):
                         FROM pg_catalog.pg_policies p
                         WHERE p.schemaname='storage'
                           AND p.tablename='objects'
+                          AND p.policyname='storage_cleanup_worker_select_managed'
+                          AND p.cmd='SELECT'
+                          AND p.roles::text[] @> ARRAY['storage_cleanup_worker']::text[]
+                          AND p.qual ILIKE '%cleanup_object_delete_allowed%'
+                          AND p.qual ILIKE '%allow_only_operation%'
+                          AND p.qual ILIKE '%delete_many%'
+                    ) AS scoped_select_policy,
+                    EXISTS (
+                        SELECT 1
+                        FROM pg_catalog.pg_policies p
+                        WHERE p.schemaname='storage'
+                          AND p.tablename='objects'
                           AND p.policyname='storage_cleanup_worker_delete_managed'
                           AND p.cmd='DELETE'
                           AND p.roles::text[] @> ARRAY['storage_cleanup_worker']::text[]
@@ -182,7 +194,7 @@ def build_worker(env=None):
             raise RuntimeError("Managed Storage cleanup gate must be installed and enabled")
         if not all(api_access.values()):
             raise RuntimeError(
-                "Supabase Storage API role, table grants, RLS, or scoped delete policy is incomplete"
+                "Supabase Storage API role, table grants, RLS, or scoped SELECT/DELETE policies are incomplete"
             )
         sessions = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
         storage = SupabaseStorageDeletionAdapter(binding, api_key=api_key)
