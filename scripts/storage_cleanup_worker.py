@@ -6,11 +6,9 @@ uses a fresh transaction and the claim token.
 """
 from __future__ import annotations
 
-import base64
-import json
 import logging
 import os
-import time
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
@@ -120,25 +118,16 @@ def build_worker(env=None):
             "A non-privileged Supabase project API key is required for Storage cleanup"
         )
 
-    cleanup_jwt = values.get("VERVFY_STORAGE_CLEANUP_JWT", "").strip()
+    auth_email = values.get("VERVFY_STORAGE_CLEANUP_AUTH_EMAIL", "").strip()
+    auth_password = values.get("VERVFY_STORAGE_CLEANUP_AUTH_PASSWORD", "")
+    auth_user_id = values.get("VERVFY_STORAGE_CLEANUP_AUTH_USER_ID", "").strip()
+    if not auth_email or not auth_password:
+        raise RuntimeError("A dedicated Supabase cleanup Auth account is required")
     try:
-        parts = cleanup_jwt.split(".")
-        if len(parts) != 3:
-            raise ValueError("invalid JWT shape")
-        claims = json.loads(
-            base64.urlsafe_b64decode(parts[1] + "=" * (-len(parts[1]) % 4))
-        )
-    except (IndexError, ValueError, TypeError, json.JSONDecodeError):
-        raise RuntimeError("Storage cleanup authorization must be a scoped JWT") from None
-    if (
-        not isinstance(claims, dict)
-        or claims.get("role") != "storage_cleanup_worker"
-        or not isinstance(claims.get("exp"), (int, float))
-        or claims["exp"] <= time.time()
-    ):
-        raise RuntimeError(
-            "Storage cleanup JWT must be unexpired and use the restricted storage_cleanup_worker role"
-        )
+        auth_user_id = str(uuid.UUID(auth_user_id))
+    except (TypeError, ValueError, AttributeError):
+        raise RuntimeError("The cleanup Auth user ID must be a UUID") from None
+
     poll_raw = values.get("VERVFY_STORAGE_CLEANUP_POLL_SECONDS", "60").strip()
     try:
         poll_seconds = int(poll_raw)
@@ -174,18 +163,15 @@ def build_worker(env=None):
             }).scalar_one()
             api_access = connection.execute(text("""
                 SELECT
-                    pg_catalog.pg_has_role(
-                        'authenticator','storage_cleanup_worker','SET'
-                    ) AS authenticator_can_assume,
                     pg_catalog.has_schema_privilege(
-                        'storage_cleanup_worker','storage','USAGE'
-                    ) AS storage_schema_usage,
+                        'authenticated','storage','USAGE'
+                    ) AS authenticated_storage_usage,
                     pg_catalog.has_table_privilege(
-                        'storage_cleanup_worker','storage.objects','SELECT'
-                    ) AS storage_objects_select,
+                        'authenticated','storage.objects','SELECT'
+                    ) AS authenticated_objects_select,
                     pg_catalog.has_table_privilege(
-                        'storage_cleanup_worker','storage.objects','DELETE'
-                    ) AS storage_objects_delete,
+                        'authenticated','storage.objects','DELETE'
+                    ) AS authenticated_objects_delete,
                     c.relrowsecurity AS rls_enabled,
                     EXISTS (
                         SELECT 1
@@ -194,8 +180,8 @@ def build_worker(env=None):
                           AND p.tablename='objects'
                           AND p.policyname='storage_cleanup_worker_select_managed'
                           AND p.cmd='SELECT'
-                          AND p.roles::text[] @> ARRAY['storage_cleanup_worker']::text[]
-                          AND p.qual ILIKE '%cleanup_object_delete_allowed%'
+                          AND p.roles::text[] @> ARRAY['authenticated']::text[]
+                          AND p.qual ILIKE '%vervfy_storage_cleanup_object_delete_allowed%'
                           AND p.qual ILIKE '%allow_any_operation%'
                           AND p.qual ILIKE '%delete_many%'
                           AND p.qual ILIKE '%get_authenticated_info%'
@@ -207,9 +193,21 @@ def build_worker(env=None):
                           AND p.tablename='objects'
                           AND p.policyname='storage_cleanup_worker_delete_managed'
                           AND p.cmd='DELETE'
-                          AND p.roles::text[] @> ARRAY['storage_cleanup_worker']::text[]
-                          AND p.qual ILIKE '%cleanup_object_delete_allowed%'
-                    ) AS scoped_delete_policy
+                          AND p.roles::text[] @> ARRAY['authenticated']::text[]
+                          AND p.qual ILIKE '%vervfy_storage_cleanup_object_delete_allowed%'
+                          AND p.qual ILIKE '%allow_only_operation%'
+                          AND p.qual ILIKE '%delete_many%'
+                    ) AS scoped_delete_policy,
+                    pg_catalog.has_function_privilege(
+                        'authenticated',
+                        'public.vervfy_storage_cleanup_object_delete_allowed(text,text)',
+                        'EXECUTE'
+                    ) AS authenticated_helper_execute,
+                    pg_catalog.has_function_privilege(
+                        'supabase_auth_admin',
+                        'public.vervfy_storage_cleanup_access_token_hook(jsonb)',
+                        'EXECUTE'
+                    ) AS auth_hook_execute
                 FROM pg_catalog.pg_class c
                 WHERE c.oid='storage.objects'::regclass
             """)).mappings().one()
@@ -223,8 +221,14 @@ def build_worker(env=None):
             )
         sessions = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
         storage = SupabaseStorageDeletionAdapter(
-            binding, api_key=api_key, authorization_token=cleanup_jwt
+            binding,
+            api_key=api_key,
+            auth_email=auth_email,
+            auth_password=auth_password,
+            auth_user_id=auth_user_id,
         )
+        # Fail startup unless Auth issues the allowlisted, short-lived identity.
+        storage.token_provider.get_access_token()
         worker = CleanupWorker(sessions, binding, storage)
         return worker, engine, poll_seconds
     except BaseException:
