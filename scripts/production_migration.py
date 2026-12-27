@@ -49,6 +49,7 @@ UPLOAD_WORKER_ACCESS_TARGET_REVISION = "0053_upload_job_worker"
 TRACK_LOOKUP_TARGET_REVISION = "0054_b2_track_lookup_requires_live_track"
 LISTENING_DURATION_TARGET_REVISION = "0055_listening_duration"
 CLEANUP_GATE_TARGET_REVISION = "0056_managed_storage_cleanup_gate"
+B2_ACCOUNT_DELETION_TARGET_REVISION = "0057_b2_account_deletion_outbox"
 WRITER_DRAIN_TARGETS = (
     UPLOAD_QUEUE_TARGET_REVISION,
     UPLOAD_RECOVERY_TARGET_REVISION,
@@ -79,6 +80,7 @@ EXPECTED_MIGRATION_COUNTS = {
     TRACK_LOOKUP_TARGET_REVISION: 54,
     LISTENING_DURATION_TARGET_REVISION: 55,
     CLEANUP_GATE_TARGET_REVISION: 56,
+    B2_ACCOUNT_DELETION_TARGET_REVISION: 57,
 }
 STAGING_PROJECT_REF = "xgqvwqogdtktgfuubzwk"
 PRODUCTION_PROJECT_REF = "llxmskxxchpmeavorusj"
@@ -269,6 +271,7 @@ def validate_migration_chain(target_revision: str = TARGET_REVISION) -> None:
             TRACK_LOOKUP_TARGET_REVISION,
             "0055_listening_duration",
             CLEANUP_GATE_TARGET_REVISION,
+            B2_ACCOUNT_DELETION_TARGET_REVISION,
         ),
         FOLLOWUP_TARGET_REVISION: (
             FOLLOWUP_TARGET_REVISION,
@@ -280,6 +283,7 @@ def validate_migration_chain(target_revision: str = TARGET_REVISION) -> None:
             TRACK_LOOKUP_TARGET_REVISION,
             "0055_listening_duration",
             CLEANUP_GATE_TARGET_REVISION,
+            B2_ACCOUNT_DELETION_TARGET_REVISION,
         ),
         UPLOAD_QUEUE_TARGET_REVISION: (
             UPLOAD_QUEUE_TARGET_REVISION,
@@ -290,6 +294,7 @@ def validate_migration_chain(target_revision: str = TARGET_REVISION) -> None:
             TRACK_LOOKUP_TARGET_REVISION,
             "0055_listening_duration",
             CLEANUP_GATE_TARGET_REVISION,
+            B2_ACCOUNT_DELETION_TARGET_REVISION,
         ),
         UPLOAD_RECOVERY_TARGET_REVISION: (
             UPLOAD_RECOVERY_TARGET_REVISION,
@@ -298,6 +303,7 @@ def validate_migration_chain(target_revision: str = TARGET_REVISION) -> None:
             TRACK_LOOKUP_TARGET_REVISION,
             "0055_listening_duration",
             CLEANUP_GATE_TARGET_REVISION,
+            B2_ACCOUNT_DELETION_TARGET_REVISION,
         ),
         UPLOAD_ACCESS_TARGET_REVISION: (
             UPLOAD_ACCESS_TARGET_REVISION,
@@ -305,23 +311,30 @@ def validate_migration_chain(target_revision: str = TARGET_REVISION) -> None:
             TRACK_LOOKUP_TARGET_REVISION,
             "0055_listening_duration",
             CLEANUP_GATE_TARGET_REVISION,
+            B2_ACCOUNT_DELETION_TARGET_REVISION,
         ),
         UPLOAD_WORKER_ACCESS_TARGET_REVISION: (
             UPLOAD_WORKER_ACCESS_TARGET_REVISION,
             TRACK_LOOKUP_TARGET_REVISION,
             "0055_listening_duration",
             CLEANUP_GATE_TARGET_REVISION,
+            B2_ACCOUNT_DELETION_TARGET_REVISION,
         ),
         TRACK_LOOKUP_TARGET_REVISION: (
             TRACK_LOOKUP_TARGET_REVISION,
             LISTENING_DURATION_TARGET_REVISION,
             CLEANUP_GATE_TARGET_REVISION,
+            B2_ACCOUNT_DELETION_TARGET_REVISION,
         ),
         LISTENING_DURATION_TARGET_REVISION: (
             LISTENING_DURATION_TARGET_REVISION,
             CLEANUP_GATE_TARGET_REVISION,
+            B2_ACCOUNT_DELETION_TARGET_REVISION,
         ),
-        CLEANUP_GATE_TARGET_REVISION: (CLEANUP_GATE_TARGET_REVISION,),
+        CLEANUP_GATE_TARGET_REVISION: (
+            CLEANUP_GATE_TARGET_REVISION,
+            B2_ACCOUNT_DELETION_TARGET_REVISION,
+        ),
     }[target_revision]
     expected_count = EXPECTED_MIGRATION_COUNTS.get(repository_head)
     if (
