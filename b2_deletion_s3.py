@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 import threading
-from urllib.parse import unquote, urlsplit
+from urllib.parse import parse_qsl, unquote, urlsplit
 
 from b2_storage import BUCKET, ENDPOINT, PREFIX, REGION, B2Error
 
@@ -89,6 +89,18 @@ class B2DeletionS3Boundary:
                 raise B2Error("B2 pagination marker escaped the exact object key")
             if key_marker is None and version_marker is not None:
                 raise B2Error("B2 version marker requires its exact key marker")
+            expected_query = [
+                ("versions", ""),
+                ("prefix", key),
+                ("max-keys", str(max_keys)),
+            ]
+            if key_marker is not None:
+                expected_query.extend([
+                    ("key-marker", key_marker),
+                    ("version-id-marker", version_marker),
+                ])
+            self.state.expected_query = sorted(expected_query)
+            self.state.expected_key = key
             return
 
         if model.name == "DeleteObject":
@@ -102,6 +114,9 @@ class B2DeletionS3Boundary:
                 raise B2Error("B2 deletion requires one exact object version")
             if set(params) - {"Bucket", "Key", "VersionId"}:
                 raise B2Error("Unexpected B2 deletion parameters")
+            self.state.expected_query = [("versionId", version_id)]
+            self.state.expected_key = key
+            self.state.expected_version = version_id
             return
 
         raise B2Error("B2 deletion operation is blocked")
@@ -139,6 +154,18 @@ class B2DeletionS3Boundary:
             or request.method != expected_method
         ):
             raise B2Error("B2 deletion endpoint or HTTP method mismatch")
+
+        try:
+            actual_query = sorted(
+                parse_qsl(parts.query, keep_blank_values=True, strict_parsing=True)
+            )
+        except ValueError:
+            raise B2Error("B2 deletion request has a malformed query") from None
+        if actual_query != getattr(self.state, "expected_query", None):
+            raise B2Error("B2 deletion request query differs from approved parameters")
+        if operation == "DeleteObject":
+            if path != f"/{BUCKET}/{self.state.expected_key}":
+                raise B2Error("B2 deletion URL does not match the exact object key")
 
         self.state.sends = getattr(self.state, "sends", 0) + 1
         if self.state.sends != 1:
