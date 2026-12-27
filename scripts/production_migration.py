@@ -842,9 +842,11 @@ def _check_account_deletion_preflight(connection: Connection) -> None:
             "Migration login must own the B2 schema/ledger and users table, and the deletion owner must be ready"
         )
 
+    connection.exec_driver_sql("SET LOCAL ROLE vervfy_storage_lifecycle_owner")
     cleanup_gate = connection.execute(text("""
         SELECT enabled FROM vervfy_storage.cleanup_gate WHERE singleton
     """)).scalar_one_or_none()
+    connection.exec_driver_sql("RESET ROLE")
     if cleanup_gate is not False:
         raise MigrationBlocked("Supabase physical storage cleanup gate must remain closed")
 
@@ -866,14 +868,10 @@ def _verify_account_deletion_postflight(connection: Connection) -> None:
     if revision != [ACCOUNT_DELETION_TARGET_REVISION]:
         raise MigrationBlocked("Account-deletion migration postflight revision differs")
 
-    gates = connection.execute(text("""
-        SELECT
-          (SELECT enabled FROM vervfy_storage.cleanup_gate WHERE singleton),
-          (SELECT enabled FROM vervfy_b2.account_deletion_gate WHERE singleton)
-    """)).one()
-    if tuple(gates) != (False, False):
-        raise MigrationBlocked("Account-deletion postflight found an enabled physical cleanup gate")
-
+    connection.exec_driver_sql("SET LOCAL ROLE vervfy_storage_lifecycle_owner")
+    cleanup_gate = connection.execute(text("""
+        SELECT enabled FROM vervfy_storage.cleanup_gate WHERE singleton
+    """)).scalar_one_or_none()
     principal = connection.execute(text("""
         SELECT c.relrowsecurity,c.relforcerowsecurity,
                pg_catalog.pg_get_userbyid(c.relowner),
@@ -881,6 +879,21 @@ def _verify_account_deletion_postflight(connection: Connection) -> None:
         FROM pg_catalog.pg_class c
         WHERE c.oid='vervfy_storage.cleanup_principals'::regclass
     """)).one_or_none()
+    connection.exec_driver_sql("RESET ROLE")
+
+    connection.exec_driver_sql("SET LOCAL ROLE vervfy_b2_deletion_owner")
+    b2_gate = connection.execute(text("""
+        SELECT enabled FROM vervfy_b2.account_deletion_gate WHERE singleton
+    """)).scalar_one_or_none()
+    outbox = connection.execute(text("""
+        SELECT
+          (SELECT count(*) FROM vervfy_b2.account_deletion_requests),
+          (SELECT count(*) FROM vervfy_b2.account_deletion_items)
+    """)).one()
+    connection.exec_driver_sql("RESET ROLE")
+
+    if (cleanup_gate, b2_gate) != (False, False):
+        raise MigrationBlocked("Account-deletion postflight found an enabled physical cleanup gate")
     if principal is None or tuple(principal) != (
         True, True, "vervfy_storage_lifecycle_owner", 0
     ):
@@ -906,11 +919,6 @@ def _verify_account_deletion_postflight(connection: Connection) -> None:
     ):
         raise MigrationBlocked("Supabase cleanup-token hook postflight differs")
 
-    outbox = connection.execute(text("""
-        SELECT
-          (SELECT count(*) FROM vervfy_b2.account_deletion_requests),
-          (SELECT count(*) FROM vervfy_b2.account_deletion_items)
-    """)).one()
     if tuple(outbox) != (0, 0):
         raise MigrationBlocked("Account-deletion outbox must start empty")
 
