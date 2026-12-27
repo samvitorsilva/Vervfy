@@ -198,32 +198,6 @@ class B2AccountDeletionOutboxPostgresTests(unittest.TestCase):
     def test_account_cleanup_queues_all_tenant_storage_objects(self):
         ready_orphan = uuid.uuid4()
         reserved_orphan = uuid.uuid4()
-        self._insert_object(ready_orphan, state="ready")
-        self._insert_object(reserved_orphan, state="held", version=None)
-
-        queued = self.connection.execute(
-            sa.text(
-                "SELECT vervfy_storage.queue_account_storage_cleanup('a')"
-            )
-        ).scalar_one()
-        self.assertEqual(queued, 2)
-
-        jobs = self.connection.execute(
-            sa.text("""
-                SELECT object_id,state FROM vervfy_storage.cleanup_jobs
-                WHERE object_id IN (:ready,:reserved)
-                ORDER BY object_id
-            """),
-            {"ready": ready_orphan, "reserved": reserved_orphan},
-        ).all()
-        self.assertEqual(
-            {row.object_id: row.state for row in jobs},
-            {ready_orphan: "pending", reserved_orphan: "held"},
-        )
-
-    def test_account_cleanup_queues_all_tenant_storage_objects(self):
-        ready_orphan = uuid.uuid4()
-        reserved_orphan = uuid.uuid4()
         self._insert_storage_object(ready_orphan, state="ready")
         self._insert_storage_object(reserved_orphan, state="reserved")
         self.connection.execute(
