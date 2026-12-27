@@ -198,6 +198,19 @@ def build_worker(env=None):
                           AND p.qual ILIKE '%allow_only_operation%'
                           AND p.qual ILIKE '%delete_many%'
                     ) AS scoped_delete_policy,
+                    EXISTS (
+                        SELECT 1
+                        FROM pg_catalog.pg_policies p
+                        WHERE p.schemaname='storage'
+                          AND p.tablename='objects'
+                          AND p.policyname='storage_cleanup_identity_restrict_all'
+                          AND p.cmd='ALL'
+                          AND p.permissive='RESTRICTIVE'
+                          AND p.roles::text[] @> ARRAY['authenticated']::text[]
+                          AND p.qual ILIKE '%vervfy_storage_cleanup_object_delete_allowed%'
+                          AND p.qual ILIKE '%user_role%'
+                          AND p.with_check ILIKE '%user_role%'
+                    ) AS scoped_restrictive_policy,
                     pg_catalog.has_function_privilege(
                         'authenticated',
                         'public.vervfy_storage_cleanup_object_delete_allowed(text,text)',
