@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import logging
 import os
-import time
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Mapping
@@ -304,8 +304,16 @@ class B2AccountDeletionWorker:
             processed += 1
         return processed
 
-    def run_forever(self, poll_seconds=30):
-        while True:
+    def run_forever(self, poll_seconds=30, stop_event=None):
+        """Poll until the host asks this worker to stop.
+
+        The event wait makes shutdown prompt and avoids leaving a sleeping
+        worker thread behind during an API lifespan restart.
+        """
+        if poll_seconds <= 0:
+            raise ValueError("poll_seconds must be positive")
+        stop_event = stop_event or threading.Event()
+        while not stop_event.is_set():
             try:
                 processed = self.run_once()
                 if processed:
@@ -320,7 +328,7 @@ class B2AccountDeletionWorker:
                     "B2 deletion worker iteration failed (%s)",
                     type(exc).__name__,
                 )
-            time.sleep(poll_seconds)
+            stop_event.wait(poll_seconds)
 
 
 def build_worker(env: Mapping[str, str] | None = None):
