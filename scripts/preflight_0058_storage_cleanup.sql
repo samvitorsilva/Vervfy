@@ -24,8 +24,14 @@ BEGIN
         WHERE rolname='vervfy_storage_lifecycle_owner'
           AND NOT rolcanlogin AND NOT rolsuper AND NOT rolbypassrls
           AND NOT rolcreatedb AND NOT rolcreaterole AND NOT rolreplication
+    ) OR NOT EXISTS (
+        SELECT 1 FROM pg_catalog.pg_roles
+        WHERE rolname='vervfy_prod_migrator'
+          AND rolcanlogin AND NOT rolsuper AND NOT rolbypassrls
+          AND NOT rolcreatedb AND NOT rolcreaterole
+          AND NOT rolreplication AND NOT rolinherit
     ) THEN
-        RAISE EXCEPTION 'Restricted storage lifecycle owner role is missing or unsafe';
+        RAISE EXCEPTION 'Restricted lifecycle owner or migration login role is missing or unsafe';
     END IF;
 
     IF to_regnamespace('vervfy_storage') IS NULL
