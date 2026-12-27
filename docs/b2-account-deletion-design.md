@@ -87,6 +87,20 @@ No production deletion worker should run until the migration, worker, provider p
 - The migration must not grant the worker any direct access to `public.users`, `public.tracks`, upload jobs, or the immutable B2 tables. A separate login role/credential and separate B2 delete-capable S3 client require explicit infrastructure provisioning; SQL migration alone cannot safely create or distribute those credentials.
 
 
+## Retained account-linked metadata
+
+The deletion outbox intentionally preserves technical evidence while physical
+cleanup is pending. This is separate from deleting the user's account content.
+The current production B2 egress ledger is immutable and stores owner ID, byte
+count, charge timestamp, and purpose. The B2 object/mapping ledgers and Supabase
+object/cleanup-job ledgers also preserve internal owner identifiers and object
+metadata. These records must not be silently purged: they support usage
+accounting, ownership reconciliation, and proof that cleanup obligations were
+completed. However, they remain account-linked technical metadata and need an
+explicit retention/anonymization policy. Complete erasure must not be claimed
+until that policy is documented and implemented, including the retention period
+and conditions for irreversible owner-ID anonymization.
+
 ## Account-delete trigger and concurrency contract
 
 The account deletion code already locks the `public.users` row `FOR UPDATE` and deletes the user last in its transaction. A `BEFORE DELETE ON public.users` trigger can therefore create the cleanup request atomically without changing the ordering of the existing Python deletion routine. It sees the complete B2 object ledger and immutable B2 mappings even though `public.tracks` rows have already been deleted.

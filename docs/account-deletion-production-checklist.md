@@ -47,6 +47,38 @@ Physical production deletion remains disabled:
 Cleanup obligations intentionally survive account-record deletion. Do not purge
 those obligations or mistake their presence for an incomplete account-row delete.
 
+## Production retention findings (2026-12-27)
+
+The active-user relational records are mostly protected by cascading foreign keys,
+including WebAuthn credentials through their account handle. Two categories still
+need a separate retention decision before Vervfy can promise complete erasure:
+
+- `vervfy_b2.egress` is immutable and stores owner ID, bytes, charge time, and
+  purpose. Production currently has 184 rows for two owner IDs with no live user;
+  both IDs also appear in the orphaned B2 object ledger. These are retained usage
+  records, not proof of remaining audio bytes. They cannot be attributed to a
+  username from current production data.
+- The B2 object/mapping ledger, Supabase storage object ledger, and cleanup-job
+  records retain internal owner/tenant IDs and object metadata so deletion
+  obligations and audit history are not lost. The 0057 B2 outbox also retains
+  object identity and deletion-verification metadata. These records are not
+  provider files, but they are still account-linked technical metadata.
+
+Current storage inventory:
+- B2: 90 objects belong to two owner IDs with no live account. Provider-side
+  existence has not been independently verified; do not delete them by guess.
+- Supabase Storage: 19 objects belong to three tenant IDs with no live account.
+  They are not attributed to any specific username.
+- Supabase cleanup jobs: 192 legacy objects remain held. One additional held
+  managed artist-photo object belongs to an active account and must stay held.
+  The 21 done jobs were manually confirmed; there are no pending/retry jobs.
+
+Before describing deletion as complete erasure, define the purpose and retention
+period for these technical records and decide whether/when owner identifiers can
+be irreversibly anonymized without losing required deletion, security, or abuse
+evidence. Never remove immutable ledgers or held cleanup obligations merely to
+make the counts reach zero.
+
 ## Prepare an isolated test
 
 1. Use a dedicated test browser profile with no personal Vervfy data. Create a
