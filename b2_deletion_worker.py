@@ -163,7 +163,11 @@ def load_worker_config(env: Mapping[str, str] | None = None) -> WorkerConfig:
 
 
 class B2AccountDeletionWorker:
-    def __init__(self, engine, provider, *, batch_size=10, lease_seconds=120):
+    def __init__(self, engine, provider, *, batch_size=1, lease_seconds=600):
+        if type(batch_size) is not int or batch_size != 1:
+            raise ValueError("B2 deletion worker must claim exactly one object at a time")
+        if type(lease_seconds) is not int or not 600 <= lease_seconds <= 900:
+            raise ValueError("B2 deletion worker lease must be between 600 and 900 seconds")
         self.engine = engine
         self.provider = provider
         self.batch_size = batch_size
