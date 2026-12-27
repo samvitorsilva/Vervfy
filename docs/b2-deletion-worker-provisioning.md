@@ -57,10 +57,13 @@ restricted lifecycle role, and grants only:
   needed for tenant-bound claim cleanup;
 - temporary `USAGE` on `vervfy_storage` and `TRIGGER` on
   `vervfy_storage.objects` to `vervfy_prod_migrator`, needed to attach the
-  account-owner insert guard without changing table ownership.
+  account-owner insert guard without changing table ownership;
+- temporary `SET TRUE`, `INHERIT FALSE`, non-admin membership in
+  `vervfy_storage_lifecycle_owner` for `vervfy_prod_migrator`, needed to
+  create the SECURITY DEFINER routines under their dedicated owner.
 
 Then run the Alembic 0057 migration using the direct migration login. The
-migration fails closed if any of the four prerequisites is missing.
+migration fails closed if any of the five prerequisites is missing.
 Immediately after the migration commits, run
 `scripts/postflight_0057_storage_lifecycle.sql` as the database administrator.
 It requires exact revision 0057, verifies the new routines are owned by the
