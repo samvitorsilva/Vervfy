@@ -56,3 +56,25 @@ def test_production_runner_checks_auth_schema_usage_and_storage_identity():
     assert '"supabase_storage_admin" not in helper' in runner
     assert '"authenticator" in helper' in runner
     assert "0058 requires the DBA schema-privilege preflight" in runner
+
+
+def test_0057_preflight_and_postflight_fence_temporary_trigger_capabilities():
+    migration = (
+        ROOT / "alembic/versions/0057_b2_account_deletion_outbox.py"
+    ).read_text()
+    preflight = (ROOT / "scripts/preflight_0057_storage_lifecycle.sql").read_text()
+    postflight = (ROOT / "scripts/postflight_0057_storage_lifecycle.sql").read_text()
+
+    assert "has_table_privilege(" in migration
+    assert "'vervfy_storage.objects','TRIGGER'" in migration
+    assert "pg_catalog.pg_has_role(current_user,:owner,'SET')" in migration
+    assert "GRANT EXECUTE ON FUNCTION " in migration
+    assert "REVOKE EXECUTE ON FUNCTION " in migration
+
+    assert "GRANT TRIGGER ON TABLE vervfy_storage.objects" in preflight
+    assert "GRANT vervfy_storage_lifecycle_owner TO vervfy_prod_migrator" in preflight
+    assert "GRANT USAGE ON SCHEMA vervfy_storage TO vervfy_prod_migrator" in preflight
+
+    assert "REVOKE TRIGGER ON TABLE vervfy_storage.objects" in postflight
+    assert "REVOKE USAGE ON SCHEMA vervfy_storage" in postflight
+    assert "REVOKE vervfy_storage_lifecycle_owner FROM vervfy_prod_migrator" in postflight
