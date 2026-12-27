@@ -784,6 +784,24 @@ class ProductionAuthorizationTests(unittest.TestCase):
             CLEANUP_GATE_TARGET_REVISION,
         )
 
+    def test_0057_outbox_is_present_in_history_but_not_production_authorized(self):
+        from scripts.production_migration import B2_ACCOUNT_DELETION_TARGET_REVISION
+
+        self.assertEqual(
+            B2_ACCOUNT_DELETION_TARGET_REVISION,
+            "0057_b2_account_deletion_outbox",
+        )
+        self.assertEqual(
+            production_runner.EXPECTED_MIGRATION_COUNTS[
+                B2_ACCOUNT_DELETION_TARGET_REVISION
+            ],
+            57,
+        )
+        self.assertNotIn(B2_ACCOUNT_DELETION_TARGET_REVISION, AUTHORIZATIONS)
+        validate_migration_chain(CLEANUP_GATE_TARGET_REVISION)
+        with self.assertRaises(MigrationBlocked):
+            validate_migration_chain(B2_ACCOUNT_DELETION_TARGET_REVISION)
+
     def test_authorization_accepts_only_the_exact_approved_target_revisions(self):
         check_args = production_runner._parser().parse_args(
             [
