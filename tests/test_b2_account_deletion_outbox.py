@@ -24,6 +24,7 @@ class B2AccountDeletionOutboxPostgresTests(unittest.TestCase):
     """Run 0057 as its intended login against an isolated PostgreSQL cluster."""
 
     migration_target = "head"
+    account_snapshot = staticmethod(fixtures.StagingPostgresTests.account_snapshot)
 
     @classmethod
     def setUpClass(cls):
