@@ -6,7 +6,6 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
 from uuid import uuid4
 
 from sqlalchemy.engine import URL
@@ -57,8 +56,8 @@ class WorkerConfigTests(unittest.TestCase):
         self.assertEqual(config.database_url.host, f"db.{PRODUCTION_PROJECT_REF}.supabase.co")
         self.assertEqual(config.database_url.port, 5432)
         self.assertEqual(config.poll_seconds, 30)
-        self.assertEqual(config.batch_size, 5)
-        self.assertEqual(config.lease_seconds, 300)
+        self.assertEqual(config.batch_size, 1)
+        self.assertEqual(config.lease_seconds, 600)
 
     def test_rejects_pooler_and_wrong_database_role(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -102,7 +101,11 @@ class WorkerConfigTests(unittest.TestCase):
             with self.assertRaises(WorkerConfigurationError):
                 load_worker_config(env)
             env = valid_environment(ca_file)
-            env["VERVFY_B2_DELETION_BATCH_SIZE"] = "500"
+            env["VERVFY_B2_DELETION_BATCH_SIZE"] = "2"
+            with self.assertRaises(WorkerConfigurationError):
+                load_worker_config(env)
+            env = valid_environment(ca_file)
+            env["VERVFY_B2_DELETION_LEASE_SECONDS"] = "300"
             with self.assertRaises(WorkerConfigurationError):
                 load_worker_config(env)
 
