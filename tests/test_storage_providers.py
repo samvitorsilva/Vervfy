@@ -307,6 +307,9 @@ class ProviderQuotaPostgresTests(unittest.TestCase):
                     WITH ADMIN FALSE, INHERIT FALSE, SET TRUE
             """)
             c.exec_driver_sql(
+                "GRANT USAGE ON SCHEMA public TO vervfy_prod_migrator"
+            )
+            c.exec_driver_sql(
                 "GRANT USAGE ON SCHEMA public TO vervfy_b2_deletion_owner"
             )
             c.exec_driver_sql(
