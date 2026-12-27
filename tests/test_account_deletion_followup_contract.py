@@ -1,0 +1,55 @@
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_0058_requires_dba_schema_privileges_without_self_granting():
+    migration = (
+        ROOT / "alembic/versions/0058_storage_cleanup_api_permissions.py"
+    ).read_text()
+
+    assert "has_schema_privilege(:owner,'vervfy_storage','CREATE')" in migration
+    assert "has_schema_privilege(:owner,'public','CREATE')" in migration
+    assert "pg_catalog.pg_has_role(current_user,:owner,'SET')" in migration
+    assert "GRANT CREATE ON SCHEMA vervfy_storage" not in migration
+    assert "REVOKE CREATE ON SCHEMA vervfy_storage" not in migration
+
+
+def test_storage_rls_helper_checks_the_storage_api_database_identity():
+    migration = (
+        ROOT
+        / "supabase/migrations/20261227190147_storage_cleanup_api_permissions.sql"
+    ).read_text()
+
+    assert "IF session_user <> 'supabase_storage_admin' THEN" in migration
+    assert "IF session_user <> 'authenticator' THEN" not in migration
+    assert "GRANT USAGE ON SCHEMA public TO supabase_auth_admin" in migration
+
+
+def test_0058_dba_scripts_pin_revisions_and_revoke_temporary_create():
+    preflight = (
+        ROOT / "scripts/preflight_0058_storage_cleanup.sql"
+    ).read_text()
+    postflight = (
+        ROOT / "scripts/postflight_0058_storage_cleanup.sql"
+    ).read_text()
+
+    assert "current_user <> 'supabase_admin'" in preflight
+    assert "0057_b2_account_deletion_outbox" in preflight
+    assert "GRANT CREATE ON SCHEMA vervfy_storage" in preflight
+    assert "GRANT CREATE ON SCHEMA public" in preflight
+
+    assert "current_user <> 'supabase_admin'" in postflight
+    assert "0058_storage_cleanup_api_permissions" in postflight
+    assert "REVOKE CREATE ON SCHEMA vervfy_storage" in postflight
+    assert "REVOKE CREATE ON SCHEMA public" in postflight
+    assert "Both physical cleanup gates must remain closed" in postflight
+
+
+def test_production_runner_checks_auth_schema_usage_and_storage_identity():
+    runner = (ROOT / "scripts/production_migration.py").read_text()
+
+    assert "'supabase_auth_admin','public','USAGE'" in runner
+    assert '"supabase_storage_admin" not in helper' in runner
+    assert '"authenticator" in helper' in runner
+    assert "0058 requires the DBA schema-privilege preflight" in runner
