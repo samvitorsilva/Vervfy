@@ -182,7 +182,7 @@ def test_supabase_structured_not_found_is_treated_as_absent(monkeypatch):
     assert [request.method for request in requests] == ["HEAD"]
 
 
-def test_cleanup_client_uses_project_key_and_restricted_jwt_separately(monkeypatch):
+def test_cleanup_client_uses_project_key_and_auth_issued_jwt_separately(monkeypatch):
     binding = NamespaceBinding(
         namespace_id=NAMESPACE,
         environment="production",
@@ -222,3 +222,99 @@ def test_cleanup_adapter_rejects_privileged_project_secret_key():
             api_key="sb_secret_never_allowed",
             token_provider=FakeCleanupAuth(),
         )
+
+
+
+def _jwt(claims):
+    payload = base64.urlsafe_b64encode(
+        json.dumps(claims).encode()
+    ).decode().rstrip("=")
+    return "header." + payload + ".signature"
+
+
+def test_cleanup_auth_uses_password_grant_and_caches_allowlisted_token(monkeypatch):
+    binding = NamespaceBinding(
+        namespace_id=NAMESPACE,
+        environment="production",
+        endpoint="https://project.supabase.co",
+        bucket="songs",
+    )
+    user_id = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+    token = _jwt({
+        "role": "authenticated",
+        "user_role": "storage_cleanup_worker",
+        "sub": user_id,
+        "is_anonymous": False,
+        "exp": time.time() + 3600,
+    })
+    calls = []
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            calls.append(("init", kwargs))
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def post(self, path, *, json):
+            calls.append((path, json))
+            return httpx.Response(
+                200,
+                json={"access_token": token, "expires_in": 3600},
+            )
+
+    monkeypatch.setattr(storage_lifecycle.httpx, "Client", FakeClient)
+    auth = storage_lifecycle.SupabaseCleanupAuth(
+        binding,
+        api_key="sb_publishable_test",
+        email="cleanup@example.invalid",
+        password="not-a-real-password",
+        user_id=user_id,
+    )
+
+    assert auth.get_access_token() == token
+    assert auth.get_access_token() == token
+    assert len([call for call in calls if isinstance(call, tuple) and call[0].startswith("/auth/")]) == 1
+
+
+def test_cleanup_auth_rejects_unallowlisted_user_claims(monkeypatch):
+    binding = NamespaceBinding(
+        namespace_id=NAMESPACE,
+        environment="production",
+        endpoint="https://project.supabase.co",
+        bucket="songs",
+    )
+    token = _jwt({
+        "role": "authenticated",
+        "user_role": "storage_cleanup_worker",
+        "sub": "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb",
+        "is_anonymous": False,
+        "exp": time.time() + 3600,
+    })
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def post(self, _path, *, json):
+            return httpx.Response(200, json={"access_token": token})
+
+    monkeypatch.setattr(storage_lifecycle.httpx, "Client", FakeClient)
+    auth = storage_lifecycle.SupabaseCleanupAuth(
+        binding,
+        api_key="sb_publishable_test",
+        email="cleanup@example.invalid",
+        password="not-a-real-password",
+        user_id="aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+    )
+    with pytest.raises(audio_store.StorageError, match="allowlisted cleanup identity"):
+        auth.get_access_token()
