@@ -65,19 +65,27 @@ def _verify_roles(bind):
 
     memberships = bind.execute(sa.text("""
         SELECT parent.rolname AS granted_role, member.rolname AS member_role,
+               grantor.rolname AS grantor_role,
                m.admin_option,m.inherit_option,m.set_option
         FROM pg_catalog.pg_auth_members m
         JOIN pg_catalog.pg_roles parent ON parent.oid=m.roleid
         JOIN pg_catalog.pg_roles member ON member.oid=m.member
-        WHERE parent.rolname IN (:owner,:worker)
-           OR member.rolname IN (:owner,:worker)
+        JOIN pg_catalog.pg_roles grantor ON grantor.oid=m.grantor
+        WHERE (parent.rolname IN (:owner,:worker)
+           OR member.rolname IN (:owner,:worker))
+          AND member.rolname <> 'postgres'
         ORDER BY parent.rolname,member.rolname
     """), {"owner": OWNER, "worker": WORKER}).all()
+    # Supabase grants its platform-managed postgres role membership in new
+    # roles with supabase_admin as grantor. That platform role is privileged
+    # independently and is not an application/worker identity. Validate every
+    # non-platform membership strictly; in particular, no app role may assume
+    # either deletion role.
     expected = [(OWNER, MIGRATOR, False, False, True)]
     actual = [(r.granted_role,r.member_role,bool(r.admin_option),
                bool(r.inherit_option),bool(r.set_option)) for r in memberships]
     if actual != expected:
-        raise RuntimeError("0057 B2 deletion roles have unexpected membership grants")
+        raise RuntimeError("0057 B2 deletion roles have unexpected application membership grants")
     if not bind.execute(
         sa.text("SELECT pg_catalog.has_schema_privilege(:owner,'public','USAGE')"),
         {"owner": OWNER},
