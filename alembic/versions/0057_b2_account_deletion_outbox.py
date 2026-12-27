@@ -19,6 +19,33 @@ LIFECYCLE_OWNER = "vervfy_storage_lifecycle_owner"
 
 
 def _verify_roles(bind):
+    identity = bind.execute(sa.text(
+        "SELECT session_user,current_user"
+    )).one()
+    if tuple(identity) != (MIGRATOR, MIGRATOR):
+        raise RuntimeError(
+            "0057 must run through the direct vervfy_prod_migrator login"
+        )
+    ownership = bind.execute(sa.text("""
+        SELECT
+          (SELECT nspowner='vervfy_prod_migrator'::regrole
+             FROM pg_catalog.pg_namespace WHERE nspname='vervfy_b2'),
+          (SELECT count(*)=4 AND bool_and(
+                    pg_catalog.pg_get_userbyid(c.relowner)='vervfy_prod_migrator'
+                  )
+             FROM pg_catalog.pg_class c
+            WHERE c.oid IN (
+              'public.users'::regclass,
+              'vervfy_b2.objects'::regclass,
+              'vervfy_b2.track_objects'::regclass,
+              'vervfy_b2.artwork_objects'::regclass
+            ))
+    """)).one()
+    if tuple(ownership) != (True, True):
+        raise RuntimeError(
+            "0057 migration login must own the public user table, B2 ledger "
+            "tables, and B2 schema"
+        )
     roles = bind.execute(sa.text("""
         SELECT rolname,rolcanlogin,rolsuper,rolbypassrls,rolcreatedb,
                rolcreaterole,rolreplication,rolinherit
@@ -254,19 +281,27 @@ def upgrade():
     """)
 
     # The trigger owner can read the protected B2 ledger only through the
-    # reviewed tenant policies. It cannot mutate the immutable ledger.
+    # reviewed tenant policies. It cannot mutate the immutable ledger. It
+    # grants temporary EXECUTE to the migration login while still owning the
+    # functions; the login needs that privilege only to attach the triggers.
     for signature in (
         "vervfy_b2.guard_account_owned_insert()",
         "vervfy_b2.enqueue_account_deletion()",
     ):
         op.execute(f"REVOKE ALL ON FUNCTION {signature} FROM PUBLIC")
+    op.execute(
+        "GRANT EXECUTE ON FUNCTION vervfy_b2.enqueue_account_deletion() "
+        "TO vervfy_prod_migrator"
+    )
+    op.execute(
+        "GRANT EXECUTE ON FUNCTION vervfy_b2.guard_account_owned_insert() "
+        "TO vervfy_prod_migrator"
+    )
     op.execute("RESET ROLE")
 
-    # The migration login owns public.users and the B2 ledger tables; trigger
-    # creation is performed by that owner. Grant EXECUTE only for attachment,
-    # then revoke it before commit.
-    op.execute("GRANT EXECUTE ON FUNCTION vervfy_b2.enqueue_account_deletion() TO vervfy_prod_migrator")
-    op.execute("GRANT EXECUTE ON FUNCTION vervfy_b2.guard_account_owned_insert() TO vervfy_prod_migrator")
+    # The migration login owns public.users and the B2 ledger tables, so it
+    # attaches the triggers. The function owner then removes the temporary
+    # EXECUTE grants before the transaction commits.
     op.execute("""
         CREATE TRIGGER b2_enqueue_account_deletion
         BEFORE DELETE ON public.users
@@ -278,8 +313,16 @@ def upgrade():
             f"ON vervfy_b2.{table} FOR EACH ROW "
             f"EXECUTE FUNCTION vervfy_b2.guard_account_owned_insert()"
         )
-    op.execute("REVOKE EXECUTE ON FUNCTION vervfy_b2.enqueue_account_deletion() FROM vervfy_prod_migrator")
-    op.execute("REVOKE EXECUTE ON FUNCTION vervfy_b2.guard_account_owned_insert() FROM vervfy_prod_migrator")
+    op.execute(f"SET LOCAL ROLE {OWNER}")
+    op.execute(
+        "REVOKE EXECUTE ON FUNCTION vervfy_b2.enqueue_account_deletion() "
+        "FROM vervfy_prod_migrator"
+    )
+    op.execute(
+        "REVOKE EXECUTE ON FUNCTION vervfy_b2.guard_account_owned_insert() "
+        "FROM vervfy_prod_migrator"
+    )
+    op.execute("RESET ROLE")
     op.execute(f"REVOKE CREATE ON SCHEMA vervfy_b2 FROM {OWNER}")
 
     # Verify the gate is closed and runtime/worker roles have no direct access.
