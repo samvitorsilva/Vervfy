@@ -1,6 +1,5 @@
 services:
-  # Free Key Value has no disk persistence; login allowlists now live in
-  # Postgres (auth_sessions). Redis remains for rate limits / short-lived tokens.
+  # Redis is ephemeral; durable account/session and upload-queue state lives in Postgres.
   - type: keyvalue
     name: vervfy-redis
     plan: free
@@ -19,40 +18,36 @@ services:
         value: 3.12.7
       - key: VERVFY_ENVIRONMENT
         value: production
-      - key: VERVFY_ASYNC_UPLOADS
-        value: "0"
-      - key: VERVFY_UPLOAD_WORKER_ENABLED
-        value: "0"
-      - key: VERVFY_UPLOAD_QUEUE_DURABLE
-        value: "0"
-      - key: VERVFY_UPLOAD_QUEUE_RECOVERY_READY
-        value: "0"
       - key: VERVFY_HTTPS_ONLY
         value: "1"
-      # Supabase Storage is the active audio provider. B2 is retained but disabled
-      # so existing Supabase songs continue to play without B2 bandwidth limits.
+
+      # B2 is the active and sole audio-object store. Keep its credentials in
+      # Render's secret store; never put bucket credentials in this file.
       - key: VERVFY_B2_ENABLED
-        value: "0"
-      - key: VERVFY_B2_ARTWORK_ENABLED
-        value: "0"
+        value: "1"
       - key: VERVFY_B2_KEY_ID
         sync: false
       - key: VERVFY_B2_APPLICATION_KEY
         sync: false
       - key: VERVFY_B2_PLAYBACK_SIGNING_KEY_B64
         sync: false
-      - key: VERVFY_COOKIE_SAME_SITE
-        value: lax
-      - key: VERVFY_TRUSTED_PROXY_HOPS
-        # Forwarding is disabled until operator verifies proxy CIDRs and topology.
-        value: "0"
-      - key: VERVFY_SECRET_KEY
-        generateValue: true
-      - key: REDIS_URL
-        fromService:
-          type: keyvalue
-          name: vervfy-redis
-          property: connectionString
+      # These dashboard-managed values are retained without overriding the
+      # live settings during Blueprint sync.
+      - key: VERVFY_B2_BUCKET_ID
+        sync: false
+      - key: VERVFY_B2_OFFLINE_ENABLED
+        sync: false
+      - key: VERVFY_B2_ARTWORK_ENABLED
+        # Legacy compatibility flag; current global B2 rollout does not use it.
+        sync: false
+      - key: VERVFY_B2_ACCOUNT_ALLOWLIST
+        sync: false
+      - key: VERVFY_B2_LEGACY_DIAGNOSTIC_TOKEN
+        sync: false
+
+      # Supabase remains the PostgreSQL/application-data service. The private
+      # "songs" bucket setting is retained for adapter compatibility only;
+      # current audio uploads and stored audio objects are on B2.
       - key: DATABASE_URL
         sync: false
       - key: SUPABASE_URL
@@ -61,13 +56,46 @@ services:
         sync: false
       - key: SUPABASE_BUCKET
         value: songs
+
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: vervfy-redis
+          property: connectionString
+      - key: VERVFY_SECRET_KEY
+        generateValue: true
+      - key: VERVFY_ASYNC_UPLOADS
+        value: "0"
+      - key: VERVFY_UPLOAD_WORKER_ENABLED
+        value: "0"
+      - key: VERVFY_UPLOAD_QUEUE_DURABLE
+        value: "0"
+      - key: VERVFY_UPLOAD_QUEUE_RECOVERY_READY
+        value: "0"
+
+      # Security and storage rollout controls are managed in Render. In
+      # particular, do not reset a production storage-write pause on Blueprint sync.
+      - key: VERVFY_COOKIE_SAME_SITE
+        sync: false
+      - key: VERVFY_TRUSTED_PROXY_HOPS
+        sync: false
+      - key: VERVFY_STORAGE_NAMESPACE_ID
+        sync: false
+      - key: VERVFY_STORAGE_WRITES_PAUSED
+        sync: false
+      - key: VERVFY_USER_QUOTA_MB
+        sync: false
+      - key: VERVFY_AUDIO_SECURITY_HARDENING
+        sync: false
+      - key: VERVFY_AUDIO_SECURITY_CANARY_USERS
+        sync: false
+
+      # OAuth, Connect, and email settings are intentionally dashboard-managed.
       - key: GOOGLE_OAUTH_ENABLED
-        value: "0"
-      - key: VERVFY_WEBAUTHN_ENABLED
-        value: "0"
-      - key: VERVFY_CONNECT_ENABLED
-        value: "1"
-      - key: GOOGLE_OAUTH_TEST_USER_EMAIL
+        sync: false
+      - key: GOOGLE_OAUTH_PUBLIC_SIGNUP_ENABLED
+        sync: false
+      - key: GOOGLE_PASSWORD_RECOVERY_ENABLED
         sync: false
       - key: GOOGLE_CLIENT_ID
         sync: false
@@ -79,12 +107,36 @@ services:
         sync: false
       - key: GOOGLE_IDENTITY_LOOKUP_DATABASE_URL
         sync: false
-      # Password recovery mail (set in the Render dashboard secret store; do not
-      # commit credentials). Render Free blocks outbound SMTP :587, so use:
-      # EMAIL_TRANSPORT=mailjet_api
-      # VERVFY_MAILJET_API_KEY / VERVFY_MAILJET_SECRET_KEY / VERVFY_EMAIL_FROM
-      # VERVFY_PASSWORD_RECOVERY_ENABLED=0 until live delivery is verified.
-      # FRONTEND_URL must be the public HTTPS frontend origin.
+      - key: VERVFY_CONNECT_ENABLED
+        sync: false
+      - key: VERVFY_CONNECT_PUBLIC_URL
+        sync: false
+      - key: VERVFY_CONNECT_ALLOWED_ORIGINS
+        sync: false
+      - key: FRONTEND_URL
+        sync: false
+      - key: VERVFY_PUBLIC_URL
+        sync: false
+      - key: EMAIL_TRANSPORT
+        sync: false
+      - key: VERVFY_EMAIL_FROM
+        sync: false
+      - key: VERVFY_PASSWORD_RECOVERY_ENABLED
+        sync: false
+      - key: VERVFY_MAILJET_API_KEY
+        sync: false
+      - key: VERVFY_MAILJET_SECRET_KEY
+        sync: false
+      - key: VERVFY_SMTP_HOST
+        sync: false
+      - key: VERVFY_SMTP_PORT
+        sync: false
+      - key: RESEND_API_KEY
+        sync: false
+      - key: AUDIODB_API_KEY
+        sync: false
+      - key: MB_CONTACT_EMAIL
+        sync: false
 
   - type: web
     name: vervfy-next
