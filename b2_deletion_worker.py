@@ -402,6 +402,44 @@ def build_worker(env: Mapping[str, str] | None = None):
         raise
 
 
+
+def check_database_connection(env: Mapping[str, str] | None = None):
+    """Verify the dedicated DB login without opening gates or starting a worker.
+
+    This preflight reuses the worker's strict connection configuration checks,
+    but deliberately skips B2 client creation and all deletion-gate/queue SQL.
+    """
+    values = dict(os.environ if env is None else env)
+    if values.get("VERVFY_B2_DELETION_WORKER_ENABLED", "0").strip() != "0":
+        raise WorkerConfigurationError(
+            "Database preflight requires the B2 deletion worker to remain disabled"
+        )
+    # The existing config loader also validates the dedicated B2 credential
+    # settings. The override is local to this copied mapping; it does not alter
+    # the process environment or start the worker.
+    values["VERVFY_B2_DELETION_WORKER_ENABLED"] = "1"
+    config = load_worker_config(values)
+    engine = create_engine(
+        config.database_url,
+        poolclass=NullPool,
+        connect_args={
+            "application_name": "vervfy-b2-deletion-db-preflight",
+            "connect_timeout": 5,
+        },
+    )
+    try:
+        with engine.connect() as connection:
+            identity = connection.execute(text(
+                "SELECT session_user,current_user,current_database()"
+            )).one()
+        if tuple(identity) != (WORKER_ROLE, WORKER_ROLE, "postgres"):
+            raise WorkerConfigurationError(
+                "B2 deletion worker database identity is not verified"
+            )
+        return tuple(identity)
+    finally:
+        engine.dispose()
+
 def main():
     logging.basicConfig(
         level=os.environ.get("VERVFY_B2_DELETION_LOG_LEVEL", "INFO").upper(),
