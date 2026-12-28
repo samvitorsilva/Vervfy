@@ -2031,9 +2031,9 @@ class GoogleLinkStartRequest(BaseModel):
 
 
 class GoogleReauthStartRequest(BaseModel):
-    purpose: Literal[
-        "password_add", "email_change", "account_delete", "logout_all"
-    ]
+    # Google can confirm identity, but cannot provide a dependable fresh-auth
+    # challenge. This endpoint is only used for first-password identity proof.
+    purpose: Literal["password_add"]
 
 
 def _check_google_password_setup_rate(
@@ -2383,8 +2383,9 @@ async def google_oauth_callback(request: Request) -> Response:
         identity_verified_at = None
         # Linking already requires a recent, transaction-bound Vervfy password
         # check below. Google may omit auth_time; only link can use that fallback.
-        if purpose not in google_oauth.GOOGLE_IDENTITY_CONFIRMATION_PURPOSES and not (
-            purpose == "link" and "auth_time" not in claims
+        if (
+            purpose not in google_oauth.GOOGLE_IDENTITY_CONFIRMATION_PURPOSES
+            and purpose != "link"
         ):
             stage = "freshness"
             auth_time = service.require_fresh_authentication(claims)
@@ -3097,7 +3098,9 @@ class PasskeyRegistrationCompleteRequest(PasskeyRequest):
 
 
 class PasskeyActionIntentRequest(PasskeyRequest):
-    action: Literal["password_add", "email_change", "logout_all", "recovery_rotate"]
+    action: Literal[
+        "password_add", "email_change", "logout_all", "account_delete", "recovery_rotate"
+    ]
     new_password: str | None = Field(default=None, max_length=128)
     email: str | None = Field(default=None, max_length=320)
 
@@ -3380,7 +3383,9 @@ def prepare_passkey_action_intent(
 
 @app.post("/api/account/passkeys/actions/{action}/options")
 def passkey_assertion_options(
-    action: Literal["password_add", "email_change", "logout_all", "recovery_rotate"],
+    action: Literal[
+        "password_add", "email_change", "logout_all", "account_delete", "recovery_rotate"
+    ],
     payload: PasskeyAssertionOptionsRequest,
     request: Request,
     user=Depends(require_api_user),
@@ -3405,7 +3410,9 @@ def passkey_assertion_options(
 
 @app.post("/api/account/passkeys/actions/{action}/complete")
 def complete_passkey_assertion(
-    action: Literal["password_add", "email_change", "logout_all", "recovery_rotate"],
+    action: Literal[
+        "password_add", "email_change", "logout_all", "account_delete", "recovery_rotate"
+    ],
     payload: PasskeyAssertionCompleteRequest,
     request: Request,
     user=Depends(require_api_user),
@@ -3495,6 +3502,8 @@ class EmailChangeRequest(BaseModel):
 class AccountDeletionRequest(BaseModel):
     current_password: str | None = None
     confirmation: str
+    passkey_intent_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{43}$")
+    passkey_proof_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{43}$")
 
 
 class LogoutAllRequest(BaseModel):
@@ -3967,13 +3976,13 @@ def change_password(
         )
     if purpose == "password_add" and not passkey_proof:
         _check_google_password_setup_rate(request, user["id"], "submit")
+    error = auth.validate_password(payload.new_password)
+    if error:
+        raise HTTPException(status_code=400, detail=error)
     if not passkey_proof:
         verify_account_action(
             request, user, purpose, payload.current_password
         )
-    error = auth.validate_password(payload.new_password)
-    if error:
-        raise HTTPException(status_code=400, detail=error)
     if passkey_proof:
         _passkey_services()
         binding = _passkey_binding(request, user, "password_add")
@@ -4095,9 +4104,35 @@ def delete_account(
     """Permanently delete the signed-in account after explicit confirmation."""
     if payload.confirmation != "DELETE":
         raise HTTPException(status_code=400, detail='Type DELETE to confirm account deletion')
-    verify_account_action(
-        request, user, "account_delete", payload.current_password
+    passkey_proof = _require_passkey_proof_pair(
+        payload.passkey_intent_id, payload.passkey_proof_id
     )
+    if passkey_proof:
+        _passkey_services()
+        binding = _passkey_binding(request, user, "account_delete")
+        _check_passkey_rate(request, binding, "account-delete")
+        digest = _passkey_action_digest(user["id"], "account_delete")
+        try:
+            with tenant_session(user["id"]) as session, session.begin():
+                _consume_passkey_proof(
+                    session,
+                    binding,
+                    payload.passkey_intent_id,
+                    payload.passkey_proof_id,
+                    digest,
+                )
+        except passkeys.PasskeyError as exc:
+            raise HTTPException(
+                status_code=403, detail="Passkey proof is invalid or expired"
+            ) from exc
+        except SQLAlchemyError as exc:
+            raise HTTPException(
+                status_code=503, detail="Passkey verification temporarily unavailable"
+            ) from exc
+    else:
+        verify_account_action(
+            request, user, "account_delete", payload.current_password
+        )
     try:
         user_store.bump_session_version(user["id"])
         session_store.revoke_user(user["id"])
