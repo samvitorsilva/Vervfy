@@ -73,7 +73,7 @@ def test_production_runner_checks_auth_schema_usage_and_storage_identity():
     assert "0058 requires the DBA schema-privilege preflight" in runner
 
 
-def test_0057_preflight_and_postflight_fence_temporary_trigger_capabilities():
+def test_0057_preflight_and_postflight_preserve_migrator_ownership_capabilities():
     migration = (
         ROOT / "alembic/versions/0057_b2_account_deletion_outbox.py"
     ).read_text()
@@ -86,14 +86,20 @@ def test_0057_preflight_and_postflight_fence_temporary_trigger_capabilities():
     assert "GRANT EXECUTE ON FUNCTION " in migration
     assert "REVOKE EXECUTE ON FUNCTION " in migration
 
-    assert "GRANT TRIGGER ON TABLE vervfy_storage.objects" in preflight
+    assert "GRANT TRIGGER ON TABLE vervfy_storage.objects" not in preflight
+    assert "GRANT USAGE ON SCHEMA vervfy_storage TO vervfy_prod_migrator" not in preflight
+    assert "owns this schema and table" in preflight
     assert "GRANT vervfy_storage_lifecycle_owner TO vervfy_prod_migrator" not in preflight
     assert "persistent 0046 lifecycle-owner SET membership" in preflight
-    assert "GRANT USAGE ON SCHEMA vervfy_storage TO vervfy_prod_migrator" in preflight
 
-    assert "REVOKE TRIGGER ON TABLE vervfy_storage.objects" in postflight
-    assert "REVOKE USAGE ON SCHEMA vervfy_storage" in postflight
+    assert "REVOKE TRIGGER ON TABLE vervfy_storage.objects" not in postflight
+    assert "REVOKE USAGE ON SCHEMA vervfy_storage" not in postflight
     assert "REVOKE vervfy_storage_lifecycle_owner FROM vervfy_prod_migrator" not in postflight
+
+    rollback = (ROOT / "scripts/rollback_preflight_0057_storage_lifecycle.sql").read_text()
+    assert "REVOKE TRIGGER ON TABLE vervfy_storage.objects" not in rollback
+    assert "REVOKE USAGE ON SCHEMA vervfy_storage" not in rollback
+    assert "REVOKE DELETE ON TABLE vervfy_storage.recording_claims" in rollback
 
 def test_0057_has_guarded_prerequisite_rollback():
     rollback = (
