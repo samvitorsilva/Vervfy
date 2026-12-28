@@ -88,7 +88,7 @@ def test_0057_preflight_and_postflight_fence_temporary_trigger_capabilities():
 
     assert "GRANT TRIGGER ON TABLE vervfy_storage.objects" in preflight
     assert "GRANT vervfy_storage_lifecycle_owner TO vervfy_prod_migrator" not in preflight
-    assert "Persistent 0046 lifecycle-owner SET membership" in preflight
+    assert "persistent 0046 lifecycle-owner SET membership" in preflight
     assert "GRANT USAGE ON SCHEMA vervfy_storage TO vervfy_prod_migrator" in preflight
 
     assert "REVOKE TRIGGER ON TABLE vervfy_storage.objects" in postflight
