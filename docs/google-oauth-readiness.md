@@ -576,9 +576,10 @@ remain a DBA/staging verification gate.
 ## Phase 3 implementation status
 
 The backend and UI lifecycle is implemented: Google-only username onboarding,
-explicit non-email-based linking, fresh Google reauthentication, password
-creation, last-login-method-safe unlinking, sensitive-action checks, session
-version changes/rotation, and localized login/signup/account controls. Existing
+explicit non-email-based linking, account-bound first-password identity proof,
+password/passkey authorization for sensitive actions, last-login-method-safe
+unlinking, session version changes/rotation, and localized login/signup/account
+controls. Existing
 password login and registration remain available. OAuth remains disabled by
 default; keep `GOOGLE_OAUTH_ENABLED=0` until the unchecked Phase 1/2 release
 gates below are independently reviewed and verified.
