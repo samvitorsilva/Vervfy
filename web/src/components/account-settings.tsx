@@ -401,7 +401,7 @@ export default function AccountSettings({
         t(
           passkeyMethods?.passkey_count
             ? "Use your passkey to save your email."
-            : "Create a password or add a passkey to save your email.",
+            : "Create a password to save your email.",
         ),
       );
       return;
@@ -983,7 +983,7 @@ export default function AccountSettings({
                       <PasswordInput aria-label={t("Current password")} autoComplete="current-password" required value={emailPassword} onChange={(event) => setEmailPassword(event.target.value)} />
                     </>
                   ) : (
-                    <span>{t(passkeyMethods?.passkey_count ? "Use your passkey to save your email." : "Create a password or add a passkey to save your email.")}</span>
+                    <span>{t(passkeyMethods?.passkey_count ? "Use your passkey to save your email." : "Create a password to save your email.")}</span>
                   )}
                 </label>
                 <div className="acct-form-actions">
@@ -1196,7 +1196,7 @@ export default function AccountSettings({
                 <PasswordInput aria-label={t("Current password")} autoComplete="current-password" required value={logoutPassword} onChange={(event) => setLogoutPassword(event.target.value)} />
               </label>
             ) : !passkeyMethods?.passkey_count ? (
-              <p className="acct-form-msg">{t("Create a password or add a passkey to sign out of all devices.")}</p>
+              <p className="acct-form-msg">{t("Create a password to sign out of all devices.")}</p>
             ) : null}
             {passkeyFeatureState === "enabled" && passkeyBrowserSupported && passkeyMethods?.passkey_count ? (
               <button className="btn" type="button" disabled={logoutPasskeyBusy || pending} onClick={() => void logoutAllWithPasskey()}>
@@ -1238,7 +1238,7 @@ export default function AccountSettings({
                   />
                 </label>
               ) : !passkeyMethods?.passkey_count ? (
-                <p className="acct-form-msg">{t("Create a password or add a passkey before deleting your account.")}</p>
+                <p className="acct-form-msg">{t("Create a password before deleting your account.")}</p>
               ) : null}
               {passkeyMethods?.passkey_count ? (
                 <button
