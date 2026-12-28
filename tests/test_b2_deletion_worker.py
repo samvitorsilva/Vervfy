@@ -384,7 +384,7 @@ class WorkerProcessingTests(unittest.TestCase):
             captured.output[0],
         )
         self.assertNotIn("synthetic-secret", captured.output[0])
-        sql = "\\n".join(statement for statement, _ in engine.statements)
+        sql = "\n".join(statement for statement, _ in engine.statements)
         self.assertIn("hold_account_deletion_item", sql)
         self.assertNotIn("mark_account_deletion_done", sql)
 
