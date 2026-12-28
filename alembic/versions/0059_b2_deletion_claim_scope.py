@@ -17,6 +17,21 @@ MIGRATOR = "vervfy_prod_migrator"
 OWNER = "vervfy_b2_deletion_owner"
 WORKER = "b2_deletion_worker"
 
+EXPECTED_UNPINNED_HELD = {
+    "49852728-9d59-423a-b783-4f5652ac77b0",
+    "61e92ad9-f9af-4d0d-b6ae-96d141a9e7c5",
+    "65196c13-259c-49ea-9096-67b0eb6650ad",
+    "7ff05c3f-8145-4418-becc-973f57944b9b",
+    "a45f18a2-cc75-43b8-91d9-df14e645f389",
+}
+EXPECTED_PINNED_HELD = {
+    "09c9630b-8fa3-46ed-8af9-ee17590a0c0b",
+    "0bc3aed1-74c4-4fe3-b135-d86ba3e84686",
+    "13543956-f748-4a9c-b470-b4ab6b157e06",
+    "14003557-5ed3-4372-b7dc-d1120877a19d",
+    "16134d48-ec43-49ea-9e35-0603213e0747",
+}
+
 APPROVED_REQUESTS = {
     "9db0e131461940ec9d3fc22654e13346": (
         "35830c00-51ba-4ec7-8193-ad8b23b4600e", 81
