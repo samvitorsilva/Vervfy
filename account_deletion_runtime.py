@@ -37,19 +37,23 @@ class AccountDeletionRuntime:
                     raise RuntimeError(
                         "B2 deletion DB preflight requires the deletion worker to remain disabled"
                     )
+                print("B2 deletion database preflight: starting (worker remains disabled)", flush=True)
                 from b2_deletion_worker import check_database_connection
 
                 try:
-                    identity = check_database_connection()
+                    check_database_connection()
                 except Exception as exc:  # noqa: BLE001 - never log connection details
-                    log.warning(
-                        "B2 deletion database preflight failed (%s); deletion worker remains disabled",
-                        type(exc).__name__,
+                    print(
+                        f"B2 deletion database preflight: FAILED ({type(exc).__name__}); worker remains disabled",
+                        flush=True,
                     )
                 else:
-                    log.info(
-                        "B2 deletion database preflight verified dedicated role and postgres database"
+                    print(
+                        "B2 deletion database preflight: VERIFIED dedicated role and postgres database; worker remains disabled",
+                        flush=True,
                     )
+            else:
+                print("B2 deletion database preflight: skipped (flag is 0); worker remains disabled", flush=True)
 
             if os.environ.get("VERVFY_B2_DELETION_WORKER_ENABLED", "0").strip() == "1":
                 from b2_deletion_worker import WorkerDisabled, build_worker
