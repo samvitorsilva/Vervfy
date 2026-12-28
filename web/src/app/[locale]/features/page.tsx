@@ -1,7 +1,6 @@
 import { notFound } from "next/navigation";
 import type { Metadata } from "next";
 import FeaturesPage from "@/components/features-page";
-import { LanguageProvider } from "@/lib/i18n";
 import { featuresContent } from "@/lib/features-content";
 import { MARKETING_LOCALES, languageForMarketingLocale } from "@/lib/marketing-locales";
 import { siteUrl, websiteMetadata } from "@/lib/site-metadata";
@@ -66,7 +65,7 @@ export default async function LocalizedFeaturesPage({ params }: Props) {
   };
 
   return (
-    <LanguageProvider initialLanguage={language} fixedLanguage>
+    <>
       <script
         type="application/ld+json"
         dangerouslySetInnerHTML={{
@@ -74,6 +73,6 @@ export default async function LocalizedFeaturesPage({ params }: Props) {
         }}
       />
       <FeaturesPage localePrefix={`/${locale}`} />
-    </LanguageProvider>
+    </>
   );
 }

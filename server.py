@@ -54,6 +54,7 @@ import google_oauth
 import password_reset
 import staging_guard
 import storage_lifecycle
+from account_deletion_runtime import AccountDeletionRuntime
 import upload_queue
 import connect_gateway
 from account_deletion import delete_account_records as _delete_account_records
@@ -143,10 +144,13 @@ def _load_or_create_secret_key() -> str:
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    deletion_runtime = AccountDeletionRuntime()
     try:
         await run_in_threadpool(startup)
+        deletion_runtime.start()
         yield
     finally:
+        deletion_runtime.stop()
         close_b2_adapter(_app)
         close_audio_store()
 
@@ -226,6 +230,21 @@ def clear_user_b2_playback_cache(request: Request, user_id: str) -> None:
             clear(user_id)
         except Exception:  # noqa: BLE001 - cache cleanup must not block auth revocation
             log.warning("B2 playback cache invalidation failed; details omitted")
+
+def fence_user_b2_playback_cache_for_deletion(
+    request: Request, user_id: str
+) -> None:
+    """Fence this account's B2 reads before its database rows are deleted."""
+    application = getattr(request, "app", None)
+    adapter = getattr(getattr(application, "state", None), "b2_storage_adapter", None)
+    clear = getattr(adapter, "clear_playback_cache", None)
+    if not callable(clear):
+        if is_production and b2_account_enabled(user_id):
+            raise RuntimeError("B2 playback cache adapter is unavailable")
+        return
+    # Unlike best-effort logout, account deletion must stop if this instance
+    # cannot fence its in-flight reads. Do not silently proceed to DB deletion.
+    clear(user_id)
 
 
 # Provisional until startup reads the DB; must exist so /register never AttributeErrors
@@ -2012,9 +2031,9 @@ class GoogleLinkStartRequest(BaseModel):
 
 
 class GoogleReauthStartRequest(BaseModel):
-    purpose: Literal[
-        "password_add", "email_change", "account_delete", "logout_all"
-    ]
+    # Google can confirm identity, but cannot provide a dependable fresh-auth
+    # challenge. This endpoint is only used for first-password identity proof.
+    purpose: Literal["password_add"]
 
 
 def _check_google_password_setup_rate(
@@ -2360,15 +2379,6 @@ async def google_oauth_callback(request: Request) -> Response:
         if purpose == "link" and user_id is not None:
             stage = "identity_already_linked"
             return failed(config, purpose)
-        auth_time = None
-        identity_verified_at = None
-        # Linking already requires a recent, transaction-bound Vervfy password
-        # check below. Google may omit auth_time; only link can use that fallback.
-        if purpose not in google_oauth.GOOGLE_IDENTITY_CONFIRMATION_PURPOSES and not (
-            purpose == "link" and "auth_time" not in claims
-        ):
-            stage = "freshness"
-            auth_time = service.require_fresh_authentication(claims)
         if purpose == "link":
             password_verified_at = transaction.get("password_verified_at")
             if (
@@ -2397,12 +2407,11 @@ async def google_oauth_callback(request: Request) -> Response:
             _clear_google_browser_cookie(response, config)
             return response
 
-        if purpose not in {
-            "password_add",
-            "email_change",
-            "account_delete",
-            "logout_all",
-        }:
+        # Google identity confirmation is used only to add the first Vervfy
+        # password. Google does not provide a dependable fresh-auth challenge
+        # for email changes, deletion, or logout-all.
+        if purpose != "password_add":
+            stage = "other_validation"
             return failed(config, purpose)
         stage = "account_eligibility"
         security = await run_in_threadpool(
@@ -2410,29 +2419,17 @@ async def google_oauth_callback(request: Request) -> Response:
         )
         if security["has_password"] or not security["google_linked"]:
             return failed(config, purpose)
-        if purpose in google_oauth.GOOGLE_IDENTITY_CONFIRMATION_PURPOSES:
-            identity_verified_at = int(time.time())
-            proof = {
-                "proof_type": "google_identity_assertion",
-                "purpose": purpose,
-                "user_id": user["id"],
-                "session_id": expected_session_id,
-                "session_version": expected_version,
-                "identity_verified_at": identity_verified_at,
-            }
-            store_proof = service.store_password_add_identity_proof
-            store_args = (expected_session_id, proof)
-        else:
-            proof = {
-                "purpose": purpose,
-                "user_id": user["id"],
-                "session_id": expected_session_id,
-                "session_version": expected_version,
-                "auth_time": auth_time,
-                "verified_at": int(time.time()),
-            }
-            store_proof = service.store_reauthentication_proof
-            store_args = (expected_session_id, purpose, proof)
+        identity_verified_at = int(time.time())
+        proof = {
+            "proof_type": "google_identity_assertion",
+            "purpose": purpose,
+            "user_id": user["id"],
+            "session_id": expected_session_id,
+            "session_version": expected_version,
+            "identity_verified_at": identity_verified_at,
+        }
+        store_proof = service.store_password_add_identity_proof
+        store_args = (expected_session_id, proof)
         stage = "proof_storage"
         if not await run_in_threadpool(
             store_proof,
@@ -3078,7 +3075,9 @@ class PasskeyRegistrationCompleteRequest(PasskeyRequest):
 
 
 class PasskeyActionIntentRequest(PasskeyRequest):
-    action: Literal["password_add", "email_change", "logout_all", "recovery_rotate"]
+    action: Literal[
+        "password_add", "email_change", "logout_all", "account_delete", "recovery_rotate"
+    ]
     new_password: str | None = Field(default=None, max_length=128)
     email: str | None = Field(default=None, max_length=320)
 
@@ -3361,7 +3360,9 @@ def prepare_passkey_action_intent(
 
 @app.post("/api/account/passkeys/actions/{action}/options")
 def passkey_assertion_options(
-    action: Literal["password_add", "email_change", "logout_all", "recovery_rotate"],
+    action: Literal[
+        "password_add", "email_change", "logout_all", "account_delete", "recovery_rotate"
+    ],
     payload: PasskeyAssertionOptionsRequest,
     request: Request,
     user=Depends(require_api_user),
@@ -3386,7 +3387,9 @@ def passkey_assertion_options(
 
 @app.post("/api/account/passkeys/actions/{action}/complete")
 def complete_passkey_assertion(
-    action: Literal["password_add", "email_change", "logout_all", "recovery_rotate"],
+    action: Literal[
+        "password_add", "email_change", "logout_all", "account_delete", "recovery_rotate"
+    ],
     payload: PasskeyAssertionCompleteRequest,
     request: Request,
     user=Depends(require_api_user),
@@ -3476,6 +3479,8 @@ class EmailChangeRequest(BaseModel):
 class AccountDeletionRequest(BaseModel):
     current_password: str | None = None
     confirmation: str
+    passkey_intent_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{43}$")
+    passkey_proof_id: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{43}$")
 
 
 class LogoutAllRequest(BaseModel):
@@ -3829,6 +3834,11 @@ def verify_account_action(
         raise HTTPException(
             status_code=503, detail="Authentication service temporarily unavailable"
         ) from exc
+    if purpose != "password_add":
+        raise HTTPException(
+            status_code=403,
+            detail="Create a password or use an enrolled passkey for this action",
+        )
     if not security["google_linked"]:
         raise HTTPException(status_code=403, detail="A usable sign-in method is required")
     verify_google_action_proof(request, user, purpose)
@@ -3948,13 +3958,13 @@ def change_password(
         )
     if purpose == "password_add" and not passkey_proof:
         _check_google_password_setup_rate(request, user["id"], "submit")
+    error = auth.validate_password(payload.new_password)
+    if error:
+        raise HTTPException(status_code=400, detail=error)
     if not passkey_proof:
         verify_account_action(
             request, user, purpose, payload.current_password
         )
-    error = auth.validate_password(payload.new_password)
-    if error:
-        raise HTTPException(status_code=400, detail=error)
     if passkey_proof:
         _passkey_services()
         binding = _passkey_binding(request, user, "password_add")
@@ -4066,9 +4076,7 @@ def unlink_google_account(
     return {"google_linked": False}
 
 
-@app.delete(
-    "/api/account", dependencies=[Depends(require_storage_writes_enabled)]
-)
+@app.delete("/api/account")
 def delete_account(
     payload: AccountDeletionRequest,
     request: Request,
@@ -4078,9 +4086,35 @@ def delete_account(
     """Permanently delete the signed-in account after explicit confirmation."""
     if payload.confirmation != "DELETE":
         raise HTTPException(status_code=400, detail='Type DELETE to confirm account deletion')
-    verify_account_action(
-        request, user, "account_delete", payload.current_password
+    passkey_proof = _require_passkey_proof_pair(
+        payload.passkey_intent_id, payload.passkey_proof_id
     )
+    if passkey_proof:
+        _passkey_services()
+        binding = _passkey_binding(request, user, "account_delete")
+        _check_passkey_rate(request, binding, "account-delete")
+        digest = _passkey_action_digest(user["id"], "account_delete")
+        try:
+            with tenant_session(user["id"]) as session, session.begin():
+                _consume_passkey_proof(
+                    session,
+                    binding,
+                    payload.passkey_intent_id,
+                    payload.passkey_proof_id,
+                    digest,
+                )
+        except passkeys.PasskeyError as exc:
+            raise HTTPException(
+                status_code=403, detail="Passkey proof is invalid or expired"
+            ) from exc
+        except SQLAlchemyError as exc:
+            raise HTTPException(
+                status_code=503, detail="Passkey verification temporarily unavailable"
+            ) from exc
+    else:
+        verify_account_action(
+            request, user, "account_delete", payload.current_password
+        )
     try:
         user_store.bump_session_version(user["id"])
         session_store.revoke_user(user["id"])
@@ -4091,6 +4125,20 @@ def delete_account(
             detail=(
                 "Account sessions could not be revoked; deletion was not completed. "
                 "Sign in again and retry"
+            ),
+        ) from exc
+    try:
+        fence_user_b2_playback_cache_for_deletion(request, user["id"])
+    except Exception as exc:  # noqa: BLE001 - deletion must fail closed on cache fencing
+        log.warning(
+            "B2 playback cache fencing failed before account deletion (%s)",
+            type(exc).__name__,
+        )
+        raise HTTPException(
+            status_code=503,
+            detail=(
+                "Audio playback could not be safely stopped; account deletion "
+                "was not completed. Sign in again and retry"
             ),
         ) from exc
     try:
@@ -4105,7 +4153,6 @@ def delete_account(
             ),
         ) from exc
     _libraries.pop(user["id"], None)
-    clear_user_b2_playback_cache(request, user["id"])
     request.session.clear()
     try:
         request.app.state.is_first_account = user_store.count() == 0

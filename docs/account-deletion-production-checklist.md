@@ -15,10 +15,27 @@ Supabase object deletion. Browser offline cleanup follows API success.
 
 Physical production deletion remains disabled:
 
+- B2 migration 0057 and its dedicated worker remain draft-only on
+  `work/account-deletion-clean-port`; neither 0057 nor 0058 is production-authorized,
+  no B2 deletion worker is deployed, and the B2 deletion gate remains closed.
+  Existing account deletion must not be described as physically removing B2 audio.
+- B2 worker credential and role setup is documented in
+  `docs/b2-deletion-worker-provisioning.md`. It is a preparation guide only;
+  no production role, B2 key, or Render secret has been provisioned by this work.
+  The worker now claims one object at a time and requires a 600–900 second lease.
+- Account deletion now has a tenant-scoped cleanup step for
+  `vervfy_storage.recording_claims`, a table without a user foreign key. The
+  procedure removes its title, artist, duration, and content-hash metadata in
+  the account transaction. The disposable PostgreSQL test verifies that another
+  tenant's synthetic claim remains untouched.
+
 - The one-shot `scripts/storage_cleanup_worker.py` and exact-path
   `SupabaseStorageDeletionAdapter` are implemented in the working branch.
   The worker defaults off and requires both explicit process opt-in and a
   production namespace check.
+  Before each claim, it preflights the dedicated Auth token so token refresh
+  does not consume the 60-second database lease. Provider deletion and absence
+  verification are bounded to 25 seconds, with a separate 2-second close limit.
 - Migration 0033 revoked `claim_next_cleanup()` from runtime, cleanup and
   worker roles. The new 0056 migration restores that capability to
   `storage_cleanup_worker` only; `app_runtime` and
@@ -27,15 +44,47 @@ Physical production deletion remains disabled:
   immutable namespace flag remains `physical_cleanup_enabled=false`; its
   constraint and binding are not changed. Only `vervfy_prod_migrator` can
   toggle the separate gate.
-- Migration 0056 has passed the isolated PostgreSQL migration and ACL tests,
-  but it has **not** been applied to production. The gate has not been opened,
-  the worker has not been deployed or run, and no production object has been
-  physically deleted.
+- Production is currently at migration 0056. Its separate cleanup gate
+  is installed and remains closed. The dedicated Supabase cleanup worker has
+  not been deployed or run, and no automated production object deletion has
+  been performed.
 - `audio_store.delete`, `delete_quietly`, and nonempty `delete_many` remain
   fail-closed. Legacy and unverified objects remain held for review.
 
 Cleanup obligations intentionally survive account-record deletion. Do not purge
 those obligations or mistake their presence for an incomplete account-row delete.
+
+## Production retention findings (2026-12-27)
+
+The active-user relational records are mostly protected by cascading foreign keys,
+including WebAuthn credentials through their account handle. Two categories still
+need a separate retention decision before Vervfy can promise complete erasure:
+
+- `vervfy_b2.egress` is immutable and stores owner ID, bytes, charge time, and
+  purpose. Production currently has 184 rows for two owner IDs with no live user;
+  both IDs also appear in the orphaned B2 object ledger. These are retained usage
+  records, not proof of remaining audio bytes. They cannot be attributed to a
+  username from current production data.
+- The B2 object/mapping ledger, Supabase storage object ledger, and cleanup-job
+  records retain internal owner/tenant IDs and object metadata so deletion
+  obligations and audit history are not lost. The 0057 B2 outbox also retains
+  object identity and deletion-verification metadata. These records are not
+  provider files, but they are still account-linked technical metadata.
+
+Current storage inventory:
+- B2: 90 objects belong to two owner IDs with no live account. Provider-side
+  existence has not been independently verified; do not delete them by guess.
+- Supabase Storage: 19 objects belong to three tenant IDs with no live account.
+  They are not attributed to any specific username.
+- Supabase cleanup jobs: 192 legacy objects remain held. One additional held
+  managed artist-photo object belongs to an active account and must stay held.
+  The 21 done jobs were manually confirmed; there are no pending/retry jobs.
+
+Before describing deletion as complete erasure, define the purpose and retention
+period for these technical records and decide whether/when owner identifiers can
+be irreversibly anonymized without losing required deletion, security, or abuse
+evidence. Never remove immutable ledgers or held cleanup obligations merely to
+make the counts reach zero.
 
 ## Prepare an isolated test
 
@@ -87,6 +136,8 @@ those obligations or mistake their presence for an incomplete account-row delete
    SELECT count(*) FROM favorites WHERE user_id = :test_user_id;
    SELECT count(*) FROM playlists WHERE user_id = :test_user_id;
    SELECT count(*) FROM upload_jobs WHERE user_id = :test_user_id;
+   SELECT count(*) FROM vervfy_storage.recording_claims
+   WHERE tenant_id = :test_user_id;
    SELECT count(*) FROM playlist_tracks
    WHERE playlist_id IN (:test_playlist_id_1, :test_playlist_id_2);
    ```

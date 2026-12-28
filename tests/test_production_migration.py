@@ -14,6 +14,10 @@ from scripts import production_migration as production_runner
 from scripts.production_migration import (
     AUTHORIZATION_TTL,
     AUTHORIZATIONS,
+    ACCOUNT_DELETION_START_REVISION,
+    ACCOUNT_DELETION_OUTBOX_TARGET_REVISION,
+    ACCOUNT_DELETION_PERMISSIONS_START_REVISION,
+    ACCOUNT_DELETION_TARGET_REVISION,
     FOLLOWUP_START_REVISION,
     FOLLOWUP_TARGET_REVISION,
     PRODUCTION_PROJECT_REF,
@@ -648,6 +652,8 @@ class ProductionAuthorizationTests(unittest.TestCase):
                 "0054_b2_track_lookup_requires_live_track",
                 "0055_listening_duration",
                 "0056_managed_storage_cleanup_gate",
+                "0057_b2_account_deletion_outbox",
+                "0058_storage_cleanup_api_permissions",
             ),
         )
         with tempfile.TemporaryDirectory(prefix="vervfy-history-test-") as directory:
@@ -767,6 +773,8 @@ class ProductionAuthorizationTests(unittest.TestCase):
             CLEANUP_GATE_TARGET_REVISION,
             "0056_managed_storage_cleanup_gate",
         )
+        self.assertIn(ACCOUNT_DELETION_OUTBOX_TARGET_REVISION, production_runner.AUTHORIZATIONS)
+        self.assertIn(ACCOUNT_DELETION_TARGET_REVISION, production_runner.AUTHORIZATIONS)
         validate_migration_chain(CLEANUP_GATE_TARGET_REVISION)
         args = production_runner._parser().parse_args(
             [
@@ -782,6 +790,55 @@ class ProductionAuthorizationTests(unittest.TestCase):
         self.assertEqual(
             args.authorize_production_migration,
             CLEANUP_GATE_TARGET_REVISION,
+        )
+
+    def test_0057_b2_outbox_is_authorized_only_from_0056(self):
+        self.assertEqual(
+            ACCOUNT_DELETION_START_REVISION,
+            "0056_managed_storage_cleanup_gate",
+        )
+        self.assertEqual(
+            ACCOUNT_DELETION_OUTBOX_TARGET_REVISION,
+            "0057_b2_account_deletion_outbox",
+        )
+        with tempfile.TemporaryDirectory(prefix="vervfy-history-test-") as directory:
+            root = Path(directory)
+            copy_migration_snapshot(
+                production_runner.ROOT, root, ACCOUNT_DELETION_OUTBOX_TARGET_REVISION
+            )
+            with patch.object(production_runner, "ROOT", root):
+                validate_migration_chain(ACCOUNT_DELETION_OUTBOX_TARGET_REVISION)
+
+    def test_0058_storage_permissions_are_authorized_only_after_0057(self):
+        self.assertEqual(
+            ACCOUNT_DELETION_PERMISSIONS_START_REVISION,
+            "0057_b2_account_deletion_outbox",
+        )
+        self.assertEqual(
+            ACCOUNT_DELETION_TARGET_REVISION,
+            "0058_storage_cleanup_api_permissions",
+        )
+        with tempfile.TemporaryDirectory(prefix="vervfy-history-test-") as directory:
+            root = Path(directory)
+            copy_migration_snapshot(
+                production_runner.ROOT, root, ACCOUNT_DELETION_TARGET_REVISION
+            )
+            with patch.object(production_runner, "ROOT", root):
+                validate_migration_chain(ACCOUNT_DELETION_TARGET_REVISION)
+        args = production_runner._parser().parse_args(
+            [
+                "upgrade",
+                "--confirm-project-ref",
+                PRODUCTION_PROJECT_REF,
+                "--authorize-production-migration",
+                ACCOUNT_DELETION_TARGET_REVISION,
+                "--authorization-expires-at",
+                "2099-01-01T00:00:00Z",
+            ]
+        )
+        self.assertEqual(
+            args.authorize_production_migration,
+            ACCOUNT_DELETION_TARGET_REVISION,
         )
 
     def test_authorization_accepts_only_the_exact_approved_target_revisions(self):

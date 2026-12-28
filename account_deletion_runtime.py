@@ -1,0 +1,206 @@
+"""Managed lifecycle for opt-in account-deletion storage processors.
+
+Both processors are disabled unless explicitly enabled. All enabled workers are
+fully configured before any thread starts; shutdown signals and joins threads
+before disposing their database/provider resources.
+"""
+from __future__ import annotations
+
+import logging
+import os
+import threading
+
+log = logging.getLogger("vervfy.account_deletion_runtime")
+
+
+class AccountDeletionRuntime:
+    def __init__(self):
+        self._workers = []
+        self._threads = []
+        self._started = False
+
+    def _build(self):
+        resources = []
+        for flag in (
+            "VERVFY_B2_DELETION_WORKER_ENABLED",
+            "VERVFY_PHYSICAL_STORAGE_CLEANUP",
+        ):
+            value = os.environ.get(flag, "0").strip()
+            if value not in {"0", "1"}:
+                raise RuntimeError(f"{flag} must be exactly 0 or 1")
+        preflight = os.environ.get("VERVFY_B2_DELETION_DB_PREFLIGHT", "0").strip()
+        if preflight not in {"0", "1"}:
+            raise RuntimeError("VERVFY_B2_DELETION_DB_PREFLIGHT must be exactly 0 or 1")
+        try:
+            if preflight == "1":
+                if os.environ.get("VERVFY_B2_DELETION_WORKER_ENABLED", "0").strip() != "0":
+                    raise RuntimeError(
+                        "B2 deletion DB preflight requires the deletion worker to remain disabled"
+                    )
+                print("B2 deletion database preflight: starting (worker remains disabled)", flush=True)
+                from b2_deletion_worker import check_database_connection
+
+                try:
+                    check_database_connection()
+                except Exception as exc:  # noqa: BLE001 - never log connection details
+                    print(
+                        f"B2 deletion database preflight: FAILED ({type(exc).__name__}); worker remains disabled",
+                        flush=True,
+                    )
+                else:
+                    print(
+                        "B2 deletion database preflight: VERIFIED dedicated role and postgres database; worker remains disabled",
+                        flush=True,
+                    )
+                print("B2 deletion credential preflight: starting (authorization only; no object access)", flush=True)
+                from b2_deletion_worker import check_b2_credentials
+
+                try:
+                    check_b2_credentials()
+                except Exception as exc:  # noqa: BLE001 - errors are sanitized static diagnostics
+                    detail = str(exc) if type(exc).__name__ == "WorkerConfigurationError" else type(exc).__name__
+                    print(
+                        f"B2 deletion credential preflight: FAILED ({detail}); worker remains disabled",
+                        flush=True,
+                    )
+                else:
+                    print(
+                        "B2 deletion credential preflight: VERIFIED exact bucket, media/ prefix, listFiles and deleteFiles; worker remains disabled",
+                        flush=True,
+                    )
+            else:
+                print("B2 deletion database preflight: skipped (flag is 0); worker remains disabled", flush=True)
+
+            if os.environ.get("VERVFY_B2_DELETION_WORKER_ENABLED", "0").strip() == "1":
+                from b2_deletion_worker import WorkerDisabled, build_worker
+
+                try:
+                    worker, engine, client, config = build_worker()
+                except WorkerDisabled:
+                    raise RuntimeError("B2 deletion worker enable flag changed during startup")
+                resources.append({
+                    "kind": "b2",
+                    "worker": worker,
+                    "engine": engine,
+                    "client": client,
+                    "poll_seconds": config.poll_seconds,
+                    "stop": threading.Event(),
+                })
+
+            if os.environ.get("VERVFY_PHYSICAL_STORAGE_CLEANUP", "0").strip() == "1":
+                from scripts.storage_cleanup_worker import build_worker
+
+                worker, engine, poll_seconds = build_worker()
+                resources.append({
+                    "kind": "supabase",
+                    "worker": worker,
+                    "engine": engine,
+                    "client": None,
+                    "poll_seconds": poll_seconds,
+                    "stop": threading.Event(),
+                })
+            return resources
+        except BaseException:
+            self._dispose(resources)
+            raise
+
+    @staticmethod
+    def _dispose(resources):
+        for resource in reversed(resources):
+            try:
+                resource["engine"].dispose()
+            except Exception:
+                log.warning("%s cleanup worker database disposal failed", resource["kind"])
+            client = resource.get("client")
+            close = getattr(client, "close", None)
+            if callable(close):
+                try:
+                    close()
+                except Exception:
+                    log.warning("%s cleanup worker provider close failed", resource["kind"])
+
+    @staticmethod
+    def _run_supabase(resource):
+        stop = resource["stop"]
+        worker = resource["worker"]
+        poll_seconds = resource["poll_seconds"]
+        while not stop.is_set():
+            try:
+                processed = worker.run_once()
+                if processed:
+                    log.info("Supabase storage cleanup worker processed an item")
+            except Exception as exc:
+                log.warning(
+                    "Supabase storage cleanup iteration failed (%s)",
+                    type(exc).__name__,
+                )
+            stop.wait(poll_seconds)
+
+    def start(self):
+        if self._started:
+            raise RuntimeError("Account-deletion runtime was already started")
+        resources = self._build()
+        threads = []
+        for resource in resources:
+            target = (
+                resource["worker"].run_forever
+                if resource["kind"] == "b2"
+                else lambda r=resource: self._run_supabase(r)
+            )
+            args = (
+                (resource["poll_seconds"], resource["stop"])
+                if resource["kind"] == "b2"
+                else ()
+            )
+            threads.append(threading.Thread(
+                target=target,
+                args=args,
+                name=f"vervfy-{resource['kind']}-deletion",
+                daemon=True,
+            ))
+
+        # No thread starts until every enabled worker and its credentials have
+        # passed construction/validation.
+        self._workers = resources
+        self._threads = threads
+        try:
+            for thread in self._threads:
+                thread.start()
+        except BaseException:
+            for resource in self._workers:
+                resource["stop"].set()
+            for thread in self._threads:
+                if thread.is_alive():
+                    thread.join(timeout=15)
+            if all(not thread.is_alive() for thread in self._threads):
+                self._dispose(self._workers)
+            self._workers = []
+            self._threads = []
+            raise
+        self._started = True
+        if not resources:
+            log.info("Account-deletion storage processors remain disabled")
+        else:
+            log.info(
+                "Account-deletion storage processors started: %s",
+                ",".join(resource["kind"] for resource in resources),
+            )
+
+    def stop(self):
+        if not self._started:
+            return
+        for resource in self._workers:
+            resource["stop"].set()
+        for thread in self._threads:
+            thread.join(timeout=15)
+        alive = [thread.name for thread in self._threads if thread.is_alive()]
+        if alive:
+            # Never dispose a resource that a still-running worker may be using.
+            log.error(
+                "Account-deletion workers exceeded shutdown deadline; resources retained until process exit"
+            )
+        else:
+            self._dispose(self._workers)
+        self._workers = []
+        self._threads = []
+        self._started = False

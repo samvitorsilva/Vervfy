@@ -38,6 +38,14 @@ class MemoryRedis:
             self.values[key] = (value, self.clock() + ex)
             return True
 
+    def get(self, key):
+        with self.lock:
+            value = self.values.get(key)
+            if value is None or value[1] <= self.clock():
+                self.values.pop(key, None)
+                return None
+            return value[0]
+
     def eval(self, _script, key_count, key, *arguments):
         self.assert_one_key(key_count)
         with self.lock:
@@ -123,6 +131,9 @@ class TransactionTests(unittest.TestCase):
     def test_redis_errors_fail_closed_without_fallback(self):
         class BrokenRedis:
             def set(self, *_args, **_kwargs):
+                raise redis.RedisError("offline")
+
+            def get(self, *_args, **_kwargs):
                 raise redis.RedisError("offline")
 
             def eval(self, *_args, **_kwargs):
@@ -369,7 +380,7 @@ class GoogleTokenTests(unittest.TestCase):
                     with self.assertRaises(google_oauth.GoogleTokenError):
                         service.require_fresh_authentication(claims)
 
-    def test_sensitive_authorization_requests_documented_auth_time_claim(self):
+    def test_google_link_uses_account_selection_without_auth_time_dependency(self):
         service, _, _ = self.service_for()
         browser = "browser-binding-token-12345678901234567890"
         authorization_url = asyncio.run(
@@ -385,12 +396,9 @@ class GoogleTokenTests(unittest.TestCase):
             )
         )
         query = parse_qs(urlsplit(authorization_url).query)
-        self.assertNotIn("prompt", query)
-        self.assertEqual(query["max_age"], ["300"])
-        self.assertEqual(
-            json.loads(query["claims"][0]),
-            {"id_token": {"auth_time": {"essential": True}}},
-        )
+        self.assertEqual(query["prompt"], ["select_account"])
+        self.assertNotIn("max_age", query)
+        self.assertNotIn("claims", query)
         transaction = asyncio.run(
             service.consume_transaction(query["state"][0], browser)
         )
@@ -415,6 +423,28 @@ class GoogleTokenTests(unittest.TestCase):
         self.assertEqual(query["prompt"], ["select_account"])
         self.assertNotIn("max_age", query)
         self.assertNotIn("claims", query)
+
+    def test_password_add_identity_proof_reuses_matching_unconsumed_proof(self):
+        service, _, _ = self.service_for()
+        session_id = "session-bound-to-current-account"
+        first = {
+            "proof_type": "google_identity_assertion",
+            "purpose": "password_add",
+            "user_id": "user-1",
+            "session_id": session_id,
+            "session_version": 2,
+            "identity_verified_at": int(time.time()) - 1,
+        }
+        retry = {**first, "identity_verified_at": int(time.time())}
+        self.assertTrue(service.store_password_add_identity_proof(session_id, first))
+        self.assertTrue(service.store_password_add_identity_proof(session_id, retry))
+        consumed = service.consume_password_add_identity_proof(session_id)
+        self.assertEqual(consumed, first)
+        self.assertIsNone(service.consume_password_add_identity_proof(session_id))
+
+        other_user = {**retry, "user_id": "different-user"}
+        self.assertTrue(service.store_password_add_identity_proof(session_id, first))
+        self.assertFalse(service.store_password_add_identity_proof(session_id, other_user))
 
     def test_fresh_authentication_rejects_missing_stale_and_future_times(self):
         service, _, _ = self.service_for()
@@ -448,6 +478,9 @@ class GoogleTokenTests(unittest.TestCase):
             ({"exp": int(time.time()) - 600}, None),
             ({"exp": float("nan")}, None),
             ({"iat": float("inf")}, None),
+            ({"auth_time": True}, None),
+            ({"auth_time": "invalid"}, None),
+            ({"auth_time": int(time.time()) + 120}, None),
             ({}, self.other_key),
         ):
             with self.subTest(changes=changes, bad_signature=key is not None):
@@ -992,12 +1025,14 @@ class CallbackTests(unittest.TestCase):
             with self.subTest(**overrides):
                 self._assert_link_callback(claims={}, expected_success=False, **overrides)
 
-    def test_link_rejects_invalid_or_stale_supplied_google_auth_time(self):
-        for value in (None, True, "invalid", int(time.time()) - 301, int(time.time()) + 120):
+    def test_link_uses_recent_password_proof_even_when_google_auth_time_is_stale(self):
+        for value in (None, int(time.time()) - 301):
             with self.subTest(auth_time=value):
                 self._assert_link_callback(
-                    claims={"auth_time": value}, expected_success=False,
+                    claims={"auth_time": value}, expected_success=True,
                 )
+
+
 
     def test_google_only_password_setup_stores_bound_identity_proof(self):
         user = {

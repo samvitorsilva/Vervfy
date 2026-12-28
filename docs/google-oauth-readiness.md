@@ -1,6 +1,6 @@
 # Google OAuth readiness
 
-Google OIDC login, signup onboarding, account linking, reauthentication, and
+Google OIDC login, signup onboarding, account linking, identity confirmation, and
 account settings are implemented. OAuth remains disabled unless
 `GOOGLE_OAUTH_ENABLED=1` is explicitly configured. Existing password login and
 the signed `auralis_session` cookie, Redis-backed session allowlist,
@@ -59,47 +59,47 @@ Prevent removal of the last login method, enforcing this invariant transactional
 so concurrent credential changes cannot strand an account. Unlinking requires
 fresh authentication and a remaining usable login method.
 
-## Reauthentication for sensitive actions
+## Proof for sensitive actions
 
-Account deletion, password changes, and security-sensitive account changes
-must continue to require recent proof of control. For password accounts, retain
-the current-password check. For Google-only accounts, require a fresh provider
-reauthentication (and validate its recent authentication time) before those
-actions; do not treat an old Vervfy cookie or a previously linked identity as
-fresh proof. During provider outages, users with a previously configured password
-can use password authentication. Google-only users must restore provider access
-or wait for service restoration; no authentication bypass is provided. There is
-no automatic recovery through unverified email, and verified email alone does
-not authorize recovery or linking. Additional recovery mechanisms are outside
-this initial scope and require a separate security design.
+Sensitive account actions require an account-bound proof that Vervfy can
+actually validate. Password-bearing accounts use the current-password check.
+Accounts with an enrolled passkey may use a WebAuthn assertion for email
+changes, account deletion, and signing out of all devices. Passkey proofs are
+bound to the user, active session, session version, action, and (for email
+changes) the exact normalized email; they are single-use and expire after
+300 seconds. Account deletion additionally requires the literal confirmation
+`DELETE` and retains the playback-fencing and storage-cleanup safeguards.
 
-Decision: Google-only users may add their first password after a validated
-Google identity assertion for their already-linked identity. This is limited to
-`password_add`: use a fresh, state/nonce/PKCE-protected OIDC transaction with
+Google-only users may add their first password after a validated Google
+identity assertion for their already-linked identity. This is limited to
+`password_add`: use a state/nonce/PKCE-protected OIDC transaction with
 `prompt=select_account`, then require the returned issuer and subject to map to
-the same account and active Vervfy session. Do not require or infer Google
-`auth_time` for this operation. The server-issued `google_identity_assertion`
-records successful identity and session binding, not recent Google
-credential-entry or MFA. Bind it to the action, user, session, and session
-version; store and consume it once in Redis; expire it after 300 seconds.
-Validate and hash the new password using the existing password policy and
-create it only while the password is still absent.
+the same account and active Vervfy session. The server-issued
+`google_identity_assertion` records successful identity and session binding,
+not recent Google credential-entry or MFA. Bind it to the action, user,
+session, and session version; store and consume it once in Redis; expire it
+after 300 seconds. Repeated callbacks may reuse the same still-valid,
+identically-bound proof without extending its original expiry. Validate the
+new password before consuming the proof, then create it only while the
+password is still absent.
 
-All other Google-sensitive actions that use provider reauthentication retain
-the signed `auth_time` requirement: linking, email changes, account deletion,
-and logout-all require a validated timestamp no older than 300 seconds and no
-more than 60 seconds in the future. Missing, stale, malformed, or implausibly
-future values fail closed. Account-selection, token issuance time (`iat`), and
-callback time are not substitutes. Password-bearing accounts retain their
-current-password checks for password changes and other actions.
+Google's current documentation states that Google Account reauthentication
+requests are not supported. Its optional `auth_time` claim reports when the
+Google account session was last authenticated; it is not a reliable step-up
+challenge and must not authorize email changes, account deletion, or
+logout-all. Vervfy therefore does not offer Google-only users those actions
+until they have added a password or enrolled a passkey. Account selection,
+token issuance time (`iat`), callback time, and an old Vervfy cookie are not
+substitutes for a password or passkey proof. Linking remains protected by a
+recent Vervfy current-password check plus the validated Google identity; it
+does not depend on Google's `auth_time`.
 
-Proofs and sessions are tracked server-side in Redis rather than trusted from
-browser input or cookie timestamps. Check session ID/version and proof binding
-at action execution; expiry, replay, logout, credential changes, deletion, or
-missing server-side state must deny the action. If Google cannot provide valid
-`auth_time`, the other Google-only sensitive actions remain unavailable. The
-password-add identity assertion does not claim to protect against an attacker
-who controls both the active Google session and the Vervfy session.
+Proofs and sessions are tracked server-side rather than trusted from browser
+input or cookie timestamps. Expiry, replay, logout, credential changes,
+deletion, mismatched action/user/session binding, or missing server-side state
+must deny the action. Google identity confirmation does not claim to protect
+against an attacker who controls both the active Google session and the Vervfy
+session; a password or passkey is required for subsequent sensitive actions.
 
 ## Session revocation and logout-all
 
@@ -145,7 +145,7 @@ using a stale session version after revocation or deletion.
    token failures fail closed. Only already-linked identities can sign in.
 4. **Account lifecycle and UI.** Username onboarding, explicit linking,
    first-password addition through its scoped identity assertion, unlink
-   safeguards, `auth_time` freshness for other provider-sensitive actions,
+   safeguards, password/passkey proofs for sensitive actions,
    session invalidation, and provider-identity deletion are implemented. The
    login, signup, and account-settings UI preserve password flows. The Next.js
    `/api/:path*` rewrite proxies OAuth endpoints to FastAPI.
@@ -154,7 +154,7 @@ using a stale session version after revocation or deletion.
    audience/signature/nonce/expiry, browser binding, expiry/replay/concurrency,
    identity isolation, and unchanged password login/registration. No live
    Google request is made. Complete the remaining account-lifecycle, proxy,
-   Google `auth_time`, and production-role checks before enablement.
+   password/passkey action, and production-role checks before enablement.
 
 ## Phase 2 technical decisions
 
@@ -248,34 +248,28 @@ production. Recheck session validity/version before accepting a link or
 reauthentication result. A 600-second login transaction does not extend the
 separate 300-second sensitive-action proof.
 
-### `auth_time` and safe reauthentication
+### Google `auth_time` limitations
 
-Google's OIDC documentation says `auth_time` is returned when explicitly
-requested as an essential ID-token claim and enabled in Google sign-in security
-settings. For reauthentication request both `max_age=300` and
-`claims={"id_token":{"auth_time":{"essential":true}}}`.
-The claim reports when Google last authenticated the user; it is not guaranteed
-merely by a fresh code/token exchange. `prompt=select_account` selects an
-account, and `prompt=consent` re-consents; neither proves fresh credential
-entry. Enable the Google setting and demonstrate a recent claim after a
-reauthentication request before enabling Google-only sensitive actions. OIDC
-Core defines `max_age`; Google deployment testing must demonstrate it honors
-the request. If Google omits or does not refresh the claim, do not substitute
-`iat`, callback time, account selection, or the Vervfy session.
+Google documents `auth_time` as the time the user last authenticated with
+Google. It is an optional ID-token claim requested through
+`claims={"id_token":{"auth_time":{"essential":true}}}` and must be enabled in
+the Google sign-in security settings. It is a session-age signal, not a
+guaranteed fresh-credential challenge. Google's current Security bundle
+documentation explicitly says Google Account reauthentication requests are
+not supported. Do not rely on `prompt=login`, `max_age=0`, or a new token
+exchange to prove that the user just re-entered credentials.
 
-Accept only a validated integer `auth_time` no older than **300 seconds** and
-no more than **60 seconds in the future**; use the same 60-second maximum skew
-for ID-token time validation. A timestamp within future skew counts as age zero.
-Missing, stale, malformed, or implausibly future values reject the action.
-Password accounts may use their current-password path. Google-only accounts
-receive no bypass: deny the action and require
-successful provider reauthentication or a separately designed recovery
-mechanism. OIDC Core requires `auth_time` when `max_age` is requested; the
-claim remains the server-validated evidence and `max_age` is not accepted as a
-substitute for a fresh timestamp.
+Vervfy does not use `auth_time` to authorize email changes, account deletion,
+or logout-all. Those actions require the current Vervfy password or a
+transaction-bound WebAuthn assertion. First-password creation is the sole
+Google-only account action and uses the bound `google_identity_assertion`
+described above. Linking requires a recent Vervfy current-password check and
+a validated Google identity. A missing or old `auth_time` must not block
+those supported flows, and a recent `auth_time` must not replace their
+required Vervfy proof.
 
-References: [Google OIDC claims and request parameters](https://developers.google.com/identity/openid-connect/openid-connect),
-[OpenID Connect Core `auth_time`](https://openid.net/specs/openid-connect-core-1_0.html#IDToken).
+References: [Google Security bundle and authentication-time claims](https://developers.google.com/identity/siwg/security-bundle),
+[Google OpenID Connect claims and request parameters](https://developers.google.com/identity/openid-connect/openid-connect).
 
 ### Callback URL, proxy, and cookies
 
@@ -433,18 +427,18 @@ Phase 1 is complete only when the following are documented and reviewed;
 unchecked items remain verification gates, not unresolved product defaults:
 
 - [x] Credential, onboarding, no-auto-linking, existing-email conflicts,
-  last-login-method, recovery, five-minute Google `auth_time` requirements,
-  the scoped first-password identity assertion, and session invalidation
-  policies are recorded above.
+  last-login-method, recovery, scoped first-password identity assertion,
+  password/passkey sensitive-action proofs, and session invalidation policies
+  are recorded above.
 - [x] Decision: use the public HTTPS frontend and one exact configured URI per
   environment; Authlib is selected subject to the >=1.9.2 minimum.
 - [x] Define the exact callback path, per-environment URI configuration,
   Next.js rewrite, and secure Lax-cookie behavior. Concrete public hostnames,
   Google registration evidence, and live proxy/cookie behavior remain
   deployment gates.
-- [x] Document Google's `auth_time` opt-in, `max_age` request, 300-second rule,
-  60-second clock skew, and fail-closed fallback. Live provider verification is
-  still required before enabling sensitive actions for Google-only users.
+- [x] Document Google's optional `auth_time` signal and its limitation as a
+  reauthentication mechanism. Sensitive actions use Vervfy passwords or
+  transaction-bound passkeys instead.
 - [x] Review Authlib compatibility, required packages, and current advisories;
   require Authlib >=1.9.2,<2 and httpx2>=2,<3. `requirements.lock` pins the
   Python 3.12.7 resolution with hashes and is used by CI and Render builds;
@@ -467,13 +461,14 @@ Do not enable Google login until all are met:
 - [ ] Set and register the exact HTTPS callback URI for each deployed frontend;
   verify the Next rewrite, callback query, cookies, log redaction, and no-store
   behavior end to end. Development uses only the documented localhost URI.
-- [ ] For Google-sensitive actions other than first-password creation, enable
-  Google's `auth_time` claim setting and demonstrate that a `max_age=300`
-  reauthentication returns a validated timestamp within 300 seconds. Prove
-  missing/stale/future claims deny those actions. Separately verify first
-  password creation succeeds without `auth_time` only through the bound,
-  one-time identity assertion and rejects replay/expiry. Verify password
-  accounts retain their current-password path.
+- [ ] Verify first-password creation succeeds without `auth_time` only through
+  the account-bound, one-time Google identity assertion and rejects replay,
+  expiry, wrong identity, and wrong session. Verify linking requires a current
+  Vervfy password plus the selected Google identity. Verify email changes,
+  account deletion, and logout-all use a current password or an enrolled
+  passkey; Google identity selection or `auth_time` alone must never authorize
+  these actions. Verify passkey deletion proofs are action/session-bound,
+  single-use, and expire after 300 seconds.
 - [ ] Test Redis expiry, eviction/missing state, backend outage, parallel
   callbacks, state/nonce/browser/session mismatch, one-time consumption, and
   invalidation after logout, session-version change, or deletion. Every failure
@@ -581,9 +576,10 @@ remain a DBA/staging verification gate.
 ## Phase 3 implementation status
 
 The backend and UI lifecycle is implemented: Google-only username onboarding,
-explicit non-email-based linking, fresh Google reauthentication, password
-creation, last-login-method-safe unlinking, sensitive-action checks, session
-version changes/rotation, and localized login/signup/account controls. Existing
+explicit non-email-based linking, account-bound first-password identity proof,
+password/passkey authorization for sensitive actions, last-login-method-safe
+unlinking, session version changes/rotation, and localized login/signup/account
+controls. Existing
 password login and registration remain available. OAuth remains disabled by
 default; keep `GOOGLE_OAUTH_ENABLED=0` until the unchecked Phase 1/2 release
 gates below are independently reviewed and verified.
@@ -649,7 +645,7 @@ the code deployment and migration.
    login and verify `/healthz`, the frontend API proxy, disabled Google UI, and
    production logs contain no OAuth codes, tokens, cookies, or database URLs.
    Enable Google only after staging has demonstrated live Google signature,
-   JWKS rotation, `auth_time`, callback/cookie/proxy, Redis-failure, and account
+   JWKS rotation, callback/cookie/proxy, Redis-failure, and account
    lifecycle behavior. Then set `GOOGLE_OAUTH_ENABLED=1` and verify one approved
    canary login/signup, linking, unlink safeguards, and password login.
 5. **Rollback.** For an OAuth incident, set `GOOGLE_OAUTH_ENABLED=0` and

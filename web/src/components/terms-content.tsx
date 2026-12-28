@@ -13,12 +13,18 @@ export default function TermsContent() {
         <h2>{t("Operator and privacy")}</h2>
         <p>
           {t("Vervfy is an independent project operated by an individual maintainer. Questions about these terms can be sent to")}{" "}
-          <a href="mailto:vervfy.dev@proton.me">vervfy.dev@proton.me</a>.
+          <a href="mailto:privacy@vervfy.com">privacy@vervfy.com</a>.
         </p>
         <p>
           <Link href="/privacy">{t("Privacy Policy")}</Link>{" "}
           {t("explains what information Vervfy handles, how to make a privacy request, and how account deletion works.")}
         </p>
+      </section>
+
+
+      <section className="credits-source">
+        <h2>{t("Free service")}</h2>
+        <p>{t("Vervfy is free to use. Vervfy does not currently charge users for access, offer paid subscriptions, or process payments. No purchases or subscription refunds currently apply.")}</p>
       </section>
 
       <section className="credits-source">
@@ -27,7 +33,7 @@ export default function TermsContent() {
           {t("You may register only if you are legally permitted to accept these Terms and use the service; Vervfy does not currently perform age verification. Provide accurate account information and protect your sign-in details. The service supports username/password accounts and Google sign-in. Email is optional for password accounts and is not used to sign in; email verification and email-based recovery are not implemented.")}
         </p>
         <p>
-          {t("Google-only accounts must add a password before unlinking Google. You are responsible for activity carried out through your account. Sensitive actions may require your current password or a fresh Google sign-in. You may delete your account in account settings. The deletion flow attempts to invalidate sessions, delete account-referenced stored files, and remove primary account records; errors may require a retry. It does not guarantee immediate physical erasure from provider backups or logs or remove offline copies from every device. See the Privacy Policy.")}
+          {t("Google-only accounts must add a password before unlinking Google. You are responsible for activity carried out through your account. Sensitive actions may require your current password or a fresh Google sign-in. You may delete your account in account settings. The deletion flow attempts to invalidate sessions, removes primary account records, and records storage-cleanup obligations. It does not confirm physical deletion of uploaded audio from Backblaze B2 or other stored objects, guarantee removal from provider backups or logs, or remove offline copies from every device. See the Privacy Policy.")}
         </p>
       </section>
 
@@ -66,6 +72,12 @@ export default function TermsContent() {
         <p>
           {t("Vervfy may restrict or suspend an account when reasonably necessary to protect the service, address misuse, or comply with law. If you cannot access your account to delete it, contact the maintainer.")}
         </p>
+      </section>
+
+      <section className="credits-source">
+        <h2>{t("Disclaimers and liability")}</h2>
+        <p>{t("To the extent permitted by applicable law, the service is provided “as is” and “as available”. The operator does not warrant that it will be uninterrupted, error-free, secure, or suitable for a particular purpose, or that third-party information and media will be accurate or available. This section does not affect rights or warranties that cannot lawfully be excluded.")}</p>
+        <p>{t("To the extent permitted by applicable law, the operator is not liable for indirect, incidental, special, consequential, or punitive loss, or for loss of data, profits, or goodwill arising from use of, or inability to use, the service. Nothing in these Terms excludes or limits liability that cannot be excluded or limited under applicable law, including mandatory consumer protections.")}</p>
       </section>
 
       <section className="credits-source">

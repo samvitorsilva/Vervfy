@@ -11,6 +11,7 @@ import {
   registerPasskey,
   verifyPasskeyAction,
   type PasskeyEnrollmentEligibility,
+  type PasskeyProof,
   type PasskeySecurityStatus,
 } from "@/lib/passkey-client";
 import type { Account } from "@/lib/api/types";
@@ -220,6 +221,8 @@ export default function AccountSettings({
   const [photoSaving, setPhotoSaving] = useState(false);
   const [deleteMessage, setDeleteMessage] = useState("");
   const [deleteEditorOpen, setDeleteEditorOpen] = useState(false);
+  const [deletePasskeyBusy, setDeletePasskeyBusy] = useState(false);
+  const [deletePasskeyProof, setDeletePasskeyProof] = useState<PasskeyProof | null>(null);
   const deleteFormRef = useRef<HTMLFormElement>(null);
   const [pending, setPending] = useState(false);
   const [emailPasskeyBusy, setEmailPasskeyBusy] = useState(false);
@@ -393,6 +396,16 @@ export default function AccountSettings({
 
   async function saveEmail(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (!account?.has_password) {
+      setEmailMessage(
+        t(
+          passkeyMethods?.passkey_count
+            ? "Use your passkey to save your email."
+            : "Create a password to save your email.",
+        ),
+      );
+      return;
+    }
     setEmailMessage(t("Saving email…"));
     try {
       const data = await sendJson("/api/account/email", "PUT", {
@@ -573,9 +586,7 @@ export default function AccountSettings({
     });
   }
 
-  async function startGoogleReauthentication(
-    purpose: "password_add" | "email_change" | "account_delete" | "logout_all",
-  ) {
+  async function startGoogleReauthentication(purpose: "password_add") {
     await redirectToGoogle("/api/account/google/reauth/start", { purpose });
   }
 
@@ -763,7 +774,10 @@ export default function AccountSettings({
     }
   }
 
-  async function deleteAccount(form: HTMLFormElement): Promise<boolean> {
+  async function deleteAccount(
+    form: HTMLFormElement,
+    passkeyProof?: PasskeyProof,
+  ): Promise<boolean> {
     if (pending || !form.reportValidity()) return false;
     const accountId = account?.id;
     if (!accountId) {
@@ -775,10 +789,11 @@ export default function AccountSettings({
     setPending(true);
     try {
       await sendJson("/api/account", "DELETE", {
-        ...(account?.has_password
+        ...(account?.has_password && !passkeyProof
           ? { current_password: String(formData.get("current_password") ?? "") }
           : {}),
         confirmation: String(formData.get("confirmation") ?? ""),
+        ...(passkeyProof ?? {}),
       });
       clearCachedLyrics();
       await clearPrivateArtworkCache();
@@ -794,8 +809,28 @@ export default function AccountSettings({
       return true;
     } catch (reason) {
       setPending(false);
+      setDeletePasskeyProof(null);
       setDeleteMessage(translateError(reason instanceof Error ? reason.message : "", "Could not delete account."));
       return false;
+    }
+  }
+
+  async function verifyDeletePasskey() {
+    const form = deleteFormRef.current;
+    if (!form || pending || !form.reportValidity()) return;
+    const formData = new FormData(form);
+    if (String(formData.get("confirmation") ?? "") !== "DELETE") return;
+    setDeletePasskeyBusy(true);
+    setDeleteMessage(t("Verifying with your passkey…"));
+    try {
+      const proof = await verifyPasskeyAction("account_delete");
+      setDeletePasskeyProof(proof);
+      setDeleteMessage(t("Passkey verified. Hold to delete your account."));
+    } catch (reason) {
+      setDeletePasskeyProof(null);
+      setDeleteMessage(passkeyErrorMessage(reason));
+    } finally {
+      setDeletePasskeyBusy(false);
     }
   }
 
@@ -948,7 +983,7 @@ export default function AccountSettings({
                       <PasswordInput aria-label={t("Current password")} autoComplete="current-password" required value={emailPassword} onChange={(event) => setEmailPassword(event.target.value)} />
                     </>
                   ) : (
-                    <span>{t("Verify your Google account before saving.")}</span>
+                    <span>{t(passkeyMethods?.passkey_count ? "Use your passkey to save your email." : "Create a password to save your email.")}</span>
                   )}
                 </label>
                 <div className="acct-form-actions">
@@ -957,12 +992,9 @@ export default function AccountSettings({
                       {t(emailPasskeyBusy ? "Verifying with your passkey…" : "Save email with passkey")}
                     </button>
                   ) : null}
-                  {!account.has_password && account.google_oauth_enabled ? (
-                    <button className="btn" type="button" disabled={pending} onClick={() => void startGoogleReauthentication("email_change")}>
-                      {t("Verify with Google")}
-                    </button>
+                  {account.has_password ? (
+                    <button className="btn btn-primary" type="submit">{t("Save email")}</button>
                   ) : null}
-                  <button className="btn btn-primary" type="submit">{t("Save email")}</button>
                 </div>
                 <div className={`acct-form-msg${emailMessage.includes("salvo") || emailMessage.includes("removido") || emailMessage.includes("saved") || emailMessage.includes("removed") ? " ok" : emailMessage && !emailMessage.includes("Salvando") && !emailMessage.includes("Saving") ? " error" : ""}`} role="status" aria-live="polite">
                   {emailMessage}
@@ -1163,15 +1195,15 @@ export default function AccountSettings({
                 <span>{t("Current password")}</span>
                 <PasswordInput aria-label={t("Current password")} autoComplete="current-password" required value={logoutPassword} onChange={(event) => setLogoutPassword(event.target.value)} />
               </label>
-            ) : account.google_oauth_enabled ? (
-              <button className="btn" type="button" disabled={pending} onClick={() => void startGoogleReauthentication("logout_all")}>{t("Verify with Google")}</button>
-            ) : <p className="acct-form-msg">{t("Google sign-in is currently unavailable.")}</p>}
+            ) : !passkeyMethods?.passkey_count ? (
+              <p className="acct-form-msg">{t("Create a password to sign out of all devices.")}</p>
+            ) : null}
             {passkeyFeatureState === "enabled" && passkeyBrowserSupported && passkeyMethods?.passkey_count ? (
               <button className="btn" type="button" disabled={logoutPasskeyBusy || pending} onClick={() => void logoutAllWithPasskey()}>
                 {t(logoutPasskeyBusy ? "Verifying with your passkey…" : "Sign out of all devices with passkey")}
               </button>
             ) : null}
-            <button className="btn btn-primary" type="button" disabled={pending} onClick={() => void logoutAll()}>{t("Sign out of all devices")}</button>
+            <button className="btn btn-primary" type="button" disabled={pending || !account.has_password} onClick={() => void logoutAll()}>{t("Sign out of all devices")}</button>
             <div className="acct-form-msg" role="status" aria-live="polite">{logoutMessage}</div>
           </div>
         ) : null}
@@ -1187,6 +1219,7 @@ export default function AccountSettings({
             aria-expanded={deleteEditorOpen}
             onClick={() => {
               setDeleteMessage("");
+              setDeletePasskeyProof(null);
               setDeleteEditorOpen((open) => !open);
             }}
           >
@@ -1194,35 +1227,56 @@ export default function AccountSettings({
           </button>
           {deleteEditorOpen ? (
             <form ref={deleteFormRef} className="acct-form acct-delete-form" onSubmit={(event) => event.preventDefault()}>
-              <label className="acct-field">
-                {account.has_password ? (
-                  <>
-                    <span>{t("Current password")}</span>
-                    <PasswordInput name="current_password" aria-label={t("Current password")} autoComplete="current-password" required />
-                  </>
-                ) : (
-                  <span>{t("Google reauthentication is required before deletion.")}</span>
-                )}
-              </label>
-              {!account.has_password && account.google_oauth_enabled ? (
-                <button className="btn" type="button" disabled={pending} onClick={() => void startGoogleReauthentication("account_delete")}>{t("Verify with Google")}</button>
+              {account.has_password ? (
+                <label className="acct-field">
+                  <span>{t("Current password")}</span>
+                  <PasswordInput
+                    name="current_password"
+                    aria-label={t("Current password")}
+                    autoComplete="current-password"
+                    required={!passkeyMethods?.passkey_count}
+                  />
+                </label>
+              ) : !passkeyMethods?.passkey_count ? (
+                <p className="acct-form-msg">{t("Create a password before deleting your account.")}</p>
+              ) : null}
+              {passkeyMethods?.passkey_count ? (
+                <button
+                  className="btn"
+                  type="button"
+                  disabled={pending || deletePasskeyBusy}
+                  onClick={() => void verifyDeletePasskey()}
+                >
+                  {t(deletePasskeyBusy ? "Verifying with your passkey…" : "Verify with your passkey")}
+                </button>
               ) : null}
               <label className="acct-field">
                 <span>{t("Type DELETE to confirm")}</span>
-                <input name="confirmation" type="text" autoComplete="off" pattern="DELETE" required />
+                <input
+                  name="confirmation"
+                  type="text"
+                  autoComplete="off"
+                  pattern="DELETE"
+                  required
+                  onChange={() => setDeletePasskeyProof(null)}
+                />
               </label>
               <div className="acct-form-actions">
                 <HoldButton
                   className="acct-delete-hold"
                   variant="red"
-                  disabled={pending}
+                  disabled={
+                    pending ||
+                    (!account.has_password && !passkeyMethods?.passkey_count) ||
+                    (!account.has_password && Boolean(passkeyMethods?.passkey_count) && !deletePasskeyProof)
+                  }
                   holdingLabel={t("Keep holding")}
                   pendingLabel={t("Deleting account…")}
                   completeLabel={t("Account deleted")}
                   resetAfter={0}
                   onHoldComplete={() => {
                     const form = deleteFormRef.current;
-                    return form ? deleteAccount(form) : false;
+                    return form ? deleteAccount(form, deletePasskeyProof ?? undefined) : false;
                   }}
                 >
                   {t("Hold to delete account")}

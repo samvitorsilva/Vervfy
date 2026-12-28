@@ -4,6 +4,7 @@ export type PasskeyAction =
   | "password_add"
   | "email_change"
   | "logout_all"
+  | "account_delete"
   | "recovery_rotate";
 
 export interface PasskeyProof {
