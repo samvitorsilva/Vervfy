@@ -63,6 +63,7 @@ def seed(sessions, action):
         "email_change": "new@example.com",
         "password_add": "Long-test-password-42!",
         "logout_all": "",
+        "account_delete": "",
     }[action]
     with sessions("a") as session, session.begin():
         session.execute(s.handles.insert().values(user_id="a", handle=b"a" * 32))
@@ -345,4 +346,21 @@ def test_http_registration_assertion_recovery_and_email(
     assert response.status_code == 200, response.text
     assert get_user("a").email == "new@example.com"
     assert get_user("a").session_version == 3
+
+    deletion_proof = prove("account_delete", 3)
+    monkeypatch.setattr(server.user_store, "bump_session_version", Mock())
+    monkeypatch.setattr(server, "fence_user_b2_playback_cache_for_deletion", Mock())
+    monkeypatch.setattr(server, "delete_account_records", Mock())
+    response = client.request(
+        "DELETE",
+        "/api/account",
+        json={
+            "confirmation": "DELETE",
+            "passkey_intent_id": deletion_proof["intent_id"],
+            "passkey_proof_id": deletion_proof["proof_id"],
+        },
+    )
+    assert response.status_code == 200, response.text
+    assert response.json() == {"ok": True, "storage_cleanup": "pending"}
+    server.delete_account_records.assert_called_once_with("a")
     client.close()
