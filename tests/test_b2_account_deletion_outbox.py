@@ -92,6 +92,68 @@ class B2AccountDeletionOutboxPostgresTests(unittest.TestCase):
                 "GRANT SELECT,INSERT,UPDATE,DELETE ON public.alembic_version "
                 "TO vervfy_prod_migrator"
             )
+
+            # Reproduce the production migration-login contract. Earlier
+            # staging migrations ran as migration_owner, so their original
+            # alembic_version policy targets the wrong role for 0057.
+            connection.exec_driver_sql(
+                "ALTER TABLE public.alembic_version "
+                "OWNER TO vervfy_prod_migrator"
+            )
+            connection.exec_driver_sql(
+                "DROP POLICY alembic_version_migration_access "
+                "ON public.alembic_version"
+            )
+            connection.exec_driver_sql("""
+                CREATE POLICY alembic_version_migration_access
+                ON public.alembic_version
+                FOR ALL TO vervfy_prod_migrator
+                USING (true)
+                WITH CHECK (true)
+            """)
+            connection.exec_driver_sql(
+                "GRANT SELECT,INSERT,UPDATE,DELETE "
+                "ON public.alembic_version TO vervfy_prod_migrator"
+            )
+            print("ALEMBIC TABLE SECURITY:", connection.execute(sa.text("""
+                SELECT
+                    c.relowner::regrole::text AS owner,
+                    c.relrowsecurity,
+                    c.relforcerowsecurity,
+                    has_table_privilege(
+                        'vervfy_prod_migrator',
+                        'public.alembic_version',
+                        'SELECT'
+                    ) AS migrator_select,
+                    has_schema_privilege(
+                        'vervfy_prod_migrator',
+                        'public',
+                        'USAGE'
+                    ) AS migrator_schema_usage,
+                    (SELECT count(*) FROM public.alembic_version)
+                        AS bootstrap_row_count,
+                    (SELECT count(*)
+                       FROM pg_catalog.pg_policies
+                      WHERE schemaname='public'
+                        AND tablename='alembic_version')
+                        AS policy_count
+                FROM pg_catalog.pg_class c
+                WHERE c.oid='public.alembic_version'::regclass
+            """)).one())
+
+            print("ALEMBIC RLS POLICY:", connection.execute(sa.text("""
+                SELECT
+                    policyname,
+                    permissive,
+                    roles,
+                    cmd,
+                    qual,
+                    with_check
+                FROM pg_catalog.pg_policies
+                WHERE schemaname = 'public'
+                  AND tablename = 'alembic_version'
+            """)).all())
+
             # Simulate the separate DBA prerequisite stage. The migrator
             # itself must not own the lifecycle schema or grant these rights.
             connection.exec_driver_sql(
@@ -116,12 +178,38 @@ class B2AccountDeletionOutboxPostgresTests(unittest.TestCase):
         migration_url = cls.url.set(
             username="vervfy_prod_migrator"
         ).render_as_string(hide_password=False)
+        with cls.engine.connect() as connection:
+            print("BOOTSTRAP DIAGNOSTICS:", connection.execute(sa.text("""
+                SELECT
+                    current_database(),
+                    session_user,
+                    to_regclass('public.alembic_version'),
+                    (SELECT array_agg(version_num)
+                       FROM public.alembic_version),
+                    (SELECT pg_catalog.pg_get_userbyid(relowner)
+                       FROM pg_catalog.pg_class
+                      WHERE oid='public.alembic_version'::regclass)
+            """)).one())
+
+        with cls.migrator_engine.connect() as connection:
+            print("MIGRATOR DIAGNOSTICS:", connection.execute(sa.text("""
+                SELECT
+                    current_database(),
+                    session_user,
+                    current_user,
+                    current_schema(),
+                    current_setting('search_path'),
+                    to_regclass('public.alembic_version'),
+                    to_regclass('alembic_version'),
+                    (SELECT version_num FROM public.alembic_version)
+            """)).one())
+
         with patch.dict(
             os.environ,
             {
                 "DATABASE_URL": migration_url,
                 "MIGRATION_DATABASE_URL": migration_url,
-                            },
+            },
         ):
             command.upgrade(Config(str(ROOT / "alembic.ini")), CHAIN_HEAD)
 
