@@ -182,6 +182,7 @@ export const frenchSpanishTranslations: Record<string, readonly [string, string]
   "You must keep at least one sign-in method.": ["Vous devez conserver au moins un moyen de connexion.", "Debes conservar al menos un método de inicio de sesión."],
   "Google reauthentication is required before deletion.": ["Une nouvelle authentification Google est requise avant la suppression.", "Debes volver a autenticarte con Google antes de eliminar la cuenta."],
   "Create a password or add a passkey to save your email.": ["Créez un mot de passe ou ajoutez une clé d’accès pour enregistrer votre e-mail.", "Crea una contraseña o añade una llave de acceso para guardar tu correo."],
+  "Use your passkey to save your email.": ["Utilisez votre clé d’accès pour enregistrer votre e-mail.", "Usa tu llave de acceso para guardar tu correo."],
   "Create a password or add a passkey before deleting your account.": ["Créez un mot de passe ou ajoutez une clé d’accès avant de supprimer votre compte.", "Crea una contraseña o añade una llave de acceso antes de eliminar tu cuenta."],
   "Create a password or add a passkey to sign out of all devices.": ["Créez un mot de passe ou ajoutez une clé d’accès pour déconnecter tous les appareils.", "Crea una contraseña o añade una llave de acceso para cerrar sesión en todos los dispositivos."],
   "Passkey verified. Hold to delete your account.": ["Clé d’accès vérifiée. Maintenez pour supprimer votre compte.", "Llave de acceso verificada. Mantén pulsado para eliminar tu cuenta."],
