@@ -1051,6 +1051,34 @@ def _check_account_deletion_preflight(
             if row[1] != "ready" or not row[2] or row[3:] != ("manual_review","held"):
                 raise MigrationBlocked("0059 found an unexpected pinned held item")
 
+        ledger_mismatches = connection.execute(text("""
+            SELECT count(*)::integer
+            FROM vervfy_b2.account_deletion_items i
+            JOIN vervfy_b2.account_deletion_requests r ON r.id=i.request_id
+            LEFT JOIN vervfy_b2.objects o ON o.id=i.object_id
+            WHERE o.id IS NULL OR o.owner<>r.owner
+               OR o.size<>i.size OR o.digest<>i.digest
+               OR o.content_type<>i.content_type
+               OR o.state<>i.source_state
+               OR o.version IS DISTINCT FROM i.provider_version_id
+        """)).scalar_one()
+        cross_owner_mappings = connection.execute(text("""
+            SELECT count(*)::integer
+            FROM vervfy_b2.account_deletion_items i
+            JOIN vervfy_b2.account_deletion_requests r ON r.id=i.request_id
+            WHERE EXISTS (
+                SELECT 1 FROM vervfy_b2.track_objects t
+                WHERE t.object_id=i.object_id AND t.owner<>r.owner
+            ) OR EXISTS (
+                SELECT 1 FROM vervfy_b2.artwork_objects a
+                WHERE a.object_id=i.object_id AND a.owner<>r.owner
+            )
+        """)).scalar_one()
+        if ledger_mismatches or cross_owner_mappings:
+            raise MigrationBlocked(
+                "0059 found immutable ledger drift or cross-owner object references"
+            )
+
 
 def _verify_b2_account_deletion_outbox_postflight(
     connection: Connection,
