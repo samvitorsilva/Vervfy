@@ -1022,8 +1022,15 @@ class CallbackTests(unittest.TestCase):
             with self.subTest(**overrides):
                 self._assert_link_callback(claims={}, expected_success=False, **overrides)
 
-    def test_link_rejects_invalid_or_stale_supplied_google_auth_time(self):
-        for value in (None, True, "invalid", int(time.time()) - 301, int(time.time()) + 120):
+    def test_link_uses_recent_password_proof_even_when_google_auth_time_is_stale(self):
+        for value in (None, int(time.time()) - 301):
+            with self.subTest(auth_time=value):
+                self._assert_link_callback(
+                    claims={"auth_time": value}, expected_success=True,
+                )
+
+    def test_link_rejects_malformed_or_future_google_auth_time_claims(self):
+        for value in (True, "invalid", int(time.time()) + 120):
             with self.subTest(auth_time=value):
                 self._assert_link_callback(
                     claims={"auth_time": value}, expected_success=False,
