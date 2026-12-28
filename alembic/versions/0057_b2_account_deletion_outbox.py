@@ -108,8 +108,9 @@ def upgrade():
         raise RuntimeError("0057 requires the public application schema")
     _verify_roles(bind)
 
-    # These privileges are pre-provisioned by a DBA because the restricted
-    # migration login is deliberately not the owner of vervfy_storage.
+    # The lifecycle owner's narrow CREATE/DELETE privileges are
+    # pre-provisioned by a DBA. The migration login's schema USAGE and table
+    # TRIGGER capabilities are verified against its existing ownership.
     # Fail before creating anything if any prerequisite is missing.
     lifecycle_prerequisites = bind.execute(sa.text("""
         SELECT
