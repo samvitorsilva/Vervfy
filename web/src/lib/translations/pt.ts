@@ -177,6 +177,7 @@ export const translations: Record<string, string> = {
   "You must keep at least one sign-in method.": "Você precisa manter pelo menos um método de acesso.",
   "Google reauthentication is required before deletion.": "É necessário se autenticar novamente com o Google antes de excluir.",
   "Create a password or add a passkey to save your email.": "Crie uma senha ou adicione uma chave de acesso para salvar seu e-mail.",
+  "Use your passkey to save your email.": "Use sua chave de acesso para salvar seu e-mail.",
   "Create a password or add a passkey before deleting your account.": "Crie uma senha ou adicione uma chave de acesso antes de excluir sua conta.",
   "Create a password or add a passkey to sign out of all devices.": "Crie uma senha ou adicione uma chave de acesso para sair de todos os dispositivos.",
   "Passkey verified. Hold to delete your account.": "Chave de acesso verificada. Pressione e segure para excluir sua conta.",
