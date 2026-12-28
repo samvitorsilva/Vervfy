@@ -2379,16 +2379,6 @@ async def google_oauth_callback(request: Request) -> Response:
         if purpose == "link" and user_id is not None:
             stage = "identity_already_linked"
             return failed(config, purpose)
-        auth_time = None
-        identity_verified_at = None
-        # Linking already requires a recent, transaction-bound Vervfy password
-        # check below. Google may omit auth_time; only link can use that fallback.
-        if (
-            purpose not in google_oauth.GOOGLE_IDENTITY_CONFIRMATION_PURPOSES
-            and purpose != "link"
-        ):
-            stage = "freshness"
-            auth_time = service.require_fresh_authentication(claims)
         if purpose == "link":
             password_verified_at = transaction.get("password_verified_at")
             if (
@@ -2417,12 +2407,11 @@ async def google_oauth_callback(request: Request) -> Response:
             _clear_google_browser_cookie(response, config)
             return response
 
-        if purpose not in {
-            "password_add",
-            "email_change",
-            "account_delete",
-            "logout_all",
-        }:
+        # Google identity confirmation is used only to add the first Vervfy
+        # password. Google does not provide a dependable fresh-auth challenge
+        # for email changes, deletion, or logout-all.
+        if purpose != "password_add":
+            stage = "other_validation"
             return failed(config, purpose)
         stage = "account_eligibility"
         security = await run_in_threadpool(
@@ -2430,29 +2419,17 @@ async def google_oauth_callback(request: Request) -> Response:
         )
         if security["has_password"] or not security["google_linked"]:
             return failed(config, purpose)
-        if purpose in google_oauth.GOOGLE_IDENTITY_CONFIRMATION_PURPOSES:
-            identity_verified_at = int(time.time())
-            proof = {
-                "proof_type": "google_identity_assertion",
-                "purpose": purpose,
-                "user_id": user["id"],
-                "session_id": expected_session_id,
-                "session_version": expected_version,
-                "identity_verified_at": identity_verified_at,
-            }
-            store_proof = service.store_password_add_identity_proof
-            store_args = (expected_session_id, proof)
-        else:
-            proof = {
-                "purpose": purpose,
-                "user_id": user["id"],
-                "session_id": expected_session_id,
-                "session_version": expected_version,
-                "auth_time": auth_time,
-                "verified_at": int(time.time()),
-            }
-            store_proof = service.store_reauthentication_proof
-            store_args = (expected_session_id, purpose, proof)
+        identity_verified_at = int(time.time())
+        proof = {
+            "proof_type": "google_identity_assertion",
+            "purpose": purpose,
+            "user_id": user["id"],
+            "session_id": expected_session_id,
+            "session_version": expected_version,
+            "identity_verified_at": identity_verified_at,
+        }
+        store_proof = service.store_password_add_identity_proof
+        store_args = (expected_session_id, proof)
         stage = "proof_storage"
         if not await run_in_threadpool(
             store_proof,
@@ -3857,6 +3834,11 @@ def verify_account_action(
         raise HTTPException(
             status_code=503, detail="Authentication service temporarily unavailable"
         ) from exc
+    if purpose != "password_add":
+        raise HTTPException(
+            status_code=403,
+            detail="Create a password or use an enrolled passkey for this action",
+        )
     if not security["google_linked"]:
         raise HTTPException(status_code=403, detail="A usable sign-in method is required")
     verify_google_action_proof(request, user, purpose)
