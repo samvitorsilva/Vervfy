@@ -541,6 +541,29 @@ class RedisOAuthTransactionStore:
             )
         return value
 
+    def peek_once(self, namespace: str, binding: str) -> dict[str, Any] | None:
+        """Read an unconsumed ephemeral value without extending its TTL."""
+        key = self._ephemeral_key(namespace, binding)
+        try:
+            raw = self._redis.get(key)
+        except redis.RedisError as exc:
+            raise OAuthBackendUnavailable(
+                "Google OAuth transaction service unavailable"
+            ) from exc
+        if not raw:
+            return None
+        try:
+            value = json.loads(raw)
+        except (TypeError, ValueError) as exc:
+            raise OAuthBackendUnavailable(
+                "Google OAuth transaction data is invalid"
+            ) from exc
+        if not isinstance(value, dict):
+            raise OAuthBackendUnavailable(
+                "Google OAuth transaction data is invalid"
+            )
+        return value
+
     def _ephemeral_key(self, namespace: str, binding: str) -> str:
         digest = hashlib.sha256(binding.encode("utf-8")).hexdigest()
         return f"{self.KEY_PREFIX}ephemeral:{namespace}:{digest}"
@@ -637,27 +660,12 @@ class GoogleOAuthService:
             "code_verifier": verifier,
             "redirect_uri": self.config.redirect_uri,
         }
-        if purpose in GOOGLE_IDENTITY_CONFIRMATION_PURPOSES:
-            # Account selection is a documented identity confirmation prompt;
-            # it is not treated as proof of recent Google credential entry.
+        if purpose in GOOGLE_IDENTITY_CONFIRMATION_PURPOSES or purpose == "link":
+            # Google supports account selection, but does not provide an
+            # application-controlled Google-account reauthentication API.
+            # Sensitive actions therefore use a Vervfy password or passkey;
+            # this prompt only helps the user select the intended identity.
             authorization_params["prompt"] = "select_account"
-        elif purpose not in {"login", "signup"}:
-            # Google returns auth_time only when this claim is requested and
-            # the project's Session age claims setting is enabled.
-            authorization_params.update(
-                {
-                    # Sensitive actions must trigger an active Google sign-in,
-                    # not merely reuse a recent Google browser session.
-                    # OIDC max_age=0 is equivalent to prompt=login and requires
-                    # auth_time in the returned ID token.
-                    "prompt": "login",
-                    "max_age": 0,
-                    "claims": json.dumps(
-                        {"id_token": {"auth_time": {"essential": True}}},
-                        separators=(",", ":"),
-                    ),
-                }
-            )
         try:
             async with self._oauth_client_factory(
                 client_id=self.config.client_id,
@@ -907,11 +915,35 @@ class GoogleOAuthService:
     def store_password_add_identity_proof(
         self, session_id: str, proof: dict[str, Any]
     ) -> bool:
-        return self.transactions.put_once(
-            "proof:password_add:identity",
-            session_id,
-            proof,
-            CREDENTIAL_PROOF_TTL_SECONDS,
+        namespace = "proof:password_add:identity"
+        if self.transactions.put_once(
+            namespace, session_id, proof, CREDENTIAL_PROOF_TTL_SECONDS
+        ):
+            return True
+
+        # A prior successful callback may have stored a still-valid proof
+        # before the user submitted the password. Repeated Google callbacks
+        # should reuse that same bound proof, not fail merely because Redis
+        # correctly enforces SET NX. Never extend its original expiry.
+        existing = self.transactions.peek_once(namespace, session_id)
+        if not isinstance(existing, dict):
+            return False
+        bound_fields = (
+            "proof_type",
+            "purpose",
+            "user_id",
+            "session_id",
+            "session_version",
+        )
+        if any(existing.get(name) != proof.get(name) for name in bound_fields):
+            return False
+        verified_at = existing.get("identity_verified_at")
+        now = self._clock()
+        return (
+            isinstance(verified_at, int)
+            and not isinstance(verified_at, bool)
+            and verified_at <= now + CLOCK_SKEW_SECONDS
+            and now - verified_at <= CREDENTIAL_PROOF_TTL_SECONDS
         )
 
     def consume_password_add_identity_proof(
