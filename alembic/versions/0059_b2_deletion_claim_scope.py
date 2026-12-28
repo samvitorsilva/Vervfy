@@ -16,6 +16,7 @@ depends_on = None
 MIGRATOR = "vervfy_prod_migrator"
 OWNER = "vervfy_b2_deletion_owner"
 WORKER = "b2_deletion_worker"
+LIFECYCLE_OWNER = "vervfy_storage_lifecycle_owner"
 
 EXPECTED_UNPINNED_HELD = {
     "49852728-9d59-423a-b783-4f5652ac77b0",
@@ -64,20 +65,32 @@ def upgrade():
     if revision_rows != ["0058_storage_cleanup_api_permissions"]:
         raise RuntimeError("0059 requires the exact 0058 Alembic revision")
 
-    gates = bind.execute(sa.text("""
-        SELECT
-          (SELECT enabled FROM vervfy_b2.account_deletion_gate
-            WHERE singleton),
-          (SELECT enabled FROM vervfy_storage.cleanup_gate
-            WHERE singleton)
-    """)).one()
-    if tuple(gates) != (False, False):
-        raise RuntimeError("0059 requires both physical cleanup gates closed")
-
     if not bind.execute(sa.text("""
-        SELECT pg_catalog.pg_has_role(current_user,:owner,'SET')
-    """), {"owner": OWNER}).scalar_one():
+        SELECT pg_catalog.pg_has_role(current_user,:role_name,'SET')
+    """), {"role_name": LIFECYCLE_OWNER}).scalar_one():
+        raise RuntimeError("0059 migration login cannot SET ROLE to lifecycle owner")
+    if not bind.execute(sa.text("""
+        SELECT pg_catalog.pg_has_role(current_user,:role_name,'SET')
+    """), {"role_name": OWNER}).scalar_one():
         raise RuntimeError("0059 migration login cannot SET ROLE to deletion owner")
+
+    # 0058 deliberately removed the migrator's direct USAGE on
+    # vervfy_storage. Read its gate only under its owning lifecycle role.
+    op.execute(f"SET LOCAL ROLE {LIFECYCLE_OWNER}")
+    storage_gate = bind.execute(sa.text("""
+        SELECT enabled FROM vervfy_storage.cleanup_gate WHERE singleton
+    """)).scalar_one()
+    op.execute("RESET ROLE")
+    if storage_gate is not False:
+        raise RuntimeError("0059 requires the storage cleanup gate closed")
+
+    # The deletion owner is the only intended read surface for the outbox.
+    op.execute(f"SET LOCAL ROLE {OWNER}")
+    b2_gate = bind.execute(sa.text("""
+        SELECT enabled FROM vervfy_b2.account_deletion_gate WHERE singleton
+    """)).scalar_one()
+    if b2_gate is not False:
+        raise RuntimeError("0059 requires the B2 deletion gate closed")
 
     owner_row = bind.execute(sa.text("""
         SELECT pg_catalog.pg_get_userbyid(p.proowner),
@@ -139,7 +152,6 @@ def upgrade():
 
     # Execute CREATE OR REPLACE as the existing function owner. This preserves
     # the function's narrow owner and ACL; the worker still has no table DML.
-    op.execute(f"SET LOCAL ROLE {OWNER}")
     op.execute("""
         CREATE OR REPLACE FUNCTION vervfy_b2.claim_account_deletion_items(
             p_limit integer, p_lease_seconds integer
@@ -286,6 +298,7 @@ def upgrade():
     if tuple(verified) != (OWNER, True, True, False):
         raise RuntimeError("0059 claim-function owner or ACL postflight failed")
 
+    op.execute(f"SET LOCAL ROLE {OWNER}")
     final_inventory = bind.execute(sa.text("""
         SELECT count(*)::integer,
                count(*) FILTER (WHERE status='pending')::integer,
@@ -293,6 +306,7 @@ def upgrade():
                count(*) FILTER (WHERE status='done')::integer
         FROM vervfy_b2.account_deletion_items
     """)).one()
+    op.execute("RESET ROLE")
     if tuple(final_inventory) != (97, 87, 10, 0):
         raise RuntimeError("0059 unexpectedly changed the deletion queue inventory")
 
