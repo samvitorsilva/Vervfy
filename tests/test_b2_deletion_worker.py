@@ -59,17 +59,65 @@ class WorkerConfigTests(unittest.TestCase):
         self.assertEqual(config.batch_size, 1)
         self.assertEqual(config.lease_seconds, 600)
 
-    def test_rejects_pooler_and_wrong_database_role(self):
+    def test_accepts_allowlisted_session_pooler_with_project_scoped_role(self):
         with tempfile.TemporaryDirectory() as directory:
             ca_file = Path(directory) / "root.crt"
             ca_file.write_text("synthetic test CA")
             env = valid_environment(ca_file)
+            pooler_host = "aws-0-us-east-2.pooler.supabase.com"
+            env["VERVFY_B2_DELETION_POOLER_HOST"] = pooler_host
+            env["VERVFY_B2_DELETION_DATABASE_URL"] = URL.create(
+                "postgresql",
+                username=f"b2_deletion_worker.{PRODUCTION_PROJECT_REF}",
+                password="synthetic-secret",
+                host=pooler_host,
+                port=5432,
+                database="postgres",
+                query={
+                    "sslmode": "verify-full",
+                    "sslrootcert": str(ca_file),
+                },
+            ).render_as_string(hide_password=False)
+            config = load_worker_config(env)
+        self.assertEqual(config.database_url.drivername, "postgresql+psycopg")
+        self.assertEqual(config.database_url.username, f"b2_deletion_worker.{PRODUCTION_PROJECT_REF}")
+        self.assertEqual(config.database_url.host, pooler_host)
+        self.assertEqual(config.database_url.port, 5432)
+
+    def test_rejects_unallowlisted_pooler_wrong_role_and_transaction_mode(self):
+        with tempfile.TemporaryDirectory() as directory:
+            ca_file = Path(directory) / "root.crt"
+            ca_file.write_text("synthetic test CA")
+            env = valid_environment(ca_file)
+            pooler_host = "aws-0-us-east-2.pooler.supabase.com"
+            env["VERVFY_B2_DELETION_DATABASE_URL"] = URL.create(
+                "postgresql",
+                username=f"b2_deletion_worker.{PRODUCTION_PROJECT_REF}",
+                password="synthetic-secret",
+                host=pooler_host,
+                port=5432,
+                database="postgres",
+                query={
+                    "sslmode": "verify-full",
+                    "sslrootcert": str(ca_file),
+                },
+            ).render_as_string(hide_password=False)
+            with self.assertRaises(WorkerConfigurationError):
+                load_worker_config(env)
+
+            env["VERVFY_B2_DELETION_POOLER_HOST"] = pooler_host
             env["VERVFY_B2_DELETION_DATABASE_URL"] = env[
                 "VERVFY_B2_DELETION_DATABASE_URL"
             ].replace(
-                f"db.{PRODUCTION_PROJECT_REF}.supabase.co",
-                "aws-0-us-east-1.pooler.supabase.com",
+                f"b2_deletion_worker.{PRODUCTION_PROJECT_REF}",
+                "app_runtime." + PRODUCTION_PROJECT_REF,
             )
+            with self.assertRaises(WorkerConfigurationError):
+                load_worker_config(env)
+
+            env["VERVFY_B2_DELETION_DATABASE_URL"] = env[
+                "VERVFY_B2_DELETION_DATABASE_URL"
+            ].replace(":5432/", ":6543/")
             with self.assertRaises(WorkerConfigurationError):
                 load_worker_config(env)
 
