@@ -38,6 +38,14 @@ class MemoryRedis:
             self.values[key] = (value, self.clock() + ex)
             return True
 
+    def get(self, key):
+        with self.lock:
+            value = self.values.get(key)
+            if value is None or value[1] <= self.clock():
+                self.values.pop(key, None)
+                return None
+            return value[0]
+
     def eval(self, _script, key_count, key, *arguments):
         self.assert_one_key(key_count)
         with self.lock:
@@ -123,6 +131,9 @@ class TransactionTests(unittest.TestCase):
     def test_redis_errors_fail_closed_without_fallback(self):
         class BrokenRedis:
             def set(self, *_args, **_kwargs):
+                raise redis.RedisError("offline")
+
+            def get(self, *_args, **_kwargs):
                 raise redis.RedisError("offline")
 
             def eval(self, *_args, **_kwargs):
@@ -369,31 +380,29 @@ class GoogleTokenTests(unittest.TestCase):
                     with self.assertRaises(google_oauth.GoogleTokenError):
                         service.require_fresh_authentication(claims)
 
-    def test_sensitive_authorization_requests_force_fresh_auth_time_claim(self):
+    def test_google_link_uses_account_selection_without_auth_time_dependency(self):
         service, _, _ = self.service_for()
         browser = "browser-binding-token-12345678901234567890"
         authorization_url = asyncio.run(
             service.create_authorization_url(
                 browser,
-                purpose="account_delete",
+                purpose="link",
                 context={
                     "user_id": "user-1",
                     "session_id": "session-1",
                     "session_version": 2,
+                    "password_verified_at": int(time.time()),
                 },
             )
         )
         query = parse_qs(urlsplit(authorization_url).query)
-        self.assertEqual(query["prompt"], ["login"])
-        self.assertEqual(query["max_age"], ["0"])
-        self.assertEqual(
-            json.loads(query["claims"][0]),
-            {"id_token": {"auth_time": {"essential": True}}},
-        )
+        self.assertEqual(query["prompt"], ["select_account"])
+        self.assertNotIn("max_age", query)
+        self.assertNotIn("claims", query)
         transaction = asyncio.run(
             service.consume_transaction(query["state"][0], browser)
         )
-        self.assertEqual(transaction["purpose"], "account_delete")
+        self.assertEqual(transaction["purpose"], "link")
         self.assertEqual(transaction["user_id"], "user-1")
 
     def test_password_add_requests_identity_selection_without_auth_time(self):
@@ -414,6 +423,28 @@ class GoogleTokenTests(unittest.TestCase):
         self.assertEqual(query["prompt"], ["select_account"])
         self.assertNotIn("max_age", query)
         self.assertNotIn("claims", query)
+
+    def test_password_add_identity_proof_reuses_matching_unconsumed_proof(self):
+        service, _, _ = self.service_for()
+        session_id = "session-bound-to-current-account"
+        first = {
+            "proof_type": "google_identity_assertion",
+            "purpose": "password_add",
+            "user_id": "user-1",
+            "session_id": session_id,
+            "session_version": 2,
+            "identity_verified_at": int(time.time()) - 1,
+        }
+        retry = {**first, "identity_verified_at": int(time.time())}
+        self.assertTrue(service.store_password_add_identity_proof(session_id, first))
+        self.assertTrue(service.store_password_add_identity_proof(session_id, retry))
+        consumed = service.consume_password_add_identity_proof(session_id)
+        self.assertEqual(consumed, first)
+        self.assertIsNone(service.consume_password_add_identity_proof(session_id))
+
+        other_user = {**retry, "user_id": "different-user"}
+        self.assertTrue(service.store_password_add_identity_proof(session_id, first))
+        self.assertFalse(service.store_password_add_identity_proof(session_id, other_user))
 
     def test_fresh_authentication_rejects_missing_stale_and_future_times(self):
         service, _, _ = self.service_for()
