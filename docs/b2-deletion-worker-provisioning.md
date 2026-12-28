@@ -166,7 +166,11 @@ Only after the role, B2 key, migrations, and disposable rehearsal have passed,
 the existing `vervfy-api` service may be configured with these secret values:
 
 - `VERVFY_B2_DELETION_DATABASE_URL`: direct production URL using
-  `b2_deletion_worker`, with `sslmode=verify-full` and the CA path.
+  `b2_deletion_worker`, or shared session-pooler URL using
+  `b2_deletion_worker.<PROJECT-REF>`, with `sslmode=verify-full` and the CA path.
+- `VERVFY_B2_DELETION_POOLER_HOST`: exact hostname copied from the Supabase
+  Connect dialog when using the shared session pooler. The worker requires
+  this explicit host allowlist and rejects other pooler hosts.
 - `VERVFY_B2_DELETION_CA_FILE`: absolute path to the trusted CA bundle
   available in the service runtime.
 - `VERVFY_B2_DELETION_KEY_ID`
@@ -176,10 +180,12 @@ the existing `vervfy-api` service may be configured with these secret values:
 - `VERVFY_B2_DELETION_LEASE_SECONDS=600` (accepted range 600–900).
 - `VERVFY_B2_DELETION_POLL_SECONDS=30`
 
-The worker refuses startup unless the environment is production, the direct
+The worker refuses startup unless the environment is production, the connected
 database identity is exactly `b2_deletion_worker`, the database gate is
 installed and enabled, and the B2 credentials are distinct from upload and
-playback credentials. The API runtime starts no worker unless its explicit
+playback credentials. Session-pooler mode is restricted to the explicitly
+configured `VERVFY_B2_DELETION_POOLER_HOST`, port 5432, and the project-scoped
+worker username. The API runtime starts no worker unless its explicit
 flag is set. Do not set that flag to 1 as part of setup.
 
 ## Lease and concurrency policy
