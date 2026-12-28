@@ -1,7 +1,7 @@
 """Read-only inspection of held B2 account-deletion outbox items.
 
 This script never calls a B2 mutation API and never writes to PostgreSQL.
-It requires the worker to remain disabled and the database deletion gate closed.
+It requires the worker to remain disabled. The database deletion gate is read and reported, never changed.
 """
 
 from __future__ import annotations
@@ -171,8 +171,8 @@ def main():
                 gate = connection.execute(text(
                     "SELECT enabled FROM vervfy_b2.account_deletion_gate WHERE singleton"
                 )).scalar_one()
-                if gate is not False:
-                    raise RuntimeError("Stop: database deletion gate is not confirmed closed")
+                if type(gate) is not bool:
+                    raise RuntimeError("Stop: database deletion gate state is not a boolean")
                 rows = connection.execute(text("""
                     SELECT r.owner, i.object_id, i.object_key, i.provider_version_id,
                            i.size, i.status, i.source_state, i.failure_code
@@ -216,8 +216,8 @@ def main():
             counts[result] = counts.get(result, 0) + 1
 
         print("Read-only B2 held-item inspection")
-        print("Database deletion gate: closed")
-        print("Deletion worker: disabled")
+        print("Database deletion gate: " + ("enabled" if gate else "closed") + " (read-only; unchanged)")
+        print("Deletion worker: disabled (required local setting)")
         print(f"Held ledger rows inspected: {len(rows)}")
         for reason, count in sorted(counts.items()):
             print(f"{reason}: {count}")
