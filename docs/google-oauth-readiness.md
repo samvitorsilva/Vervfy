@@ -59,47 +59,47 @@ Prevent removal of the last login method, enforcing this invariant transactional
 so concurrent credential changes cannot strand an account. Unlinking requires
 fresh authentication and a remaining usable login method.
 
-## Reauthentication for sensitive actions
+## Proof for sensitive actions
 
-Account deletion, password changes, and security-sensitive account changes
-must continue to require recent proof of control. For password accounts, retain
-the current-password check. For Google-only accounts, require a fresh provider
-reauthentication (and validate its recent authentication time) before those
-actions; do not treat an old Vervfy cookie or a previously linked identity as
-fresh proof. During provider outages, users with a previously configured password
-can use password authentication. Google-only users must restore provider access
-or wait for service restoration; no authentication bypass is provided. There is
-no automatic recovery through unverified email, and verified email alone does
-not authorize recovery or linking. Additional recovery mechanisms are outside
-this initial scope and require a separate security design.
+Sensitive account actions require an account-bound proof that Vervfy can
+actually validate. Password-bearing accounts use the current-password check.
+Accounts with an enrolled passkey may use a WebAuthn assertion for email
+changes, account deletion, and signing out of all devices. Passkey proofs are
+bound to the user, active session, session version, action, and (for email
+changes) the exact normalized email; they are single-use and expire after
+300 seconds. Account deletion additionally requires the literal confirmation
+`DELETE` and retains the playback-fencing and storage-cleanup safeguards.
 
-Decision: Google-only users may add their first password after a validated
-Google identity assertion for their already-linked identity. This is limited to
-`password_add`: use a fresh, state/nonce/PKCE-protected OIDC transaction with
+Google-only users may add their first password after a validated Google
+identity assertion for their already-linked identity. This is limited to
+`password_add`: use a state/nonce/PKCE-protected OIDC transaction with
 `prompt=select_account`, then require the returned issuer and subject to map to
-the same account and active Vervfy session. Do not require or infer Google
-`auth_time` for this operation. The server-issued `google_identity_assertion`
-records successful identity and session binding, not recent Google
-credential-entry or MFA. Bind it to the action, user, session, and session
-version; store and consume it once in Redis; expire it after 300 seconds.
-Validate and hash the new password using the existing password policy and
-create it only while the password is still absent.
+the same account and active Vervfy session. The server-issued
+`google_identity_assertion` records successful identity and session binding,
+not recent Google credential-entry or MFA. Bind it to the action, user,
+session, and session version; store and consume it once in Redis; expire it
+after 300 seconds. Repeated callbacks may reuse the same still-valid,
+identically-bound proof without extending its original expiry. Validate the
+new password before consuming the proof, then create it only while the
+password is still absent.
 
-All other Google-sensitive actions that use provider reauthentication retain
-the signed `auth_time` requirement: linking, email changes, account deletion,
-and logout-all require a validated timestamp no older than 300 seconds and no
-more than 60 seconds in the future. Missing, stale, malformed, or implausibly
-future values fail closed. Account-selection, token issuance time (`iat`), and
-callback time are not substitutes. Password-bearing accounts retain their
-current-password checks for password changes and other actions.
+Google's current documentation states that Google Account reauthentication
+requests are not supported. Its optional `auth_time` claim reports when the
+Google account session was last authenticated; it is not a reliable step-up
+challenge and must not authorize email changes, account deletion, or
+logout-all. Vervfy therefore does not offer Google-only users those actions
+until they have added a password or enrolled a passkey. Account selection,
+token issuance time (`iat`), callback time, and an old Vervfy cookie are not
+substitutes for a password or passkey proof. Linking remains protected by a
+recent Vervfy current-password check plus the validated Google identity; it
+does not depend on Google's `auth_time`.
 
-Proofs and sessions are tracked server-side in Redis rather than trusted from
-browser input or cookie timestamps. Check session ID/version and proof binding
-at action execution; expiry, replay, logout, credential changes, deletion, or
-missing server-side state must deny the action. If Google cannot provide valid
-`auth_time`, the other Google-only sensitive actions remain unavailable. The
-password-add identity assertion does not claim to protect against an attacker
-who controls both the active Google session and the Vervfy session.
+Proofs and sessions are tracked server-side rather than trusted from browser
+input or cookie timestamps. Expiry, replay, logout, credential changes,
+deletion, mismatched action/user/session binding, or missing server-side state
+must deny the action. Google identity confirmation does not claim to protect
+against an attacker who controls both the active Google session and the Vervfy
+session; a password or passkey is required for subsequent sensitive actions.
 
 ## Session revocation and logout-all
 
