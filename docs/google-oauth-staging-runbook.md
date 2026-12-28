@@ -355,23 +355,25 @@ attempt, never complete it from process memory.
 - [ ] Test an unlinked Google identity: login must not auto-link by email.
   Signup must require username selection; an email conflict must stop account
   creation without revealing the existing account or silently merging data.
-- [ ] Test explicit link from a password account: wrong/missing password fails;
-  correct password plus fresh Google authentication links only the verified
-  `(issuer, subject)` to that account. An identity already linked elsewhere
-  must be rejected without moving data.
+- [ ] Test explicit link from a password account: wrong/missing current
+  Vervfy password fails; correct password plus a validated, account-selected
+  Google identity links only the verified `(issuer, subject)` to that account.
+  An identity already linked elsewhere must be rejected without moving data.
+  Google `auth_time` is not a required step-up signal for this operation.
 - [ ] Test unlink and password lifecycle: unlink is refused if it would remove
   the last usable login method; a Google-only user can create a first password
   through the account-bound, one-time identity assertion without `auth_time`.
   Verify wrong identity/session, replay, and expiry are rejected. Confirm
   credential changes rotate the active session, invalidate other sessions and
-  proofs, and do not leave old sessions usable. Account selection is not recent
-  Google credential-entry or MFA proof.
-- [ ] For Google-sensitive actions other than first-password creation, capture
-  only non-secret test evidence that Google returned a validated `auth_time`
-  within 300 seconds after the configured `max_age=300`/essential claim
-  request. Verify missing, stale, malformed, and more-than-60-seconds-future
-  values are rejected. Do not substitute `iat`, callback time, account
-  selection, or an old Vervfy session.
+  proofs, and do not leave old sessions usable.
+- [ ] Verify email changes and account deletion require either the current
+  Vervfy password or an enrolled passkey. Exercise the passkey action intent,
+  assertion, proof binding, single-use consumption, expiry, and mismatch
+  rejection. Verify Google-only users without a password or passkey are
+  directed to create a password first; Google identity selection and
+  `auth_time` alone must not authorize these actions. Verify deletion still
+  requires typed `DELETE`, session revocation, playback fencing, and queues
+  storage cleanup without bypassing the worker gate.
 - [ ] Exercise JWKS key rotation with Google's live key set in staging. Confirm
   a valid token signed by a newly published trusted key succeeds after refresh;
   unknown key IDs, unsupported algorithms, bad signatures, and unavailable
