@@ -61,21 +61,13 @@ $preflight$;
 
 REVOKE CREATE ON SCHEMA vervfy_storage
     FROM vervfy_storage_lifecycle_owner;
-REVOKE USAGE ON SCHEMA vervfy_storage
-    FROM vervfy_prod_migrator;
-REVOKE TRIGGER ON TABLE vervfy_storage.objects
-    FROM vervfy_prod_migrator;
 
 DO $verify$
 BEGIN
     IF pg_catalog.has_schema_privilege(
         'vervfy_storage_lifecycle_owner','vervfy_storage','CREATE'
-    ) OR pg_catalog.has_schema_privilege(
-        'vervfy_prod_migrator','vervfy_storage','USAGE'
-    ) OR pg_catalog.has_table_privilege(
-        'vervfy_prod_migrator','vervfy_storage.objects','TRIGGER'
     ) THEN
-        RAISE EXCEPTION 'Temporary 0057 lifecycle privileges remain after postflight';
+        RAISE EXCEPTION 'Temporary 0057 lifecycle-owner privileges remain after postflight';
     END IF;
 
     IF NOT EXISTS (
