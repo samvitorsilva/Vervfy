@@ -50,9 +50,10 @@ activation or object deletion.
 
 ## 0057 storage-lifecycle DBA prerequisites
 
-The direct `vervfy_prod_migrator` login is intentionally not the owner of
-`vervfy_storage`. Do not add it to a broad schema-owner role and do not change
-the schema or table owners to make the migration pass.
+In production, the direct `vervfy_prod_migrator` login owns
+`vervfy_storage` and `vervfy_storage.objects`. Preserve that existing
+ownership; do not transfer either object or add the login to a broader role
+to make the migration pass.
 
 After the read-only 0056 preflight and before authorizing 0057, a database
 administrator must run
