@@ -397,7 +397,13 @@ export default function AccountSettings({
   async function saveEmail(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!account?.has_password) {
-      setEmailMessage(t("Create a password or add a passkey to save your email."));
+      setEmailMessage(
+        t(
+          passkeyMethods?.passkey_count
+            ? "Use your passkey to save your email."
+            : "Create a password or add a passkey to save your email.",
+        ),
+      );
       return;
     }
     setEmailMessage(t("Saving email…"));
@@ -977,7 +983,7 @@ export default function AccountSettings({
                       <PasswordInput aria-label={t("Current password")} autoComplete="current-password" required value={emailPassword} onChange={(event) => setEmailPassword(event.target.value)} />
                     </>
                   ) : (
-                    <span>{t("Create a password or add a passkey to save your email.")}</span>
+                    <span>{t(passkeyMethods?.passkey_count ? "Use your passkey to save your email." : "Create a password or add a passkey to save your email.")}</span>
                   )}
                 </label>
                 <div className="acct-form-actions">
@@ -1213,6 +1219,7 @@ export default function AccountSettings({
             aria-expanded={deleteEditorOpen}
             onClick={() => {
               setDeleteMessage("");
+              setDeletePasskeyProof(null);
               setDeleteEditorOpen((open) => !open);
             }}
           >
