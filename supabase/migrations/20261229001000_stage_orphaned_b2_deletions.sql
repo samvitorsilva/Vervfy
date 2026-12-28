@@ -77,6 +77,34 @@ BEGIN
 END
 $preflight$;
 
+-- Freeze the exact, preflighted object metadata in this transaction. The
+-- restricted deletion owner cannot read the main object ledger; it receives
+-- SELECT only on this temporary, transaction-scoped manifest.
+CREATE TEMP TABLE b2_orphan_stage_manifest ON COMMIT DROP AS
+SELECT owner, id AS object_id, version AS provider_version_id, size, digest,
+       content_type, state AS source_state
+  FROM vervfy_b2.objects
+ WHERE owner IN (
+     '9db0e131461940ec9d3fc22654e13346',
+     'eadfc3eb782a480c8c2365c73d5a2bda'
+ );
+
+GRANT SELECT ON TABLE pg_temp.b2_orphan_stage_manifest TO vervfy_b2_deletion_owner;
+
+DO $grant_temp_schema$
+DECLARE
+    v_temp_schema name;
+BEGIN
+    SELECT nspname INTO STRICT v_temp_schema
+      FROM pg_catalog.pg_namespace
+     WHERE oid=pg_catalog.pg_my_temp_schema();
+    EXECUTE pg_catalog.format(
+        'GRANT USAGE ON SCHEMA %I TO vervfy_b2_deletion_owner',
+        v_temp_schema
+    );
+END
+$grant_temp_schema$;
+
 SET LOCAL ROLE vervfy_b2_deletion_owner;
 
 DO $stage$
@@ -85,19 +113,13 @@ DECLARE
     v_request_id uuid;
 BEGIN
     FOR v_owner IN
-        SELECT * FROM (VALUES
-            ('9db0e131461940ec9d3fc22654e13346'::text),
-            ('eadfc3eb782a480c8c2365c73d5a2bda'::text)
-        ) AS targets(owner)
+        SELECT DISTINCT owner
+          FROM pg_temp.b2_orphan_stage_manifest
+         ORDER BY owner
     LOOP
         PERFORM pg_catalog.pg_advisory_xact_lock(
             pg_catalog.hashtextextended(v_owner.owner, 94855734117977)
         );
-
-        IF EXISTS (SELECT 1 FROM public.users u WHERE u.id::text=v_owner.owner)
-           OR EXISTS (SELECT 1 FROM vervfy_b2.account_deletion_requests r WHERE r.owner=v_owner.owner) THEN
-            RAISE EXCEPTION 'Target owner changed or already has a deletion request';
-        END IF;
 
         INSERT INTO vervfy_b2.account_deletion_requests(owner)
         VALUES (v_owner.owner)
@@ -107,11 +129,12 @@ BEGIN
             request_id, object_id, object_key, provider_version_id, size, digest,
             content_type, source_state, status
         )
-        SELECT v_request_id, o.id, 'media/' || o.id::text, o.version, o.size, o.digest,
-               o.content_type, o.state,
-               CASE WHEN o.state='ready' THEN 'pending' ELSE 'held' END
-          FROM vervfy_b2.objects o
-         WHERE o.owner=v_owner.owner;
+        SELECT v_request_id, m.object_id, 'media/' || m.object_id::text,
+               m.provider_version_id, m.size, m.digest, m.content_type,
+               m.source_state,
+               CASE WHEN m.source_state='ready' THEN 'pending' ELSE 'held' END
+          FROM pg_temp.b2_orphan_stage_manifest m
+         WHERE m.owner=v_owner.owner;
 
         PERFORM vervfy_b2.refresh_account_deletion_request(v_request_id);
     END LOOP;
@@ -130,7 +153,9 @@ BEGIN
         RAISE EXCEPTION 'Staged deletion outbox totals do not match the approved scope';
     END IF;
     IF (SELECT count(*) FROM vervfy_b2.account_deletion_items WHERE status='pending') <> 85
-       OR (SELECT count(*) FROM vervfy_b2.account_deletion_items WHERE status='held') <> 5 THEN
+       OR (SELECT count(*) FROM vervfy_b2.account_deletion_items WHERE status='held') <> 5
+       OR (SELECT count(*) FROM vervfy_b2.account_deletion_items
+            WHERE status NOT IN ('pending','held')) <> 0 THEN
         RAISE EXCEPTION 'Staged item states do not match the approved scope';
     END IF;
     IF EXISTS (
@@ -152,9 +177,6 @@ BEGIN
         RAISE EXCEPTION 'Nate object entered the deletion outbox';
     END IF;
     IF EXISTS (
-        SELECT 1 FROM public.users u
-         WHERE u.id::text='234a7b416110451f9152313f4a08a9b3'
-    ) AND EXISTS (
         SELECT 1 FROM vervfy_b2.account_deletion_requests
          WHERE owner='234a7b416110451f9152313f4a08a9b3'
     ) THEN
