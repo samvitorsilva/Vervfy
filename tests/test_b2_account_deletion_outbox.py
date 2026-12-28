@@ -426,6 +426,14 @@ class B2AccountDeletionOutboxPostgresTests(unittest.TestCase):
                             ),
                             {"owner": owner},
                         )
+                        # queue_account_storage_cleanup takes the tenant lock
+                        # that must wait for the in-flight object insert. Signal
+                        # immediately before entering it so the test can observe
+                        # that lock wait and then commit the insert transaction.
+                        outcome["pid"] = connection.exec_driver_sql(
+                            "SELECT pg_backend_pid()"
+                        ).scalar_one()
+                        started.set()
                         connection.execute(
                             sa.text(
                                 "SELECT vervfy_storage.queue_account_storage_cleanup(:owner)"
@@ -438,10 +446,6 @@ class B2AccountDeletionOutboxPostgresTests(unittest.TestCase):
                             ),
                             {"owner": owner},
                         )
-                        outcome["pid"] = connection.exec_driver_sql(
-                            "SELECT pg_backend_pid()"
-                        ).scalar_one()
-                        started.set()
                         connection.execute(
                             sa.text("DELETE FROM public.users WHERE id=:owner"),
                             {"owner": owner},
@@ -453,10 +457,13 @@ class B2AccountDeletionOutboxPostgresTests(unittest.TestCase):
 
         thread = threading.Thread(target=delete_account, daemon=True)
         thread.start()
-        self.assertTrue(started.wait(timeout=5))
+        self.assertTrue(
+            started.wait(timeout=5),
+            f"deletion thread failed before entering tenant-locking cleanup: {outcome.get('error')!r}",
+        )
         self.assertTrue(
             self._wait_for_backend_lock_wait(outcome["pid"], finished),
-            "account deletion did not wait for the in-flight Supabase object insert",
+            f"account deletion did not wait for the in-flight Supabase object insert: {outcome.get('error')!r}",
         )
         self.transaction.commit()
         self.assertTrue(finished.wait(timeout=5))
