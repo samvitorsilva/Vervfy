@@ -57,9 +57,10 @@ class AccountDeletionRuntime:
 
                 try:
                     check_b2_credentials()
-                except Exception as exc:  # noqa: BLE001 - never log provider details
+                except Exception as exc:  # noqa: BLE001 - errors are sanitized static diagnostics
+                    detail = str(exc) if type(exc).__name__ == "WorkerConfigurationError" else type(exc).__name__
                     print(
-                        f"B2 deletion credential preflight: FAILED ({type(exc).__name__}); worker remains disabled",
+                        f"B2 deletion credential preflight: FAILED ({detail}); worker remains disabled",
                         flush=True,
                     )
                 else:
