@@ -14,6 +14,8 @@ BEGIN
  IF EXISTS (SELECT 1 FROM vervfy_b2.account_deletion_items i JOIN vervfy_b2.account_deletion_requests r ON r.id=i.request_id WHERE r.owner='b9bebd0b06e541d6889224e6e9fb88a6') THEN RAISE EXCEPTION 'Nate items in outbox'; END IF;
 END $preflight$;
 
+SET LOCAL ROLE vervfy_prod_migrator;
+
 CREATE OR REPLACE FUNCTION vervfy_b2.claim_account_deletion_items(
  p_limit integer,p_lease_seconds integer
 ) RETURNS TABLE(request_id uuid,object_id uuid,object_key text,provider_version_id text,size bigint,digest text,content_type text,attempt_count smallint,lease_token uuid)
@@ -61,6 +63,8 @@ END $b2$;
 
 ALTER FUNCTION vervfy_b2.claim_account_deletion_items(integer,integer)
  OWNER TO vervfy_b2_deletion_owner;
+
+RESET ROLE;
 
 DO $verify$
 DECLARE v_gate boolean; v_owner text; v_definition text;
