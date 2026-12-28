@@ -369,24 +369,23 @@ class GoogleTokenTests(unittest.TestCase):
                     with self.assertRaises(google_oauth.GoogleTokenError):
                         service.require_fresh_authentication(claims)
 
-    def test_sensitive_authorization_requests_documented_auth_time_claim(self):
+    def test_sensitive_authorization_requests_force_fresh_auth_time_claim(self):
         service, _, _ = self.service_for()
         browser = "browser-binding-token-12345678901234567890"
         authorization_url = asyncio.run(
             service.create_authorization_url(
                 browser,
-                purpose="link",
+                purpose="account_delete",
                 context={
                     "user_id": "user-1",
                     "session_id": "session-1",
                     "session_version": 2,
-                    "password_verified_at": int(time.time()),
                 },
             )
         )
         query = parse_qs(urlsplit(authorization_url).query)
-        self.assertNotIn("prompt", query)
-        self.assertEqual(query["max_age"], ["300"])
+        self.assertEqual(query["prompt"], ["login"])
+        self.assertEqual(query["max_age"], ["0"])
         self.assertEqual(
             json.loads(query["claims"][0]),
             {"id_token": {"auth_time": {"essential": True}}},
@@ -394,7 +393,7 @@ class GoogleTokenTests(unittest.TestCase):
         transaction = asyncio.run(
             service.consume_transaction(query["state"][0], browser)
         )
-        self.assertEqual(transaction["purpose"], "link")
+        self.assertEqual(transaction["purpose"], "account_delete")
         self.assertEqual(transaction["user_id"], "user-1")
 
     def test_password_add_requests_identity_selection_without_auth_time(self):
