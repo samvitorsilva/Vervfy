@@ -427,18 +427,18 @@ Phase 1 is complete only when the following are documented and reviewed;
 unchecked items remain verification gates, not unresolved product defaults:
 
 - [x] Credential, onboarding, no-auto-linking, existing-email conflicts,
-  last-login-method, recovery, five-minute Google `auth_time` requirements,
-  the scoped first-password identity assertion, and session invalidation
-  policies are recorded above.
+  last-login-method, recovery, scoped first-password identity assertion,
+  password/passkey sensitive-action proofs, and session invalidation policies
+  are recorded above.
 - [x] Decision: use the public HTTPS frontend and one exact configured URI per
   environment; Authlib is selected subject to the >=1.9.2 minimum.
 - [x] Define the exact callback path, per-environment URI configuration,
   Next.js rewrite, and secure Lax-cookie behavior. Concrete public hostnames,
   Google registration evidence, and live proxy/cookie behavior remain
   deployment gates.
-- [x] Document Google's `auth_time` opt-in, `max_age` request, 300-second rule,
-  60-second clock skew, and fail-closed fallback. Live provider verification is
-  still required before enabling sensitive actions for Google-only users.
+- [x] Document Google's optional `auth_time` signal and its limitation as a
+  reauthentication mechanism. Sensitive actions use Vervfy passwords or
+  transaction-bound passkeys instead.
 - [x] Review Authlib compatibility, required packages, and current advisories;
   require Authlib >=1.9.2,<2 and httpx2>=2,<3. `requirements.lock` pins the
   Python 3.12.7 resolution with hashes and is used by CI and Render builds;
@@ -461,13 +461,14 @@ Do not enable Google login until all are met:
 - [ ] Set and register the exact HTTPS callback URI for each deployed frontend;
   verify the Next rewrite, callback query, cookies, log redaction, and no-store
   behavior end to end. Development uses only the documented localhost URI.
-- [ ] For Google-sensitive actions other than first-password creation, enable
-  Google's `auth_time` claim setting and demonstrate that a `max_age=300`
-  reauthentication returns a validated timestamp within 300 seconds. Prove
-  missing/stale/future claims deny those actions. Separately verify first
-  password creation succeeds without `auth_time` only through the bound,
-  one-time identity assertion and rejects replay/expiry. Verify password
-  accounts retain their current-password path.
+- [ ] Verify first-password creation succeeds without `auth_time` only through
+  the account-bound, one-time Google identity assertion and rejects replay,
+  expiry, wrong identity, and wrong session. Verify linking requires a current
+  Vervfy password plus the selected Google identity. Verify email changes,
+  account deletion, and logout-all use a current password or an enrolled
+  passkey; Google identity selection or `auth_time` alone must never authorize
+  these actions. Verify passkey deletion proofs are action/session-bound,
+  single-use, and expire after 300 seconds.
 - [ ] Test Redis expiry, eviction/missing state, backend outage, parallel
   callbacks, state/nonce/browser/session mismatch, one-time consumption, and
   invalidation after logout, session-version change, or deletion. Every failure
