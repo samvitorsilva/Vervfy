@@ -125,8 +125,9 @@ def upgrade():
     """), {"owner": LIFECYCLE_OWNER}).one()
     if tuple(lifecycle_prerequisites) != (True, True, True, True, True):
         raise RuntimeError(
-            "0057 requires DBA-preprovisioned lifecycle CREATE/DELETE, "
-            "temporary migrator USAGE/TRIGGER, and SET ROLE membership"
+            "0057 requires DBA-preprovisioned lifecycle CREATE/DELETE "
+            "and persistent SET ROLE membership; migrator schema/table "
+            "capabilities must follow existing ownership"
         )
 
     # The dedicated owner gets only the read surface needed to snapshot B2.
