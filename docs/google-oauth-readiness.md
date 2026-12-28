@@ -248,34 +248,28 @@ production. Recheck session validity/version before accepting a link or
 reauthentication result. A 600-second login transaction does not extend the
 separate 300-second sensitive-action proof.
 
-### `auth_time` and safe reauthentication
+### Google `auth_time` limitations
 
-Google's OIDC documentation says `auth_time` is returned when explicitly
-requested as an essential ID-token claim and enabled in Google sign-in security
-settings. For reauthentication request both `max_age=300` and
-`claims={"id_token":{"auth_time":{"essential":true}}}`.
-The claim reports when Google last authenticated the user; it is not guaranteed
-merely by a fresh code/token exchange. `prompt=select_account` selects an
-account, and `prompt=consent` re-consents; neither proves fresh credential
-entry. Enable the Google setting and demonstrate a recent claim after a
-reauthentication request before enabling Google-only sensitive actions. OIDC
-Core defines `max_age`; Google deployment testing must demonstrate it honors
-the request. If Google omits or does not refresh the claim, do not substitute
-`iat`, callback time, account selection, or the Vervfy session.
+Google documents `auth_time` as the time the user last authenticated with
+Google. It is an optional ID-token claim requested through
+`claims={"id_token":{"auth_time":{"essential":true}}}` and must be enabled in
+the Google sign-in security settings. It is a session-age signal, not a
+guaranteed fresh-credential challenge. Google's current Security bundle
+documentation explicitly says Google Account reauthentication requests are
+not supported. Do not rely on `prompt=login`, `max_age=0`, or a new token
+exchange to prove that the user just re-entered credentials.
 
-Accept only a validated integer `auth_time` no older than **300 seconds** and
-no more than **60 seconds in the future**; use the same 60-second maximum skew
-for ID-token time validation. A timestamp within future skew counts as age zero.
-Missing, stale, malformed, or implausibly future values reject the action.
-Password accounts may use their current-password path. Google-only accounts
-receive no bypass: deny the action and require
-successful provider reauthentication or a separately designed recovery
-mechanism. OIDC Core requires `auth_time` when `max_age` is requested; the
-claim remains the server-validated evidence and `max_age` is not accepted as a
-substitute for a fresh timestamp.
+Vervfy does not use `auth_time` to authorize email changes, account deletion,
+or logout-all. Those actions require the current Vervfy password or a
+transaction-bound WebAuthn assertion. First-password creation is the sole
+Google-only account action and uses the bound `google_identity_assertion`
+described above. Linking requires a recent Vervfy current-password check and
+a validated Google identity. A missing or old `auth_time` must not block
+those supported flows, and a recent `auth_time` must not replace their
+required Vervfy proof.
 
-References: [Google OIDC claims and request parameters](https://developers.google.com/identity/openid-connect/openid-connect),
-[OpenID Connect Core `auth_time`](https://openid.net/specs/openid-connect-core-1_0.html#IDToken).
+References: [Google Security bundle and authentication-time claims](https://developers.google.com/identity/siwg/security-bundle),
+[Google OpenID Connect claims and request parameters](https://developers.google.com/identity/openid-connect/openid-connect).
 
 ### Callback URL, proxy, and cookies
 
