@@ -53,6 +53,7 @@ ACCOUNT_DELETION_START_REVISION = CLEANUP_GATE_TARGET_REVISION
 ACCOUNT_DELETION_OUTBOX_TARGET_REVISION = "0057_b2_account_deletion_outbox"
 ACCOUNT_DELETION_PERMISSIONS_START_REVISION = ACCOUNT_DELETION_OUTBOX_TARGET_REVISION
 ACCOUNT_DELETION_TARGET_REVISION = "0058_storage_cleanup_api_permissions"
+ACCOUNT_DELETION_CLAIM_SCOPE_TARGET_REVISION = "0059_b2_deletion_claim_scope"
 WRITER_DRAIN_TARGETS = (
     UPLOAD_QUEUE_TARGET_REVISION,
     UPLOAD_RECOVERY_TARGET_REVISION,
@@ -87,6 +88,7 @@ EXPECTED_MIGRATION_COUNTS = {
     CLEANUP_GATE_TARGET_REVISION: 56,
     ACCOUNT_DELETION_OUTBOX_TARGET_REVISION: 57,
     ACCOUNT_DELETION_TARGET_REVISION: 58,
+    ACCOUNT_DELETION_CLAIM_SCOPE_TARGET_REVISION: 59,
 }
 STAGING_PROJECT_REF = "xgqvwqogdtktgfuubzwk"
 PRODUCTION_PROJECT_REF = "llxmskxxchpmeavorusj"
@@ -267,6 +269,7 @@ def validate_migration_chain(target_revision: str = TARGET_REVISION) -> None:
     repository_head = chain[0].revision if chain else None
     expected_repository_heads = {
         TARGET_REVISION: (
+            ACCOUNT_DELETION_CLAIM_SCOPE_TARGET_REVISION,
             TARGET_REVISION,
             FOLLOWUP_TARGET_REVISION,
             UPLOAD_QUEUE_TARGET_REVISION,
@@ -281,6 +284,7 @@ def validate_migration_chain(target_revision: str = TARGET_REVISION) -> None:
             "0058_storage_cleanup_api_permissions",
         ),
         FOLLOWUP_TARGET_REVISION: (
+            ACCOUNT_DELETION_CLAIM_SCOPE_TARGET_REVISION,
             FOLLOWUP_TARGET_REVISION,
             UPLOAD_QUEUE_TARGET_REVISION,
             "0050_upload_retry_backoff",
@@ -294,6 +298,7 @@ def validate_migration_chain(target_revision: str = TARGET_REVISION) -> None:
             "0058_storage_cleanup_api_permissions",
         ),
         UPLOAD_QUEUE_TARGET_REVISION: (
+            ACCOUNT_DELETION_CLAIM_SCOPE_TARGET_REVISION,
             UPLOAD_QUEUE_TARGET_REVISION,
             "0050_upload_retry_backoff",
             "0051_supabase_upload_recon",
@@ -306,6 +311,7 @@ def validate_migration_chain(target_revision: str = TARGET_REVISION) -> None:
             "0058_storage_cleanup_api_permissions",
         ),
         UPLOAD_RECOVERY_TARGET_REVISION: (
+            ACCOUNT_DELETION_CLAIM_SCOPE_TARGET_REVISION,
             UPLOAD_RECOVERY_TARGET_REVISION,
             UPLOAD_ACCESS_TARGET_REVISION,
             UPLOAD_WORKER_ACCESS_TARGET_REVISION,
@@ -316,6 +322,7 @@ def validate_migration_chain(target_revision: str = TARGET_REVISION) -> None:
             "0058_storage_cleanup_api_permissions",
         ),
         UPLOAD_ACCESS_TARGET_REVISION: (
+            ACCOUNT_DELETION_CLAIM_SCOPE_TARGET_REVISION,
             UPLOAD_ACCESS_TARGET_REVISION,
             UPLOAD_WORKER_ACCESS_TARGET_REVISION,
             TRACK_LOOKUP_TARGET_REVISION,
@@ -325,6 +332,7 @@ def validate_migration_chain(target_revision: str = TARGET_REVISION) -> None:
             "0058_storage_cleanup_api_permissions",
         ),
         UPLOAD_WORKER_ACCESS_TARGET_REVISION: (
+            ACCOUNT_DELETION_CLAIM_SCOPE_TARGET_REVISION,
             UPLOAD_WORKER_ACCESS_TARGET_REVISION,
             TRACK_LOOKUP_TARGET_REVISION,
             "0055_listening_duration",
@@ -333,6 +341,7 @@ def validate_migration_chain(target_revision: str = TARGET_REVISION) -> None:
             "0058_storage_cleanup_api_permissions",
         ),
         TRACK_LOOKUP_TARGET_REVISION: (
+            ACCOUNT_DELETION_CLAIM_SCOPE_TARGET_REVISION,
             TRACK_LOOKUP_TARGET_REVISION,
             LISTENING_DURATION_TARGET_REVISION,
             CLEANUP_GATE_TARGET_REVISION,
@@ -340,21 +349,31 @@ def validate_migration_chain(target_revision: str = TARGET_REVISION) -> None:
             "0058_storage_cleanup_api_permissions",
         ),
         LISTENING_DURATION_TARGET_REVISION: (
+            ACCOUNT_DELETION_CLAIM_SCOPE_TARGET_REVISION,
             LISTENING_DURATION_TARGET_REVISION,
             CLEANUP_GATE_TARGET_REVISION,
             "0057_b2_account_deletion_outbox",
             "0058_storage_cleanup_api_permissions",
         ),
         CLEANUP_GATE_TARGET_REVISION: (
+            ACCOUNT_DELETION_CLAIM_SCOPE_TARGET_REVISION,
             CLEANUP_GATE_TARGET_REVISION,
             "0057_b2_account_deletion_outbox",
             "0058_storage_cleanup_api_permissions",
         ),
         ACCOUNT_DELETION_OUTBOX_TARGET_REVISION: (
+            ACCOUNT_DELETION_CLAIM_SCOPE_TARGET_REVISION,
             ACCOUNT_DELETION_OUTBOX_TARGET_REVISION,
             ACCOUNT_DELETION_TARGET_REVISION,
         ),
-        ACCOUNT_DELETION_TARGET_REVISION: (ACCOUNT_DELETION_TARGET_REVISION,),
+        ACCOUNT_DELETION_TARGET_REVISION: (
+            ACCOUNT_DELETION_CLAIM_SCOPE_TARGET_REVISION,
+            ACCOUNT_DELETION_TARGET_REVISION,
+        ),
+        ACCOUNT_DELETION_CLAIM_SCOPE_TARGET_REVISION: (
+            ACCOUNT_DELETION_CLAIM_SCOPE_TARGET_REVISION,
+            ACCOUNT_DELETION_TARGET_REVISION,
+        ),
     }[target_revision]
     expected_count = EXPECTED_MIGRATION_COUNTS.get(repository_head)
     if (
@@ -387,6 +406,7 @@ def validate_migration_chain(target_revision: str = TARGET_REVISION) -> None:
         CLEANUP_GATE_TARGET_REVISION: LISTENING_DURATION_TARGET_REVISION,
         ACCOUNT_DELETION_OUTBOX_TARGET_REVISION: ACCOUNT_DELETION_START_REVISION,
         ACCOUNT_DELETION_TARGET_REVISION: ACCOUNT_DELETION_PERMISSIONS_START_REVISION,
+        ACCOUNT_DELETION_CLAIM_SCOPE_TARGET_REVISION: ACCOUNT_DELETION_TARGET_REVISION,
     }[target_revision]
     if target.down_revision != expected_parent:
         raise MigrationBlocked("Production migration target has an unexpected parent")
@@ -795,6 +815,7 @@ def _check_account_deletion_preflight(
     start_revision = {
         ACCOUNT_DELETION_OUTBOX_TARGET_REVISION: ACCOUNT_DELETION_START_REVISION,
         ACCOUNT_DELETION_TARGET_REVISION: ACCOUNT_DELETION_PERMISSIONS_START_REVISION,
+        ACCOUNT_DELETION_CLAIM_SCOPE_TARGET_REVISION: ACCOUNT_DELETION_TARGET_REVISION,
     }[target_revision]
     revision = connection.execute(
         text("SELECT version_num FROM public.alembic_version")
@@ -2127,6 +2148,7 @@ def preflight(
             CLEANUP_GATE_TARGET_REVISION: LISTENING_DURATION_TARGET_REVISION,
             ACCOUNT_DELETION_OUTBOX_TARGET_REVISION: ACCOUNT_DELETION_START_REVISION,
             ACCOUNT_DELETION_TARGET_REVISION: ACCOUNT_DELETION_PERMISSIONS_START_REVISION,
+            ACCOUNT_DELETION_CLAIM_SCOPE_TARGET_REVISION: ACCOUNT_DELETION_TARGET_REVISION,
         }[target_revision]
         if revision != [start_revision]:
             raise MigrationBlocked(
@@ -2152,6 +2174,7 @@ def preflight(
             CLEANUP_GATE_TARGET_REVISION,
             ACCOUNT_DELETION_OUTBOX_TARGET_REVISION,
             ACCOUNT_DELETION_TARGET_REVISION,
+            ACCOUNT_DELETION_CLAIM_SCOPE_TARGET_REVISION,
         ):
             private_schema_owner = connection.execute(
                 text("""
@@ -2176,6 +2199,7 @@ def preflight(
                 CLEANUP_GATE_TARGET_REVISION,
                 ACCOUNT_DELETION_OUTBOX_TARGET_REVISION,
                 ACCOUNT_DELETION_TARGET_REVISION,
+                ACCOUNT_DELETION_CLAIM_SCOPE_TARGET_REVISION,
             ):
                 _check_upload_queue_roles(connection)
                 _check_cover_cache_reader_acl(connection, current_user)
@@ -2188,6 +2212,7 @@ def preflight(
         if target_revision in (
             ACCOUNT_DELETION_OUTBOX_TARGET_REVISION,
             ACCOUNT_DELETION_TARGET_REVISION,
+            ACCOUNT_DELETION_CLAIM_SCOPE_TARGET_REVISION,
         ):
             _check_account_deletion_preflight(connection, target_revision)
         _check_role_graph(connection, current_user)
@@ -2421,6 +2446,8 @@ def run_upgrade(
                     _verify_b2_account_deletion_outbox_postflight(connection)
                 elif target_revision == ACCOUNT_DELETION_TARGET_REVISION:
                     _verify_account_deletion_postflight(connection)
+                elif target_revision == ACCOUNT_DELETION_CLAIM_SCOPE_TARGET_REVISION:
+                    _verify_b2_deletion_claim_scope_postflight(connection)
             if writer_gate_active:
                 connection.commit()
                 unlocked = connection.execute(
@@ -2515,6 +2542,7 @@ def main(argv: list[str] | None = None) -> int:
                 CLEANUP_GATE_TARGET_REVISION: LISTENING_DURATION_TARGET_REVISION,
                 ACCOUNT_DELETION_OUTBOX_TARGET_REVISION: ACCOUNT_DELETION_START_REVISION,
                 ACCOUNT_DELETION_TARGET_REVISION: ACCOUNT_DELETION_PERMISSIONS_START_REVISION,
+                ACCOUNT_DELETION_CLAIM_SCOPE_TARGET_REVISION: ACCOUNT_DELETION_TARGET_REVISION,
             }[target_revision]
             print(
                 f"Read-only production preflight passed at "
