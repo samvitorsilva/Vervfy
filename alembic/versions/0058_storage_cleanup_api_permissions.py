@@ -10,7 +10,6 @@ depends_on = None
 
 MIGRATOR = "vervfy_prod_migrator"
 OWNER = "vervfy_storage_lifecycle_owner"
-SUPABASE_MIGRATION_VERSION = "20261227190147"
 SUPABASE_MIGRATION_NAME = "storage_cleanup_api_permissions"
 
 
@@ -28,8 +27,10 @@ def upgrade():
 
     migration = bind.execute(sa.text("""
         SELECT name FROM supabase_migrations.schema_migrations
-        WHERE version=:version
-    """), {"version": SUPABASE_MIGRATION_VERSION}).scalar_one_or_none()
+        WHERE name=:name
+        ORDER BY version DESC
+        LIMIT 1
+    """), {"name": SUPABASE_MIGRATION_NAME}).scalar_one_or_none()
     if migration != SUPABASE_MIGRATION_NAME:
         raise RuntimeError(
             "The tracked Supabase Storage permissions migration must be applied first"
