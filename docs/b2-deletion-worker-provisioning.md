@@ -7,26 +7,92 @@ closed during provisioning.
 
 ## Required production migration order
 
-The database and Supabase Storage migrations have a deliberate dependency and
-must be applied as three separate stages:
+The Alembic and Supabase Storage changes are deliberately staged. Keep both
+physical-deletion gates closed throughout:
 
 1. From the exact Alembic 0056 source, run the production migration runner's
-   read-only check and then authorize only
-   `0057_b2_account_deletion_outbox`. This creates the B2 outbox and its
-   default-closed gate.
-2. Apply
-   `supabase/migrations/20261227190147_storage_cleanup_api_permissions.sql`
-   through the Supabase admin migration path. Its preflight requires the 0057
-   B2 gate to exist and verifies it remains closed.
-3. From the exact Alembic 0057 source, run the production migration runner's
+   read-only check.
+2. Run `scripts/preflight_0057_storage_lifecycle.sql` as the DBA, then
+   authorize only `0057_b2_account_deletion_outbox` with the direct
+   `vervfy_prod_migrator` login.
+3. After the 0057 production postflight succeeds, run
+   `scripts/postflight_0057_storage_lifecycle.sql` as the DBA.
+4. Apply the tracked Supabase migration using the Supabase CLI migration
+   workflow (`supabase db push`) as `postgres`, after checking the pending
+   migration list so only reviewed migrations will run. This records the
+   version in `supabase_migrations.schema_migrations`, which the Alembic
+   runner verifies. The migration creates Storage policies through Supabase's
+   supported policy-grant mechanism without assuming or changing
+   `supabase_storage_admin`. Its preflight requires the 0057 B2 gate to exist
+   and verifies it remains closed.
+5. Run `scripts/preflight_0058_storage_cleanup.sql` as `postgres`.
+   This temporarily grants the lifecycle owner CREATE on `public` and
+   `vervfy_storage`, and verifies the persistent 0046 SET ROLE membership.
+   The migration login cannot grant the schema privileges itself.
+6. From the exact Alembic 0057 source, run the production migration runner's
    read-only check and then authorize
-   `0058_storage_cleanup_api_permissions`. It verifies that the Supabase
-   migration is recorded before installing the Auth allowlist and token hook.
+   `0058_storage_cleanup_api_permissions`. It verifies the Supabase
+   migration and temporary DBA grants before creating the Auth allowlist and
+   token hook.
+7. After the 0058 production postflight succeeds, run
+   `scripts/postflight_0058_storage_cleanup.sql` as `postgres` to
+   revoke both temporary CREATE grants while preserving the persistent 0046
+   SET ROLE membership.
+
+If 0058 fails and Alembic remains at exact revision 0057, inspect the failure
+and use `scripts/rollback_preflight_0058_storage_cleanup.sql` to remove only
+the temporary grants before retrying. Never use that rollback after 0058
+commits.
 
 Do not target 0058 directly from 0056 or combine the Supabase SQL migration
-with the Alembic upgrade. Both physical-deletion gates must remain disabled
-through all three stages. Migration authorization does not authorize worker
+with an Alembic upgrade. Migration authorization does not authorize worker
 activation or object deletion.
+
+## 0057 storage-lifecycle DBA prerequisites
+
+In production, the direct `vervfy_prod_migrator` login owns
+`vervfy_storage` and `vervfy_storage.objects`. Preserve that existing
+ownership; do not transfer either object or add the login to a broader role
+to make the migration pass.
+
+After the read-only 0056 preflight and before authorizing 0057, a database
+administrator must run
+`scripts/preflight_0057_storage_lifecycle.sql` in the production SQL editor.
+It requires the exact 0056 revision, verifies the existing schema/table and
+restricted lifecycle role, grants only the two temporary lifecycle-owner
+privileges, and verifies the persistent 0046 lifecycle-owner membership:
+
+- temporary `CREATE` on `vervfy_storage` to
+  `vervfy_storage_lifecycle_owner`, needed to create its SECURITY DEFINER
+  routines;
+- `DELETE` on `vervfy_storage.recording_claims` to that same owner role,
+  needed for tenant-bound claim cleanup;
+- `vervfy_prod_migrator` already owns `vervfy_storage` and
+  `vervfy_storage.objects` in production, so its schema `USAGE` and table
+  `TRIGGER` capabilities are ownership-derived. The scripts verify these
+  capabilities but do not grant or revoke them;
+- the persistent 0046 membership granting `vervfy_prod_migrator` SET-only,
+  non-admin, non-inherited access to `vervfy_storage_lifecycle_owner`.
+  The preflight verifies this existing membership; it must not be recreated
+  or revoked by the 0057 scripts.
+
+Then run the Alembic 0057 migration using the direct migration login. The
+migration fails closed if either temporary lifecycle-owner privilege,
+its ownership-derived migrator capabilities, or the persistent 0046 SET
+membership is missing.
+Immediately after the migration commits, run
+`scripts/postflight_0057_storage_lifecycle.sql` as the database administrator.
+It requires exact revision 0057, verifies the new routines are owned by the
+lifecycle owner and the B2 gate remains closed, revokes only the temporary
+lifecycle schema `CREATE` grant, and verifies the lifecycle owner's narrow
+table `DELETE` privilege and persistent 0046 SET membership remain. Existing
+migration-login ownership is untouched.
+
+Both SQL scripts are transactional and abort on a revision or privilege
+mismatch. If 0057 fails and Alembic remains at exact revision 0056, inspect the
+failure and use `scripts/rollback_preflight_0057_storage_lifecycle.sql` to
+remove only the temporary grants before retrying. Never use that rollback
+after 0057 commits. Do not run these scripts on another database.
 
 
 The worker runs inside the existing `vervfy-api` process. It does not need a
@@ -45,12 +111,15 @@ Migration 0057 verifies these pre-existing roles; it does not create them:
   able to SET ROLE to the owner, with no admin option and no inherited
   privileges from that membership.
 
-Have the database administrator provision the two roles through the approved
-privileged database channel before attempting migration 0057. Do not grant
-either role to `postgres`, `app_runtime`, or any application role. The only
-expected non-platform membership involving these roles is the owner role
-granted to `vervfy_prod_migrator` with INHERIT FALSE and SET TRUE. The
-migration independently verifies this exact membership and the role flags.
+Have the database administrator provision the two B2-specific roles
+through the approved privileged database channel before attempting migration
+0057. Do not grant either B2 role to `postgres`, `app_runtime`, or any
+application role. For the B2-specific roles, the only expected non-platform
+membership is `vervfy_b2_deletion_owner` granted to
+`vervfy_prod_migrator` with INHERIT FALSE and SET TRUE. Separately, preserve
+the persistent 0046 membership that grants `vervfy_prod_migrator` SET-only
+access to `vervfy_storage_lifecycle_owner`; the 0057/0058 DBA scripts verify
+but never create or revoke that membership.
 
 The migration requires USAGE on schema `public` for the owner role. It
 temporarily grants CREATE on `vervfy_b2` while creating the owner-controlled

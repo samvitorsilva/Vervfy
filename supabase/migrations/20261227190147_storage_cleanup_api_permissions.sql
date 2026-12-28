@@ -4,8 +4,8 @@
 
 DO $preflight$
 BEGIN
-    IF current_user <> 'supabase_admin' THEN
-        RAISE EXCEPTION 'Storage cleanup permissions require the Supabase admin migration role';
+    IF current_user <> 'postgres' THEN
+        RAISE EXCEPTION 'Storage cleanup permissions must run as the project postgres role';
     END IF;
     IF NOT EXISTS (
         SELECT 1 FROM pg_catalog.pg_roles
@@ -19,7 +19,16 @@ BEGIN
         RAISE EXCEPTION 'Restricted cleanup roles are missing or over-privileged';
     END IF;
     IF NOT pg_catalog.pg_has_role(current_user,'vervfy_storage_lifecycle_owner','SET') THEN
-        RAISE EXCEPTION 'Supabase admin cannot assume the lifecycle owner role';
+        RAISE EXCEPTION 'Postgres cannot assume the lifecycle owner role';
+    END IF;
+    IF NOT pg_catalog.has_schema_privilege(
+        'authenticated','storage','USAGE'
+    ) OR NOT pg_catalog.has_function_privilege(
+        'authenticated','storage.allow_any_operation(text[])','EXECUTE'
+    ) OR NOT pg_catalog.has_function_privilege(
+        'authenticated','storage.allow_only_operation(text)','EXECUTE'
+    ) THEN
+        RAISE EXCEPTION 'Authenticated Storage role cannot evaluate operation-scoped policies';
     END IF;
     IF NOT EXISTS (
         SELECT 1 FROM pg_catalog.pg_class
@@ -51,10 +60,11 @@ BEGIN
 END
 $preflight$;
 
-GRANT USAGE ON SCHEMA storage TO vervfy_storage_lifecycle_owner;
-GRANT USAGE ON SCHEMA public TO supabase_storage_admin;
--- The Storage helper functions retain their existing PUBLIC EXECUTE grants.
--- Only schema USAGE is added; the cleanup roles receive no extra Storage helpers.
+-- Auth does not have public-schema USAGE by default; it must resolve the
+-- configured Postgres custom access-token hook in this schema.
+GRANT USAGE ON SCHEMA public TO supabase_auth_admin;
+-- The lifecycle owner needs only public-schema DDL for its scoped helper.
+-- It does not need access to the Storage schema or Storage helper functions.
 GRANT CREATE ON SCHEMA public TO vervfy_storage_lifecycle_owner;
 SET ROLE vervfy_storage_lifecycle_owner;
 
@@ -70,9 +80,10 @@ AS $cleanup$
 DECLARE
     claims jsonb;
 BEGIN
-    -- Storage API connections use authenticator as session_user and set the
-    -- JWT role in request.jwt.claims. Direct SQL logins cannot impersonate this.
-    IF session_user <> 'authenticator' THEN
+    -- Supabase Storage connects as supabase_storage_admin, then applies
+    -- the JWT role for each request. PostgREST's authenticator role is not
+    -- the Storage connection identity.
+    IF session_user <> 'supabase_storage_admin' THEN
         RETURN false;
     END IF;
 
@@ -85,15 +96,8 @@ BEGIN
         RETURN false;
     END IF;
 
-    -- The SELECT privilege is used by both delete_many and object-info HEAD.
-    -- It must never authorize listing, downloading, signing, or other actions.
-    IF NOT storage.allow_any_operation(ARRAY[
-        'object.delete_many',
-        'object.get_authenticated_info'
-    ]::text[]) THEN
-        RETURN false;
-    END IF;
-
+    -- Operation names are enforced by the Storage RLS policies, where the
+    -- authenticated Storage request role can call Storage's own helper.
     IF p_bucket_id IS DISTINCT FROM 'songs' OR p_name IS NULL
        OR claims->>'sub' IS NULL THEN
         RETURN false;
@@ -137,15 +141,16 @@ $cleanup$;
 
 REVOKE ALL ON FUNCTION public.vervfy_storage_cleanup_object_delete_allowed(text,text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.vervfy_storage_cleanup_object_delete_allowed(text,text)
-    TO authenticated, supabase_storage_admin;
+    TO authenticated;
 
 RESET ROLE;
 REVOKE CREATE ON SCHEMA public FROM vervfy_storage_lifecycle_owner;
 
 -- The cleanup identity uses a normal Auth JWT with a server-issued custom
 -- user_role claim. It receives no custom Postgres role membership or extra
--- table grants. Create policies as the Storage table owner.
-SET ROLE supabase_storage_admin;
+-- table grants. Supabase's policy_grants extension permits the project
+-- postgres role to create policies on storage.objects without changing the
+-- managed table owner or assuming supabase_storage_admin.
 
 CREATE POLICY storage_cleanup_worker_select_managed
 ON storage.objects
@@ -178,22 +183,40 @@ TO authenticated
 USING (
     (NULLIF(current_setting('request.jwt.claims',true),'')::jsonb->>'user_role')
         IS DISTINCT FROM 'storage_cleanup_worker'
-    OR public.vervfy_storage_cleanup_object_delete_allowed(bucket_id,name)
+    OR (
+        storage.allow_any_operation(ARRAY[
+            'object.delete_many',
+            'object.get_authenticated_info'
+        ]::text[])
+        AND public.vervfy_storage_cleanup_object_delete_allowed(bucket_id,name)
+    )
 )
 WITH CHECK (
     (NULLIF(current_setting('request.jwt.claims',true),'')::jsonb->>'user_role')
         IS DISTINCT FROM 'storage_cleanup_worker'
 );
 
-RESET ROLE;
-
 DO $verify$
 DECLARE
     policy_count integer;
 BEGIN
+    IF NOT pg_catalog.has_schema_privilege(
+        'supabase_auth_admin','public','USAGE'
+    ) THEN
+        RAISE EXCEPTION 'Supabase Auth cannot resolve its public custom access-token hook';
+    END IF;
     IF NOT has_table_privilege('authenticated','storage.objects','SELECT')
-       OR NOT has_table_privilege('authenticated','storage.objects','DELETE') THEN
-        RAISE EXCEPTION 'Authenticated Storage API role lacks required object permissions';
+       OR NOT has_table_privilege('authenticated','storage.objects','DELETE')
+       OR NOT pg_catalog.has_schema_privilege(
+           'authenticated','storage','USAGE'
+       )
+       OR NOT pg_catalog.has_function_privilege(
+           'authenticated','storage.allow_any_operation(text[])','EXECUTE'
+       )
+       OR NOT pg_catalog.has_function_privilege(
+           'authenticated','storage.allow_only_operation(text)','EXECUTE'
+       ) THEN
+        RAISE EXCEPTION 'Authenticated Storage API role lacks required object or helper permissions';
     END IF;
 
     SELECT count(*) INTO policy_count

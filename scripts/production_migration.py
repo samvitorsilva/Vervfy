@@ -867,6 +867,37 @@ def _check_account_deletion_preflight(
     if cleanup_gate is not False:
         raise MigrationBlocked("Supabase physical storage cleanup gate must remain closed")
 
+    if target_revision == ACCOUNT_DELETION_OUTBOX_TARGET_REVISION:
+        lifecycle_prerequisites = connection.execute(text("""
+            SELECT
+              pg_catalog.has_schema_privilege(
+                  'vervfy_storage_lifecycle_owner','vervfy_storage','CREATE'
+              ),
+              pg_catalog.has_table_privilege(
+                  'vervfy_storage_lifecycle_owner',
+                  'vervfy_storage.recording_claims','DELETE'
+              ),
+              pg_catalog.has_schema_privilege(
+                  current_user,'vervfy_storage','USAGE'
+              ),
+              pg_catalog.has_table_privilege(
+                  current_user,'vervfy_storage.objects','TRIGGER'
+              ),
+              EXISTS (
+                  SELECT 1 FROM pg_catalog.pg_auth_members m
+                  WHERE m.roleid='vervfy_storage_lifecycle_owner'::regrole
+                    AND m.member=current_user::regrole
+                    AND m.grantor='postgres'::regrole
+                    AND NOT m.admin_option
+                    AND NOT m.inherit_option
+                    AND m.set_option
+              )
+        """)).one()
+        if tuple(lifecycle_prerequisites) != (True, True, True, True, True):
+            raise MigrationBlocked(
+                "0057 requires the DBA lifecycle CREATE/DELETE grants and existing migration-owner capabilities"
+            )
+
     if target_revision == ACCOUNT_DELETION_TARGET_REVISION:
         connection.exec_driver_sql("SET LOCAL ROLE vervfy_b2_deletion_owner")
         b2_gate = connection.execute(text("""
@@ -883,6 +914,39 @@ def _check_account_deletion_preflight(
         if migration != "storage_cleanup_api_permissions":
             raise MigrationBlocked(
                 "The tracked Supabase Storage cleanup permissions migration must be applied between 0057 and 0058"
+            )
+
+        lifecycle_ddl = connection.execute(text("""
+            SELECT
+              pg_catalog.has_schema_privilege(
+                  'vervfy_storage_lifecycle_owner','vervfy_storage','USAGE'
+              ),
+              pg_catalog.has_schema_privilege(
+                  'vervfy_storage_lifecycle_owner','vervfy_storage','CREATE'
+              ),
+              pg_catalog.has_schema_privilege(
+                  'vervfy_storage_lifecycle_owner','public','USAGE'
+              ),
+              pg_catalog.has_schema_privilege(
+                  'vervfy_storage_lifecycle_owner','public','CREATE'
+              ),
+              pg_catalog.has_schema_privilege(
+                  'supabase_auth_admin','public','USAGE'
+              ),
+              EXISTS (
+                  SELECT 1 FROM pg_catalog.pg_auth_members m
+                  WHERE m.roleid='vervfy_storage_lifecycle_owner'::regrole
+                    AND m.member=current_user::regrole
+                    AND m.grantor='postgres'::regrole
+                    AND NOT m.admin_option
+                    AND NOT m.inherit_option
+                    AND m.set_option
+              )
+        """)).one()
+        if tuple(lifecycle_ddl) != (True, True, True, True, True, True):
+            raise MigrationBlocked(
+                "0058 requires the DBA schema-privilege preflight for the "
+                "lifecycle owner and Supabase Auth"
             )
 
 
@@ -915,6 +979,25 @@ def _verify_b2_account_deletion_outbox_postflight(
     connection.exec_driver_sql("RESET ROLE")
     if gate is not False or not worker_execute or runtime_execute:
         raise MigrationBlocked("0057 outbox privileges or closed deletion gate differ")
+
+    storage_trigger = connection.execute(text("""
+        SELECT
+          EXISTS (
+            SELECT 1 FROM pg_catalog.pg_trigger
+            WHERE tgrelid='vervfy_storage.objects'::regclass
+              AND tgname='storage_account_owner_insert_guard'
+              AND NOT tgisinternal
+              AND tgenabled <> 'D'
+          ),
+          pg_catalog.has_function_privilege(
+            'vervfy_prod_migrator',
+            'vervfy_storage.guard_account_storage_insert()','EXECUTE'
+          )
+    """)).one()
+    if tuple(storage_trigger) != (True, False):
+        raise MigrationBlocked(
+            "0057 storage insert guard is missing or retains migration EXECUTE"
+        )
 
 
 def _verify_account_deletion_postflight(connection: Connection) -> None:
@@ -960,6 +1043,9 @@ def _verify_account_deletion_postflight(connection: Connection) -> None:
                pg_catalog.has_function_privilege(
                    'authenticated',
                    'public.vervfy_storage_cleanup_access_token_hook(jsonb)','EXECUTE'
+               ),
+               pg_catalog.has_schema_privilege(
+                   'supabase_auth_admin','public','USAGE'
                )
         FROM pg_catalog.pg_proc p
         WHERE p.oid=pg_catalog.to_regprocedure(
@@ -967,9 +1053,25 @@ def _verify_account_deletion_postflight(connection: Connection) -> None:
         )
     """)).one_or_none()
     if hook is None or tuple(hook) != (
-        "vervfy_storage_lifecycle_owner", True, True, False
+        "vervfy_storage_lifecycle_owner", True, True, False, True
     ):
         raise MigrationBlocked("Supabase cleanup-token hook postflight differs")
+
+    helper = connection.execute(text("""
+        SELECT pg_catalog.pg_get_functiondef(p.oid)
+        FROM pg_catalog.pg_proc p
+        WHERE p.oid=pg_catalog.to_regprocedure(
+            'public.vervfy_storage_cleanup_object_delete_allowed(text,text)'
+        )
+    """)).scalar_one_or_none()
+    if (
+        helper is None
+        or "supabase_storage_admin" not in helper
+        or "authenticator" in helper
+    ):
+        raise MigrationBlocked(
+            "Storage cleanup helper does not verify the Storage API connection identity"
+        )
 
 
 def _verify_upload_job_worker_access_postflight(connection: Connection) -> None:

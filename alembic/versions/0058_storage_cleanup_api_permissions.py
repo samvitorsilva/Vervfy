@@ -35,13 +35,20 @@ def upgrade():
             "The tracked Supabase Storage permissions migration must be applied first"
         )
 
-    if not bind.execute(
-        sa.text("SELECT pg_catalog.pg_has_role(current_user,:owner,'SET')"),
-        {"owner": OWNER},
-    ).scalar_one():
-        raise RuntimeError("0058 migration login cannot SET ROLE to lifecycle owner")
+    lifecycle_prerequisites = bind.execute(sa.text("""
+        SELECT
+          pg_catalog.has_schema_privilege(:owner,'vervfy_storage','USAGE'),
+          pg_catalog.has_schema_privilege(:owner,'vervfy_storage','CREATE'),
+          pg_catalog.has_schema_privilege(:owner,'public','USAGE'),
+          pg_catalog.has_schema_privilege(:owner,'public','CREATE'),
+          pg_catalog.pg_has_role(current_user,:owner,'SET')
+    """), {"owner": OWNER}).one()
+    if tuple(lifecycle_prerequisites) != (True, True, True, True, True):
+        raise RuntimeError(
+            "0058 requires DBA-preprovisioned lifecycle-owner USAGE/CREATE "
+            "on vervfy_storage and public, plus SET ROLE membership"
+        )
 
-    op.execute(f"GRANT CREATE ON SCHEMA vervfy_storage TO {OWNER}")
     op.execute(f"SET LOCAL ROLE {OWNER}")
     op.execute("""
         CREATE TABLE vervfy_storage.cleanup_principals (
@@ -105,10 +112,11 @@ def upgrade():
         TO vervfy_prod_migrator
     """)
     op.execute("RESET ROLE")
-    op.execute(f"REVOKE CREATE ON SCHEMA vervfy_storage FROM {OWNER}")
 
-    # The migrator owns CREATE on public; transfer the function to the
-    # lifecycle owner before granting Auth-only execution.
+    # The DBA preflight grants temporary CREATE on public to the lifecycle
+    # owner. Create the Auth hook under that owner directly; the migration
+    # login never needs to own the function or hold broad public-schema DDL.
+    op.execute(f"SET LOCAL ROLE {OWNER}")
     op.execute("""
         CREATE FUNCTION public.vervfy_storage_cleanup_access_token_hook(event jsonb)
         RETURNS jsonb
@@ -147,10 +155,7 @@ def upgrade():
         END
         $hook$
     """)
-    op.execute(
-        "ALTER FUNCTION public.vervfy_storage_cleanup_access_token_hook(jsonb) "
-        f"OWNER TO {OWNER}"
-    )
+    op.execute("RESET ROLE")
     op.execute(f"SET LOCAL ROLE {OWNER}")
     op.execute("""
         REVOKE ALL ON FUNCTION
@@ -197,11 +202,15 @@ def upgrade():
         or hook.owner != OWNER
         or not hook.prosecdef
         or not bind.execute(sa.text("""
-            SELECT pg_catalog.has_function_privilege(
-                'supabase_auth_admin',
-                'public.vervfy_storage_cleanup_access_token_hook(jsonb)',
-                'EXECUTE'
-            )
+            SELECT
+                pg_catalog.has_function_privilege(
+                    'supabase_auth_admin',
+                    'public.vervfy_storage_cleanup_access_token_hook(jsonb)',
+                    'EXECUTE'
+                )
+                AND pg_catalog.has_schema_privilege(
+                    'supabase_auth_admin','public','USAGE'
+                )
         """)).scalar_one()
     ):
         raise RuntimeError("Supabase Auth cleanup-token hook is not least-privilege")
@@ -223,6 +232,8 @@ def upgrade():
         or "cleanup_principals" not in helper.definition
         or "claim_token" not in helper.definition
         or "lease_until" not in helper.definition
+        or "supabase_storage_admin" not in helper.definition
+        or "authenticator" in helper.definition
     ):
         raise RuntimeError("Storage RLS helper is not bound to the allowlisted cleanup principal")
 

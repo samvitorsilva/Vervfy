@@ -294,6 +294,8 @@ class MigrationChainTests(unittest.TestCase):
             "0049_upload_queue_reconciliation.py",
             "0050_upload_retry_backoff.py",
             "0051_supabase_upload_reconciliation.py",
+            "0057_b2_account_deletion_outbox.py",
+            "0058_storage_cleanup_api_permissions.py",
         ):
             with self.assertRaisesRegex(RuntimeError, "forward-only"):
                 migration(name).downgrade()

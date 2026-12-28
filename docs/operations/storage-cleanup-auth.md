@@ -8,34 +8,51 @@ secret.
 
 1. Apply Alembic `0057_b2_account_deletion_outbox`.
 2. Apply the tracked Supabase migration
-   `20261227190147_storage_cleanup_api_permissions` through an execution path
-   running as `supabase_admin`. The ordinary `postgres` login cannot assume
-   `supabase_storage_admin`, which owns `storage.objects`; this migration
-   deliberately refuses to run under the wrong role.
-3. Apply Alembic `0058_storage_cleanup_api_permissions`.
-4. In Supabase Dashboard, open **Authentication → Hooks → Custom Access Token**.
+   `20261227190147_storage_cleanup_api_permissions` with the Supabase CLI
+   migration workflow (`supabase db push`) using the project database
+   connection as `postgres`. Check the pending migration list first so this
+   applies only reviewed migrations. The CLI records the version in
+   `supabase_migrations.schema_migrations`, which the Alembic runner verifies.
+   The migration uses Supabase's supported policy-grant mechanism to create
+   policies on `storage.objects` without assuming or changing the managed
+   `supabase_storage_admin` role.
+3. Run `scripts/preflight_0058_storage_cleanup.sql` as `postgres`.
+   It requires exact Alembic 0057, confirms both physical deletion gates are
+   closed, and temporarily grants CREATE on `public` and `vervfy_storage`.
+   It verifies the persistent 0046 SET ROLE membership without changing it.
+4. Apply Alembic `0058_storage_cleanup_api_permissions` using the direct
+   `vervfy_prod_migrator` login. Its preflight verifies those DBA grants.
+5. After the production migration runner succeeds, run
+   `scripts/postflight_0058_storage_cleanup.sql` as `postgres`.
+   It revokes both temporary CREATE grants and verifies they are absent,
+   while preserving the persistent 0046 SET ROLE membership.
+6. In Supabase Dashboard, open **Authentication → Hooks → Custom Access Token**.
    Select the Postgres function
    `public.vervfy_storage_cleanup_access_token_hook` and save the hook.
-5. Create a dedicated, confirmed Supabase Auth user for the cleanup process.
+7. Create a dedicated, confirmed Supabase Auth user for the cleanup process.
    Do not create a matching row in `public.users`; it is an infrastructure
    identity, not an application account.
-6. Register that Auth user's UUID using the direct production migration login:
+8. Register that Auth user's UUID using the direct production migration login:
    `SELECT vervfy_storage.set_cleanup_principal('<AUTH_USER_UUID>', true);`
    The function accepts calls only when `session_user` is
    `vervfy_prod_migrator`.
-7. Set these secrets on the existing `vervfy-api` service:
+9. Set these secrets on the existing `vervfy-api` service:
    - `VERVFY_STORAGE_CLEANUP_AUTH_EMAIL`
    - `VERVFY_STORAGE_CLEANUP_AUTH_PASSWORD`
    - `VERVFY_STORAGE_CLEANUP_AUTH_USER_ID`
    - `VERVFY_STORAGE_CLEANUP_PROJECT_API_KEY` (or use the existing
      `SUPABASE_PUBLISHABLE_KEY` / legacy `SUPABASE_ANON_KEY`)
-8. Keep `VERVFY_PHYSICAL_STORAGE_CLEANUP=0` until a disposable-account
-   end-to-end test confirms provider deletion and absence verification.
+10. Keep `VERVFY_PHYSICAL_STORAGE_CLEANUP=0` until a disposable-account
+    end-to-end test confirms provider deletion and absence verification.
 
 The Auth hook adds `user_role=storage_cleanup_worker` only for an enabled
 UUID in `vervfy_storage.cleanup_principals`, and only for password sign-in or
 token refresh. Disabling the row immediately makes the Storage RLS helper
 reject the identity, even if an older access token has not expired.
+
+The Storage API connects to PostgreSQL as `supabase_storage_admin`, not
+PostgREST's `authenticator` role. The helper verifies that Storage-specific
+session identity before permitting the scoped delete operation.
 
 ## Emergency revocation
 

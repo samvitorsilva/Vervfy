@@ -108,6 +108,29 @@ def upgrade():
         raise RuntimeError("0057 requires the public application schema")
     _verify_roles(bind)
 
+    # The lifecycle owner's narrow CREATE/DELETE privileges are
+    # pre-provisioned by a DBA. The migration login's schema USAGE and table
+    # TRIGGER capabilities are verified against its existing ownership.
+    # Fail before creating anything if any prerequisite is missing.
+    lifecycle_prerequisites = bind.execute(sa.text("""
+        SELECT
+          pg_catalog.has_schema_privilege(:owner,'vervfy_storage','CREATE'),
+          pg_catalog.has_table_privilege(
+              :owner,'vervfy_storage.recording_claims','DELETE'
+          ),
+          pg_catalog.has_schema_privilege(current_user,'vervfy_storage','USAGE'),
+          pg_catalog.has_table_privilege(
+              current_user,'vervfy_storage.objects','TRIGGER'
+          ),
+          pg_catalog.pg_has_role(current_user,:owner,'SET')
+    """), {"owner": LIFECYCLE_OWNER}).one()
+    if tuple(lifecycle_prerequisites) != (True, True, True, True, True):
+        raise RuntimeError(
+            "0057 requires DBA-preprovisioned lifecycle CREATE/DELETE "
+            "and persistent SET ROLE membership; migrator schema/table "
+            "capabilities must follow existing ownership"
+        )
+
     # The dedicated owner gets only the read surface needed to snapshot B2.
     op.execute(f"GRANT USAGE ON SCHEMA vervfy_b2 TO {OWNER}")
     op.execute(f"GRANT SELECT(owner,id,size,digest,state,version,content_type) ON vervfy_b2.objects TO {OWNER}")
@@ -655,12 +678,9 @@ def upgrade():
     # recording_claims intentionally has no FK to public.users because it
     # participates in the storage reservation protocol. Remove its
     # account-associated metadata through a narrow tenant-bound procedure.
-    op.execute(f"GRANT CREATE ON SCHEMA vervfy_storage TO {LIFECYCLE_OWNER}")
+    # CREATE and DELETE were provisioned by the DBA before this
+    # migration. The migration login has no grant option on this schema.
     op.execute(f"SET LOCAL ROLE {LIFECYCLE_OWNER}")
-    op.execute(
-        "GRANT DELETE ON vervfy_storage.recording_claims "
-        f"TO {LIFECYCLE_OWNER}"
-    )
     op.execute("""
         CREATE FUNCTION vervfy_storage.queue_account_storage_cleanup(
             p_owner text
@@ -754,15 +774,49 @@ def upgrade():
         "REVOKE ALL ON FUNCTION "
         "vervfy_storage.guard_account_storage_insert() FROM PUBLIC"
     )
+    # The lifecycle owner owns the trigger function, but not the objects table.
+    # Grant EXECUTE only long enough for the migration login to attach the
+    # trigger using its DBA-provisioned schema USAGE and table TRIGGER grants.
+    op.execute(
+        "GRANT EXECUTE ON FUNCTION "
+        "vervfy_storage.guard_account_storage_insert() TO vervfy_prod_migrator"
+    )
+    op.execute("RESET ROLE")
     op.execute("""
         CREATE TRIGGER storage_account_owner_insert_guard
         BEFORE INSERT ON vervfy_storage.objects
         FOR EACH ROW EXECUTE FUNCTION
             vervfy_storage.guard_account_storage_insert()
     """)
+    op.execute(f"SET LOCAL ROLE {LIFECYCLE_OWNER}")
+    op.execute(
+        "REVOKE EXECUTE ON FUNCTION "
+        "vervfy_storage.guard_account_storage_insert() FROM vervfy_prod_migrator"
+    )
     op.execute("RESET ROLE")
-    op.execute(f"REVOKE CREATE ON SCHEMA vervfy_storage FROM {LIFECYCLE_OWNER}")
 
+    trigger_contract = bind.execute(sa.text("""
+        SELECT
+          EXISTS (
+            SELECT 1 FROM pg_catalog.pg_trigger
+            WHERE tgrelid='vervfy_storage.objects'::regclass
+              AND tgname='storage_account_owner_insert_guard'
+              AND NOT tgisinternal
+              AND tgenabled <> 'D'
+          ),
+          pg_catalog.has_function_privilege(
+            'vervfy_prod_migrator',
+            'vervfy_storage.guard_account_storage_insert()','EXECUTE'
+          )
+    """)).one()
+    if tuple(trigger_contract) != (True, False):
+        raise RuntimeError(
+            "0057 storage insert guard must be installed with no lingering "
+            "migration-login function EXECUTE grant"
+        )
+
+    # The DBA postflight removes temporary schema/table/role grants after this
+    # revision commits; lifecycle-owner DELETE remains narrowly scoped.
     # Verify the gate is closed and runtime/worker roles have no direct access.
     op.execute(f"SET LOCAL ROLE {OWNER}")
     gate = bind.execute(sa.text(
