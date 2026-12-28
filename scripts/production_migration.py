@@ -909,7 +909,9 @@ def _check_account_deletion_preflight(
 
         migration = connection.execute(text("""
             SELECT name FROM supabase_migrations.schema_migrations
-            WHERE version='20261227190147'
+            WHERE name='storage_cleanup_api_permissions'
+            ORDER BY version DESC
+            LIMIT 1
         """)).scalar_one_or_none()
         if migration != "storage_cleanup_api_permissions":
             raise MigrationBlocked(
