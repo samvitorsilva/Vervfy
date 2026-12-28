@@ -130,8 +130,12 @@ or immutable B2 object/mapping ledgers.
 
 Set the worker login password through the approved secret/password channel
 (for example, an interactive password prompt), never in a checked-in SQL file,
-shell history, issue, or chat. Use the direct Supabase database hostname, not
-the pooler. The connection must use the production CA with
+shell history, issue, or chat. The direct Supabase database hostname may be used
+where IPv6 connectivity is available. For IPv4-only hosts such as Render, use
+the Supabase shared **session** pooler (port 5432), not transaction mode. The
+session-pooler username must be `b2_deletion_worker.<PROJECT-REF>`. Copy the
+exact pooler hostname from the Supabase Connect dialog; do not infer its cluster
+index from the project region. The connection must use the production CA with
 `sslmode=verify-full`.
 
 ## Backblaze B2 application key
