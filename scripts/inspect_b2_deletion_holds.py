@@ -25,7 +25,7 @@ APPROVED_OWNERS = {
     "eadfc3eb782a480c8c2365c73d5a2bda",
 }
 BUCKET_ID = "742cde134e212d41a22a0f1a"
-VERSION_RE = re.compile(r"[^\\x00-\\x20\\x7f]{1,1024}\\Z")
+VERSION_RE = re.compile(r"[^\x00-\x20\x7f]{1,1024}\Z")
 
 
 def _required(name: str) -> str:
