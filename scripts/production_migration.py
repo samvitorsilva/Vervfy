@@ -72,6 +72,7 @@ AUTHORIZATIONS = (
     CLEANUP_GATE_TARGET_REVISION,
     ACCOUNT_DELETION_OUTBOX_TARGET_REVISION,
     ACCOUNT_DELETION_TARGET_REVISION,
+    ACCOUNT_DELETION_CLAIM_SCOPE_TARGET_REVISION,
 )
 AUTHORIZATION = TARGET_REVISION
 AUTHORIZATION_TTL = timedelta(minutes=15)
@@ -972,6 +973,84 @@ def _check_account_deletion_preflight(
                 "lifecycle owner and Supabase Auth"
             )
 
+    if target_revision == ACCOUNT_DELETION_CLAIM_SCOPE_TARGET_REVISION:
+        connection.exec_driver_sql("SET LOCAL ROLE vervfy_b2_deletion_owner")
+        b2_gate = connection.execute(text("""
+            SELECT enabled FROM vervfy_b2.account_deletion_gate WHERE singleton
+        """)).scalar_one_or_none()
+        requests = connection.execute(text("""
+            SELECT r.owner,r.id::text,count(i.object_id)::integer
+            FROM vervfy_b2.account_deletion_requests r
+            LEFT JOIN vervfy_b2.account_deletion_items i ON i.request_id=r.id
+            GROUP BY r.owner,r.id ORDER BY r.owner
+        """)).all()
+        inventory = connection.execute(text("""
+            SELECT count(*)::integer,
+                   count(*) FILTER (WHERE status='pending')::integer,
+                   count(*) FILTER (WHERE status='held')::integer,
+                   count(*) FILTER (WHERE status='done')::integer,
+                   count(*) FILTER (
+                     WHERE status='held' AND source_state='held'
+                       AND provider_version_id IS NULL
+                   )::integer,
+                   count(*) FILTER (
+                     WHERE status='held' AND source_state='ready'
+                       AND provider_version_id IS NOT NULL
+                       AND failure_code='manual_review'
+                   )::integer
+            FROM vervfy_b2.account_deletion_items
+        """)).one()
+        held = connection.execute(text("""
+            SELECT i.object_id::text,i.source_state,i.provider_version_id,
+                   i.failure_code,i.status
+            FROM vervfy_b2.account_deletion_items i
+            WHERE i.status='held'
+        """)).all()
+        connection.exec_driver_sql("RESET ROLE")
+
+        expected_requests = [
+            ("9db0e131461940ec9d3fc22654e13346",
+             "35830c00-51ba-4ec7-8193-ad8b23b4600e",81),
+            ("e1e10fe3a5454774acfbc7d154ee1fb7",
+             "7cca1fd2-a00b-442a-8c99-6715130355c0",7),
+            ("eadfc3eb782a480c8c2365c73d5a2bda",
+             "7aeabf72-9f35-444f-88e1-76c2a59e73fd",9),
+        ]
+        if b2_gate is not False:
+            raise MigrationBlocked("0059 requires the B2 deletion gate closed")
+        if [tuple(row) for row in requests] != expected_requests:
+            raise MigrationBlocked(
+                "0059 requires exactly the three reviewed requests and 97 objects"
+            )
+        if tuple(inventory) != (97,87,10,0,5,5):
+            raise MigrationBlocked(
+                "0059 requires 87 pending, ten held, and zero completed items"
+            )
+        expected_unpinned = {
+            "49852728-9d59-423a-b783-4f5652ac77b0",
+            "61e92ad9-f9af-4d0d-b6ae-96d141a9e7c5",
+            "65196c13-259c-49ea-9096-67b0eb6650ad",
+            "7ff05c3f-8145-4418-becc-973f57944b9b",
+            "a45f18a2-cc75-43b8-91d9-df14e645f389",
+        }
+        expected_pinned = {
+            "09c9630b-8fa3-46ed-8af9-ee17590a0c0b",
+            "0bc3aed1-74c4-4fe3-b135-d86ba3e84686",
+            "13543956-f748-4a9c-b470-b4ab6b157e06",
+            "14003557-5ed3-4372-b7dc-d1120877a19d",
+            "16134d48-ec43-49ea-9e35-0603213e0747",
+        }
+        held_by_id = {row.object_id: tuple(row) for row in held}
+        if set(held_by_id) != expected_unpinned | expected_pinned:
+            raise MigrationBlocked("0059 held-item identities differ from reviewed inventory")
+        for object_id in expected_unpinned:
+            if held_by_id[object_id][1:] != ("held",None,None,"held"):
+                raise MigrationBlocked("0059 found an unexpected unpinned held item")
+        for object_id in expected_pinned:
+            row = held_by_id[object_id]
+            if row[1] != "ready" or not row[2] or row[3:] != ("manual_review","held"):
+                raise MigrationBlocked("0059 found an unexpected pinned held item")
+
 
 def _verify_b2_account_deletion_outbox_postflight(
     connection: Connection,
@@ -1095,6 +1174,99 @@ def _verify_account_deletion_postflight(connection: Connection) -> None:
         raise MigrationBlocked(
             "Storage cleanup helper does not verify the Storage API connection identity"
         )
+
+
+def _verify_b2_deletion_claim_scope_postflight(connection: Connection) -> None:
+    """Verify 0059 expanded only the reviewed claim scope and changed no queue rows."""
+    revision = connection.execute(
+        text("SELECT version_num FROM public.alembic_version")
+    ).scalars().all()
+    if revision != [ACCOUNT_DELETION_CLAIM_SCOPE_TARGET_REVISION]:
+        raise MigrationBlocked("0059 claim-scope postflight revision differs")
+
+    connection.exec_driver_sql("SET LOCAL ROLE vervfy_b2_deletion_owner")
+    gate = connection.execute(text("""
+        SELECT enabled FROM vervfy_b2.account_deletion_gate WHERE singleton
+    """)).scalar_one_or_none()
+    inventory = connection.execute(text("""
+        SELECT count(*)::integer,
+               count(*) FILTER (WHERE status='pending')::integer,
+               count(*) FILTER (WHERE status='held')::integer,
+               count(*) FILTER (WHERE status='done')::integer
+        FROM vervfy_b2.account_deletion_items
+    """)).one()
+    held_ids = set(connection.execute(text("""
+        SELECT object_id::text FROM vervfy_b2.account_deletion_items
+        WHERE status='held'
+    """)).scalars().all())
+    worker_table_access = connection.execute(text("""
+        SELECT
+          has_table_privilege('b2_deletion_worker',
+                              'vervfy_b2.account_deletion_gate','SELECT')
+          OR has_table_privilege('b2_deletion_worker',
+                                 'vervfy_b2.account_deletion_requests','SELECT')
+          OR has_table_privilege('b2_deletion_worker',
+                                 'vervfy_b2.account_deletion_items','SELECT')
+          OR has_table_privilege('b2_deletion_worker',
+                                 'vervfy_b2.account_deletion_items','UPDATE')
+          OR has_table_privilege('b2_deletion_worker',
+                                 'vervfy_b2.account_deletion_items','DELETE')
+    """)).scalar_one()
+    connection.exec_driver_sql("RESET ROLE")
+
+    function = connection.execute(text("""
+        SELECT pg_catalog.pg_get_userbyid(p.proowner),p.prosecdef,
+               pg_catalog.has_function_privilege(
+                   'b2_deletion_worker',
+                   'vervfy_b2.claim_account_deletion_items(integer,integer)',
+                   'EXECUTE'
+               ),
+               pg_catalog.has_function_privilege(
+                   'app_runtime',
+                   'vervfy_b2.claim_account_deletion_items(integer,integer)',
+                   'EXECUTE'
+               ),
+               pg_catalog.pg_get_functiondef(p.oid)
+        FROM pg_catalog.pg_proc p
+        WHERE p.oid=pg_catalog.to_regprocedure(
+            'vervfy_b2.claim_account_deletion_items(integer,integer)'
+        )
+    """)).one_or_none()
+    if gate is not False or tuple(inventory) != (97,87,10,0):
+        raise MigrationBlocked("0059 changed queue inventory or opened the B2 gate")
+    if worker_table_access:
+        raise MigrationBlocked("0059 granted direct outbox table access to the worker")
+    expected_held = {
+        "49852728-9d59-423a-b783-4f5652ac77b0",
+        "61e92ad9-f9af-4d0d-b6ae-96d141a9e7c5",
+        "65196c13-259c-49ea-9096-67b0eb6650ad",
+        "7ff05c3f-8145-4418-becc-973f57944b9b",
+        "a45f18a2-cc75-43b8-91d9-df14e645f389",
+        "09c9630b-8fa3-46ed-8af9-ee17590a0c0b",
+        "0bc3aed1-74c4-4fe3-b135-d86ba3e84686",
+        "13543956-f748-4a9c-b470-b4ab6b157e06",
+        "14003557-5ed3-4372-b7dc-d1120877a19d",
+        "16134d48-ec43-49ea-9e35-0603213e0747",
+    }
+    if held_ids != expected_held:
+        raise MigrationBlocked("0059 changed the ten reviewed held items")
+    if function is None or tuple(function[:4]) != (
+        "vervfy_b2_deletion_owner",True,True,False
+    ):
+        raise MigrationBlocked("0059 claim-function owner or EXECUTE grants differ")
+    for owner in (
+        "9db0e131461940ec9d3fc22654e13346",
+        "e1e10fe3a5454774acfbc7d154ee1fb7",
+        "eadfc3eb782a480c8c2365c73d5a2bda",
+    ):
+        if owner not in function[4]:
+            raise MigrationBlocked("0059 approved claim owner is missing")
+    for excluded in (
+        "b9bebd0b06e541d6889224e6e9fb88a6",
+        "234a7b416110451f9152313f4a08a9b3",
+    ):
+        if excluded in function[4]:
+            raise MigrationBlocked("0059 claim function includes an excluded owner")
 
 
 def _verify_upload_job_worker_access_postflight(connection: Connection) -> None:
