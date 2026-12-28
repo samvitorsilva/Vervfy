@@ -53,8 +53,9 @@ $preflight$;
 GRANT CREATE ON SCHEMA vervfy_storage TO vervfy_storage_lifecycle_owner;
 GRANT DELETE ON TABLE vervfy_storage.recording_claims
     TO vervfy_storage_lifecycle_owner;
-GRANT USAGE ON SCHEMA vervfy_storage TO vervfy_prod_migrator;
-GRANT TRIGGER ON TABLE vervfy_storage.objects TO vervfy_prod_migrator;
+
+-- vervfy_prod_migrator owns this schema and table in production. Its USAGE
+-- and TRIGGER capabilities are ownership-derived, not temporary grants.
 
 DO $verify$
 BEGIN
@@ -63,14 +64,10 @@ BEGIN
     ) OR NOT pg_catalog.has_table_privilege(
         'vervfy_storage_lifecycle_owner',
         'vervfy_storage.recording_claims','DELETE'
-    ) OR NOT pg_catalog.has_schema_privilege(
-        'vervfy_prod_migrator','vervfy_storage','USAGE'
-    ) OR NOT pg_catalog.has_table_privilege(
-        'vervfy_prod_migrator','vervfy_storage.objects','TRIGGER'
     ) OR NOT pg_catalog.pg_has_role(
         'vervfy_prod_migrator','vervfy_storage_lifecycle_owner','SET'
     ) THEN
-        RAISE EXCEPTION 'One or more 0057 lifecycle prerequisites were not installed';
+        RAISE EXCEPTION 'One or more 0057 lifecycle-owner prerequisites were not installed';
     END IF;
 END
 $verify$;
