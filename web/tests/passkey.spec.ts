@@ -232,6 +232,18 @@ test("enrollment, recovery setup, email change, and logout-all use the virtual a
     passkey_proof_id: identifier,
   });
 
+  const deleteSection = page.locator(".acct-danger-zone");
+  await deleteSection.getByRole("button", { name: "Delete account" }).click();
+  await deleteSection.locator('input[name="confirmation"]').fill("DELETE");
+  await deleteSection.getByRole("button", { name: "Verify with your passkey" }).click();
+  await expect(
+    deleteSection.getByText("Passkey verified. Hold to delete your account."),
+  ).toBeVisible();
+  const deleteIntent = calls.find(
+    (call) => call.path.endsWith("/action-intents") && call.body.action === "account_delete",
+  );
+  expect(deleteIntent).toBeTruthy();
+
   await page.getByRole("button", { name: "Sign out of all devices" }).first().click();
   await page.getByRole("button", { name: "Sign out of all devices with passkey" }).click();
   await expect(page).toHaveURL(/\/login$/);
