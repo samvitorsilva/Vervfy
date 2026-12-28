@@ -7,8 +7,12 @@ procedures. Physical deletion is impossible while the database gate is closed.
 
 from __future__ import annotations
 
+import base64
+import json
 import logging
 import os
+import urllib.error
+import urllib.request
 import threading
 from dataclasses import dataclass
 from pathlib import Path
@@ -439,6 +443,60 @@ def check_database_connection(env: Mapping[str, str] | None = None):
         return tuple(identity)
     finally:
         engine.dispose()
+
+def check_b2_credentials(env: Mapping[str, str] | None = None):
+    """Verify the dedicated B2 key's exact scope using authorization only.
+
+    This makes one HTTPS authorization request. It does not list objects,
+    create buckets, read object data, or perform any storage mutation.
+    """
+    values = dict(os.environ if env is None else env)
+    if values.get("VERVFY_B2_DELETION_WORKER_ENABLED", "0").strip() != "0":
+        raise WorkerConfigurationError(
+            "B2 credential preflight requires the deletion worker to remain disabled"
+        )
+    values["VERVFY_B2_DELETION_WORKER_ENABLED"] = "1"
+    config = load_worker_config(values)
+    credentials = base64.b64encode(
+        f"{config.b2_key_id}:{config.b2_application_key}".encode("utf-8")
+    ).decode("ascii")
+    request = urllib.request.Request(
+        "https://api.backblazeb2.com/b2api/v3/b2_authorize_account",
+        headers={"Authorization": f"Basic {credentials}"},
+        method="GET",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=8) as response:
+            if response.status != 200:
+                raise WorkerConfigurationError("B2 authorization was not accepted")
+            payload = json.loads(response.read())
+    except WorkerConfigurationError:
+        raise
+    except Exception:
+        # Never propagate HTTP bodies, URLs, credentials, or provider details.
+        raise WorkerConfigurationError("B2 deletion credentials could not be verified") from None
+
+    allowed = payload.get("allowed") if isinstance(payload, dict) else None
+    if not isinstance(allowed, dict):
+        raise WorkerConfigurationError("B2 authorization response has no scoped allowance")
+    capabilities = allowed.get("capabilities")
+    if (
+        allowed.get("bucketId") != "742cde134e212d41a22a0f1a"
+        or allowed.get("bucketName") != "vervfy-aiudio"
+        or allowed.get("prefix") != "media/"
+        or allowed.get("name") != "vervfy-account-deletion"
+        or not isinstance(capabilities, list)
+        or set(capabilities) != {"listFiles", "deleteFiles"}
+    ):
+        raise WorkerConfigurationError(
+            "B2 deletion key scope differs from the reviewed bucket, prefix, or capabilities"
+        )
+    return {
+        "bucket": allowed["bucketName"],
+        "prefix": allowed["prefix"],
+        "capabilities": tuple(sorted(capabilities)),
+    }
+
 
 def main():
     logging.basicConfig(
