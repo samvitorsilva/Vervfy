@@ -16,6 +16,7 @@ from b2_deletion_worker import (
     WorkerConfigurationError,
     WorkerDisabled,
     check_database_connection,
+    check_b2_credentials,
     load_worker_config,
 )
 from scripts.production_migration import PRODUCTION_PROJECT_REF
@@ -45,6 +46,58 @@ def valid_environment(ca_file):
 
 
 class WorkerConfigTests(unittest.TestCase):
+
+    def test_b2_credential_preflight_accepts_only_exact_scoped_key(self):
+        with tempfile.TemporaryDirectory() as directory:
+            ca_file = Path(directory) / "root.crt"
+            ca_file.write_text("synthetic test CA")
+            env = valid_environment(ca_file)
+            env["VERVFY_B2_DELETION_WORKER_ENABLED"] = "0"
+            payload = {
+                "allowed": {
+                    "bucketId": "742cde134e212d41a22a0f1a",
+                    "bucketName": "vervfy-aiudio",
+                    "prefix": "media/",
+                    "name": "vervfy-account-deletion",
+                    "capabilities": ["listFiles", "deleteFiles"],
+                }
+            }
+            response = MagicMock()
+            response.status = 200
+            response.__enter__.return_value = response
+            response.read.return_value = __import__("json").dumps(payload).encode()
+            with patch("b2_deletion_worker.urllib.request.urlopen", return_value=response) as request:
+                result = check_b2_credentials(env)
+
+        self.assertEqual(result["bucket"], "vervfy-aiudio")
+        self.assertEqual(result["prefix"], "media/")
+        self.assertEqual(result["capabilities"], ("deleteFiles", "listFiles"))
+        self.assertEqual(request.call_args.kwargs["timeout"], 8)
+        self.assertNotIn("secret", request.call_args.args[0].headers.get("Authorization", "").lower())
+
+    def test_b2_credential_preflight_rejects_broader_scope(self):
+        with tempfile.TemporaryDirectory() as directory:
+            ca_file = Path(directory) / "root.crt"
+            ca_file.write_text("synthetic test CA")
+            env = valid_environment(ca_file)
+            env["VERVFY_B2_DELETION_WORKER_ENABLED"] = "0"
+            payload = {
+                "allowed": {
+                    "bucketId": "742cde134e212d41a22a0f1a",
+                    "bucketName": "vervfy-aiudio",
+                    "prefix": "media/",
+                    "name": "vervfy-account-deletion",
+                    "capabilities": ["listFiles", "deleteFiles", "writeFiles"],
+                }
+            }
+            response = MagicMock()
+            response.status = 200
+            response.__enter__.return_value = response
+            response.read.return_value = __import__("json").dumps(payload).encode()
+            with patch("b2_deletion_worker.urllib.request.urlopen", return_value=response):
+                with self.assertRaises(WorkerConfigurationError):
+                    check_b2_credentials(env)
+
     def test_database_preflight_checks_identity_without_enabling_worker(self):
         with tempfile.TemporaryDirectory() as directory:
             ca_file = Path(directory) / "root.crt"
