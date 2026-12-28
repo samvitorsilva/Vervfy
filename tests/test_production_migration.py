@@ -18,6 +18,7 @@ from scripts.production_migration import (
     ACCOUNT_DELETION_OUTBOX_TARGET_REVISION,
     ACCOUNT_DELETION_PERMISSIONS_START_REVISION,
     ACCOUNT_DELETION_TARGET_REVISION,
+    ACCOUNT_DELETION_CLAIM_SCOPE_TARGET_REVISION,
     FOLLOWUP_START_REVISION,
     FOLLOWUP_TARGET_REVISION,
     PRODUCTION_PROJECT_REF,
@@ -654,6 +655,7 @@ class ProductionAuthorizationTests(unittest.TestCase):
                 "0056_managed_storage_cleanup_gate",
                 "0057_b2_account_deletion_outbox",
                 "0058_storage_cleanup_api_permissions",
+                "0059_b2_deletion_claim_scope",
             ),
         )
         with tempfile.TemporaryDirectory(prefix="vervfy-history-test-") as directory:
@@ -839,6 +841,36 @@ class ProductionAuthorizationTests(unittest.TestCase):
         self.assertEqual(
             args.authorize_production_migration,
             ACCOUNT_DELETION_TARGET_REVISION,
+        )
+
+    def test_0059_claim_scope_migration_is_authorized_only_after_0058(self):
+        self.assertEqual(
+            ACCOUNT_DELETION_CLAIM_SCOPE_TARGET_REVISION,
+            "0059_b2_deletion_claim_scope",
+        )
+        with tempfile.TemporaryDirectory(prefix="vervfy-history-test-") as directory:
+            root = Path(directory)
+            copy_migration_snapshot(
+                production_runner.ROOT,
+                root,
+                ACCOUNT_DELETION_CLAIM_SCOPE_TARGET_REVISION,
+            )
+            with patch.object(production_runner, "ROOT", root):
+                validate_migration_chain(ACCOUNT_DELETION_CLAIM_SCOPE_TARGET_REVISION)
+        args = production_runner._parser().parse_args(
+            [
+                "upgrade",
+                "--confirm-project-ref",
+                PRODUCTION_PROJECT_REF,
+                "--authorize-production-migration",
+                ACCOUNT_DELETION_CLAIM_SCOPE_TARGET_REVISION,
+                "--authorization-expires-at",
+                "2099-01-01T00:00:00Z",
+            ]
+        )
+        self.assertEqual(
+            args.authorize_production_migration,
+            ACCOUNT_DELETION_CLAIM_SCOPE_TARGET_REVISION,
         )
 
     def test_authorization_accepts_only_the_exact_approved_target_revisions(self):
