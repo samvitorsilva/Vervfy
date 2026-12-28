@@ -5,6 +5,7 @@ from __future__ import annotations
 import tempfile
 import threading
 import unittest
+from unittest.mock import MagicMock, patch
 from pathlib import Path
 from uuid import uuid4
 
@@ -14,6 +15,7 @@ from b2_deletion_worker import (
     B2AccountDeletionWorker,
     WorkerConfigurationError,
     WorkerDisabled,
+    check_database_connection,
     load_worker_config,
 )
 from scripts.production_migration import PRODUCTION_PROJECT_REF
@@ -43,6 +45,37 @@ def valid_environment(ca_file):
 
 
 class WorkerConfigTests(unittest.TestCase):
+    def test_database_preflight_checks_identity_without_enabling_worker(self):
+        with tempfile.TemporaryDirectory() as directory:
+            ca_file = Path(directory) / "root.crt"
+            ca_file.write_text("synthetic test CA")
+            env = valid_environment(ca_file)
+            env["VERVFY_B2_DELETION_WORKER_ENABLED"] = "0"
+            fake_engine = MagicMock()
+            fake_connection = fake_engine.connect.return_value.__enter__.return_value
+            fake_connection.execute.return_value.one.return_value = (
+                "b2_deletion_worker", "b2_deletion_worker", "postgres"
+            )
+            with patch("b2_deletion_worker.create_engine", return_value=fake_engine):
+                identity = check_database_connection(env)
+
+        self.assertEqual(
+            identity, ("b2_deletion_worker", "b2_deletion_worker", "postgres")
+        )
+        self.assertEqual(fake_connection.execute.call_count, 1)
+        statement = str(fake_connection.execute.call_args.args[0])
+        self.assertIn("session_user,current_user,current_database()", statement)
+        self.assertNotIn("account_deletion_gate", statement)
+        fake_engine.dispose.assert_called_once_with()
+
+    def test_database_preflight_refuses_when_worker_is_enabled(self):
+        with tempfile.TemporaryDirectory() as directory:
+            ca_file = Path(directory) / "root.crt"
+            ca_file.write_text("synthetic test CA")
+            env = valid_environment(ca_file)
+            with self.assertRaises(WorkerConfigurationError):
+                check_database_connection(env)
+
     def test_worker_is_disabled_by_default(self):
         with self.assertRaises(WorkerDisabled):
             load_worker_config({"VERVFY_ENVIRONMENT": "production"})
