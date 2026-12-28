@@ -31,10 +31,6 @@ REVOKE CREATE ON SCHEMA vervfy_storage
     FROM vervfy_storage_lifecycle_owner;
 REVOKE DELETE ON TABLE vervfy_storage.recording_claims
     FROM vervfy_storage_lifecycle_owner;
-REVOKE USAGE ON SCHEMA vervfy_storage
-    FROM vervfy_prod_migrator;
-REVOKE TRIGGER ON TABLE vervfy_storage.objects
-    FROM vervfy_prod_migrator;
 
 DO $verify$
 BEGIN
@@ -43,12 +39,8 @@ BEGIN
     ) OR pg_catalog.has_table_privilege(
         'vervfy_storage_lifecycle_owner',
         'vervfy_storage.recording_claims','DELETE'
-    ) OR pg_catalog.has_schema_privilege(
-        'vervfy_prod_migrator','vervfy_storage','USAGE'
-    ) OR pg_catalog.has_table_privilege(
-        'vervfy_prod_migrator','vervfy_storage.objects','TRIGGER'
     ) THEN
-        RAISE EXCEPTION '0057 temporary grants remain after prerequisite rollback';
+        RAISE EXCEPTION '0057 temporary lifecycle-owner grants remain after prerequisite rollback';
     END IF;
 
     IF NOT EXISTS (
