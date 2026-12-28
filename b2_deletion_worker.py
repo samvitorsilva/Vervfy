@@ -260,13 +260,19 @@ class B2AccountDeletionWorker:
             verified = self.provider.delete_and_verify(target)
             if verified is not True:
                 raise B2DeletionRetry("B2 absence was not verified")
-        except B2DeletionHold:
+        except B2DeletionHold as exc:
             self._call(
                 "SELECT vervfy_b2.hold_account_deletion_item("
                 ":request_id,:object_id,:lease_token,'manual_review')",
                 params,
             )
-            log.warning("B2 deletion item held for manual review")
+            # Provider messages in B2DeletionHold are fixed, code-authored
+            # diagnostics. Never log raw SDK responses, URLs, request headers,
+            # object metadata, or credentials.
+            log.warning(
+                "B2 deletion item held for manual review (reason=%s)",
+                str(exc),
+            )
             return
         except B2DeletionRetry:
             self._call(
