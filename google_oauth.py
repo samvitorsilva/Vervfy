@@ -646,7 +646,12 @@ class GoogleOAuthService:
             # the project's Session age claims setting is enabled.
             authorization_params.update(
                 {
-                    "max_age": FRESH_AUTH_MAX_AGE_SECONDS,
+                    # Sensitive actions must trigger an active Google sign-in,
+                    # not merely reuse a recent Google browser session.
+                    # OIDC max_age=0 is equivalent to prompt=login and requires
+                    # auth_time in the returned ID token.
+                    "prompt": "login",
+                    "max_age": 0,
                     "claims": json.dumps(
                         {"id_token": {"auth_time": {"essential": True}}},
                         separators=(",", ":"),
