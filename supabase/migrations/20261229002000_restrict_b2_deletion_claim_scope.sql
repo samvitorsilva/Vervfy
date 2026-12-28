@@ -15,7 +15,10 @@ BEGIN
 END $preflight$;
 
 SET LOCAL ROLE vervfy_prod_migrator;
+GRANT CREATE ON SCHEMA vervfy_b2 TO vervfy_b2_deletion_owner;
+RESET ROLE;
 
+SET LOCAL ROLE vervfy_b2_deletion_owner;
 CREATE OR REPLACE FUNCTION vervfy_b2.claim_account_deletion_items(
  p_limit integer,p_lease_seconds integer
 ) RETURNS TABLE(request_id uuid,object_id uuid,object_key text,provider_version_id text,size bigint,digest text,content_type text,attempt_count smallint,lease_token uuid)
@@ -61,9 +64,10 @@ BEGIN
  WHERE r.owner IN ('9db0e131461940ec9d3fc22654e13346','eadfc3eb782a480c8c2365c73d5a2bda');
 END $b2$;
 
-ALTER FUNCTION vervfy_b2.claim_account_deletion_items(integer,integer)
- OWNER TO vervfy_b2_deletion_owner;
+RESET ROLE;
 
+SET LOCAL ROLE vervfy_prod_migrator;
+REVOKE CREATE ON SCHEMA vervfy_b2 FROM vervfy_b2_deletion_owner;
 RESET ROLE;
 
 DO $verify$
