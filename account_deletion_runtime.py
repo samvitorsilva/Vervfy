@@ -28,7 +28,29 @@ class AccountDeletionRuntime:
             value = os.environ.get(flag, "0").strip()
             if value not in {"0", "1"}:
                 raise RuntimeError(f"{flag} must be exactly 0 or 1")
+        preflight = os.environ.get("VERVFY_B2_DELETION_DB_PREFLIGHT", "0").strip()
+        if preflight not in {"0", "1"}:
+            raise RuntimeError("VERVFY_B2_DELETION_DB_PREFLIGHT must be exactly 0 or 1")
         try:
+            if preflight == "1":
+                if os.environ.get("VERVFY_B2_DELETION_WORKER_ENABLED", "0").strip() != "0":
+                    raise RuntimeError(
+                        "B2 deletion DB preflight requires the deletion worker to remain disabled"
+                    )
+                from b2_deletion_worker import check_database_connection
+
+                try:
+                    identity = check_database_connection()
+                except Exception as exc:  # noqa: BLE001 - never log connection details
+                    log.warning(
+                        "B2 deletion database preflight failed (%s); deletion worker remains disabled",
+                        type(exc).__name__,
+                    )
+                else:
+                    log.info(
+                        "B2 deletion database preflight verified dedicated role and postgres database"
+                    )
+
             if os.environ.get("VERVFY_B2_DELETION_WORKER_ENABLED", "0").strip() == "1":
                 from b2_deletion_worker import WorkerDisabled, build_worker
 
