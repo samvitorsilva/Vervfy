@@ -1230,17 +1230,37 @@ def _verify_b2_deletion_claim_scope_postflight(connection: Connection) -> None:
         WHERE status='held'
     """)).scalars().all())
     worker_table_access = connection.execute(text("""
-        SELECT
-          has_table_privilege('b2_deletion_worker',
-                              'vervfy_b2.account_deletion_gate','SELECT')
+        SELECT false
+          OR has_table_privilege('b2_deletion_worker',
+                                 'vervfy_b2.account_deletion_gate','SELECT')
+          OR has_table_privilege('b2_deletion_worker',
+                                 'vervfy_b2.account_deletion_gate','INSERT')
+          OR has_table_privilege('b2_deletion_worker',
+                                 'vervfy_b2.account_deletion_gate','UPDATE')
+          OR has_table_privilege('b2_deletion_worker',
+                                 'vervfy_b2.account_deletion_gate','DELETE')
+          OR has_table_privilege('b2_deletion_worker',
+                                 'vervfy_b2.account_deletion_gate','TRUNCATE')
           OR has_table_privilege('b2_deletion_worker',
                                  'vervfy_b2.account_deletion_requests','SELECT')
           OR has_table_privilege('b2_deletion_worker',
+                                 'vervfy_b2.account_deletion_requests','INSERT')
+          OR has_table_privilege('b2_deletion_worker',
+                                 'vervfy_b2.account_deletion_requests','UPDATE')
+          OR has_table_privilege('b2_deletion_worker',
+                                 'vervfy_b2.account_deletion_requests','DELETE')
+          OR has_table_privilege('b2_deletion_worker',
+                                 'vervfy_b2.account_deletion_requests','TRUNCATE')
+          OR has_table_privilege('b2_deletion_worker',
                                  'vervfy_b2.account_deletion_items','SELECT')
+          OR has_table_privilege('b2_deletion_worker',
+                                 'vervfy_b2.account_deletion_items','INSERT')
           OR has_table_privilege('b2_deletion_worker',
                                  'vervfy_b2.account_deletion_items','UPDATE')
           OR has_table_privilege('b2_deletion_worker',
                                  'vervfy_b2.account_deletion_items','DELETE')
+          OR has_table_privilege('b2_deletion_worker',
+                                 'vervfy_b2.account_deletion_items','TRUNCATE')
     """)).scalar_one()
     connection.exec_driver_sql("RESET ROLE")
 
