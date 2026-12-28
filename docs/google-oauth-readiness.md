@@ -1,6 +1,6 @@
 # Google OAuth readiness
 
-Google OIDC login, signup onboarding, account linking, reauthentication, and
+Google OIDC login, signup onboarding, account linking, identity confirmation, and
 account settings are implemented. OAuth remains disabled unless
 `GOOGLE_OAUTH_ENABLED=1` is explicitly configured. Existing password login and
 the signed `auralis_session` cookie, Redis-backed session allowlist,
@@ -145,7 +145,7 @@ using a stale session version after revocation or deletion.
    token failures fail closed. Only already-linked identities can sign in.
 4. **Account lifecycle and UI.** Username onboarding, explicit linking,
    first-password addition through its scoped identity assertion, unlink
-   safeguards, `auth_time` freshness for other provider-sensitive actions,
+   safeguards, password/passkey proofs for sensitive actions,
    session invalidation, and provider-identity deletion are implemented. The
    login, signup, and account-settings UI preserve password flows. The Next.js
    `/api/:path*` rewrite proxies OAuth endpoints to FastAPI.
@@ -154,7 +154,7 @@ using a stale session version after revocation or deletion.
    audience/signature/nonce/expiry, browser binding, expiry/replay/concurrency,
    identity isolation, and unchanged password login/registration. No live
    Google request is made. Complete the remaining account-lifecycle, proxy,
-   Google `auth_time`, and production-role checks before enablement.
+   password/passkey action, and production-role checks before enablement.
 
 ## Phase 2 technical decisions
 
@@ -645,7 +645,7 @@ the code deployment and migration.
    login and verify `/healthz`, the frontend API proxy, disabled Google UI, and
    production logs contain no OAuth codes, tokens, cookies, or database URLs.
    Enable Google only after staging has demonstrated live Google signature,
-   JWKS rotation, `auth_time`, callback/cookie/proxy, Redis-failure, and account
+   JWKS rotation, callback/cookie/proxy, Redis-failure, and account
    lifecycle behavior. Then set `GOOGLE_OAUTH_ENABLED=1` and verify one approved
    canary login/signup, linking, unlink safeguards, and password login.
 5. **Rollback.** For an OAuth incident, set `GOOGLE_OAUTH_ENABLED=0` and
