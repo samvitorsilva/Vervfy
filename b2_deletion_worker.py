@@ -466,7 +466,7 @@ def check_b2_credentials(env: Mapping[str, str] | None = None):
         f"{config.b2_key_id}:{config.b2_application_key}".encode("utf-8")
     ).decode("ascii")
     request = urllib.request.Request(
-        "https://api.backblazeb2.com/b2api/v3/b2_authorize_account",
+        "https://api.backblazeb2.com/b2api/v4/b2_authorize_account",
         headers={"Authorization": f"Basic {credentials}"},
         method="GET",
     )
@@ -488,15 +488,22 @@ def check_b2_credentials(env: Mapping[str, str] | None = None):
             "B2 authorization request failed (network, TLS, or response transport)"
         ) from None
 
-    allowed = payload.get("allowed") if isinstance(payload, dict) else None
+    storage_api = (
+        payload.get("apiInfo", {}).get("storageApi", {})
+        if isinstance(payload, dict)
+        else {}
+    )
+    allowed = storage_api.get("allowed") if isinstance(storage_api, dict) else None
     if not isinstance(allowed, dict):
         raise WorkerConfigurationError("B2 authorization response has no scoped allowance")
+    buckets = allowed.get("buckets")
     capabilities = allowed.get("capabilities")
     if (
-        allowed.get("bucketId") != "742cde134e212d41a22a0f1a"
-        or allowed.get("bucketName") != "vervfy-aiudio"
-        or allowed.get("prefix") != "media/"
-        or allowed.get("name") != "vervfy-account-deletion"
+        not isinstance(buckets, list)
+        or buckets != [
+            {"id": "742cde134e212d41a22a0f1a", "name": "vervfy-aiudio"}
+        ]
+        or allowed.get("namePrefix") != "media/"
         or not isinstance(capabilities, list)
         or set(capabilities) != {"listFiles", "deleteFiles"}
     ):
@@ -504,8 +511,8 @@ def check_b2_credentials(env: Mapping[str, str] | None = None):
             "B2 deletion key scope differs from the reviewed bucket, prefix, or capabilities"
         )
     return {
-        "bucket": allowed["bucketName"],
-        "prefix": allowed["prefix"],
+        "bucket": "vervfy-aiudio",
+        "prefix": allowed["namePrefix"],
         "capabilities": tuple(sorted(capabilities)),
     }
 
