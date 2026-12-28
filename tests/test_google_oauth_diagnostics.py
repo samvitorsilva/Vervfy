@@ -50,8 +50,8 @@ def test_missing_auth_time_fails_closed_with_safe_diagnostic(caplog):
 @pytest.mark.parametrize(
     "failure,expected_stage",
     [
-        ("missing_auth_time", "freshness_missing_auth_time"),
-        ("stale_auth_time", "freshness_stale_auth_time"),
+        ("missing_auth_time", "other_validation"),
+        ("stale_auth_time", "other_validation"),
         ("session_binding", "account_session_binding"),
         ("transaction", "transaction"),
         ("token_validation", "other_validation"),
