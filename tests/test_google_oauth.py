@@ -478,6 +478,9 @@ class GoogleTokenTests(unittest.TestCase):
             ({"exp": int(time.time()) - 600}, None),
             ({"exp": float("nan")}, None),
             ({"iat": float("inf")}, None),
+            ({"auth_time": True}, None),
+            ({"auth_time": "invalid"}, None),
+            ({"auth_time": int(time.time()) + 120}, None),
             ({}, self.other_key),
         ):
             with self.subTest(changes=changes, bad_signature=key is not None):
@@ -1029,12 +1032,7 @@ class CallbackTests(unittest.TestCase):
                     claims={"auth_time": value}, expected_success=True,
                 )
 
-    def test_link_rejects_malformed_or_future_google_auth_time_claims(self):
-        for value in (True, "invalid", int(time.time()) + 120):
-            with self.subTest(auth_time=value):
-                self._assert_link_callback(
-                    claims={"auth_time": value}, expected_success=False,
-                )
+
 
     def test_google_only_password_setup_stores_bound_identity_proof(self):
         user = {
