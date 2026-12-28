@@ -369,6 +369,25 @@ class WorkerProcessingTests(unittest.TestCase):
                 self.assertIn(expected, sql)
                 self.assertNotIn("mark_account_deletion_done", sql)
 
+    def test_hold_logs_only_the_fixed_provider_reason(self):
+        from b2_deletion_provider import B2DeletionHold
+
+        row = self.row()
+        engine = FakeEngine([row])
+        worker = B2AccountDeletionWorker(
+            engine, FakeProvider(error=B2DeletionHold("B2 object has a delete marker requiring reconciliation"))
+        )
+        with self.assertLogs("vervfy.b2_deletion_worker", level="WARNING") as captured:
+            worker.run_once()
+        self.assertIn(
+            "reason=B2 object has a delete marker requiring reconciliation",
+            captured.output[0],
+        )
+        self.assertNotIn("synthetic-secret", captured.output[0])
+        sql = "\\n".join(statement for statement, _ in engine.statements)
+        self.assertIn("hold_account_deletion_item", sql)
+        self.assertNotIn("mark_account_deletion_done", sql)
+
     def test_retry_backoff_is_bounded(self):
         worker = B2AccountDeletionWorker(FakeEngine(), FakeProvider())
         self.assertEqual(worker._retry_seconds(1), 30)
