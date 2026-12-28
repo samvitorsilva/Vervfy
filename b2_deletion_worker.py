@@ -456,7 +456,12 @@ def check_b2_credentials(env: Mapping[str, str] | None = None):
             "B2 credential preflight requires the deletion worker to remain disabled"
         )
     values["VERVFY_B2_DELETION_WORKER_ENABLED"] = "1"
-    config = load_worker_config(values)
+    try:
+        config = load_worker_config(values)
+    except WorkerConfigurationError as exc:
+        raise WorkerConfigurationError(
+            f"B2 credential configuration validation failed: {exc}"
+        ) from None
     credentials = base64.b64encode(
         f"{config.b2_key_id}:{config.b2_application_key}".encode("utf-8")
     ).decode("ascii")
@@ -472,9 +477,16 @@ def check_b2_credentials(env: Mapping[str, str] | None = None):
             payload = json.loads(response.read())
     except WorkerConfigurationError:
         raise
+    except urllib.error.HTTPError as exc:
+        # Only expose the numeric HTTP status; never the provider response body.
+        raise WorkerConfigurationError(
+            f"B2 authorization endpoint returned HTTP {exc.code}"
+        ) from None
     except Exception:
         # Never propagate HTTP bodies, URLs, credentials, or provider details.
-        raise WorkerConfigurationError("B2 deletion credentials could not be verified") from None
+        raise WorkerConfigurationError(
+            "B2 authorization request failed (network, TLS, or response transport)"
+        ) from None
 
     allowed = payload.get("allowed") if isinstance(payload, dict) else None
     if not isinstance(allowed, dict):
