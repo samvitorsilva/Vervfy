@@ -895,7 +895,7 @@ def _check_account_deletion_preflight(
         """)).one()
         if tuple(lifecycle_prerequisites) != (True, True, True, True, True):
             raise MigrationBlocked(
-                "0057 requires the DBA lifecycle/trigger prerequisite grants"
+                "0057 requires the DBA lifecycle CREATE/DELETE grants and existing migration-owner capabilities"
             )
 
     if target_revision == ACCOUNT_DELETION_TARGET_REVISION:
