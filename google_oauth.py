@@ -46,9 +46,6 @@ GOOGLE_FLOW_PURPOSES = {
     "signup",
     "link",
     "password_add",
-    "email_change",
-    "account_delete",
-    "logout_all",
 }
 GOOGLE_LINK_FAILURE_STAGES = frozenset({
     "transaction",
