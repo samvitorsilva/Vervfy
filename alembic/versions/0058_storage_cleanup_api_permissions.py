@@ -286,16 +286,20 @@ def upgrade():
     """)).scalar_one():
         raise RuntimeError("Migration login cannot manage the cleanup principal allowlist")
 
-    op.execute(f"SET LOCAL ROLE {OWNER}")
-    gates = bind.execute(sa.text("""
-        SELECT
-          (SELECT enabled FROM vervfy_storage.cleanup_gate WHERE singleton)
-             AS storage_cleanup_enabled,
-          (SELECT enabled FROM vervfy_b2.account_deletion_gate WHERE singleton)
-             AS b2_deletion_enabled
-    """)).one()
+    # Each gate is readable only by its dedicated owner. Verify them under
+    # their respective least-privilege roles rather than widening either ACL.
+    op.execute("SET LOCAL ROLE vervfy_b2_deletion_owner")
+    b2_gate = bind.execute(sa.text("""
+        SELECT enabled FROM vervfy_b2.account_deletion_gate WHERE singleton
+    """)).scalar_one()
     op.execute("RESET ROLE")
-    if tuple(gates) != (False, False):
+
+    op.execute(f"SET LOCAL ROLE {OWNER}")
+    storage_gate = bind.execute(sa.text("""
+        SELECT enabled FROM vervfy_storage.cleanup_gate WHERE singleton
+    """)).scalar_one()
+    op.execute("RESET ROLE")
+    if (storage_gate, b2_gate) != (False, False):
         raise RuntimeError("0058 must leave both physical deletion gates closed")
 
 
