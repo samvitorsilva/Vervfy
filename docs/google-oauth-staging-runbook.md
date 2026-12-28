@@ -114,15 +114,15 @@ Pricing/limit references (checked 2026-11-03): [Render pricing](https://render.c
 
 | Option | Google callback and browser boundary | PostgreSQL 0022 | Redis/Valkey and live OIDC | Isolation, limits, and cost |
 |---|---|---|---|---|
-| **1. Local PostgreSQL + Valkey + HTTPS tunnel** | Can exercise a real HTTPS browser callback, Secure/Lax cookies, CSRF, same-origin Next rewrite, and live Google redirects if the exact tunnel URI is accepted and registered. It exercises the tunnel and local Next/FastAPI path, not Render's proxy/TLS implementation or headers. | Strong low-cost verification against local PostgreSQL using disposable roles and the real migration SQL. Does not prove a managed DB provider's role, ownership, or grant restrictions. | Real local Valkey tests cover atomic consume/replay, TTL, and outage; live Google can exercise ID-token/JWKS/`auth_time`. No managed Valkey eviction policy or hosted failure mode is covered. | **$0** with locally installed software and Cloudflare Quick Tunnel. Quick Tunnel generates a changing public URL, has no uptime guarantee, and anyone with the URL can reach the app. Use only synthetic data, start it for the test window, and stop it immediately afterward. Google Console must accept the exact URL; re-register and reconfigure when it changes. |
+| **1. Local PostgreSQL + Valkey + HTTPS tunnel** | Can exercise a real HTTPS browser callback, Secure/Lax cookies, CSRF, same-origin Next rewrite, and live Google redirects if the exact tunnel URI is accepted and registered. It exercises the tunnel and local Next/FastAPI path, not Render's proxy/TLS implementation or headers. | Strong low-cost verification against local PostgreSQL using disposable roles and the real migration SQL. Does not prove a managed DB provider's role, ownership, or grant restrictions. | Real local Valkey tests cover atomic consume/replay, TTL, and outage; live Google can exercise ID-token/JWKS and optionally return `auth_time` as a session-age signal. No managed Valkey eviction policy or hosted failure mode is covered. | **$0** with locally installed software and Cloudflare Quick Tunnel. Quick Tunnel generates a changing public URL, has no uptime guarantee, and anyone with the URL can reach the app. Use only synthetic data, start it for the test window, and stop it immediately afterward. Google Console must accept the exact URL; re-register and reconfigure when it changes. |
 | **2. Temporary isolated Render free-tier services** | Best direct check of Render TLS, public hostname, hosted Next rewrite, FastAPI callback, cookies, and deployed proxy behavior. Register the exact public frontend HTTPS callback. Free web services cannot receive private-network traffic, so the Next service's `BACKEND_URL` must use the staging API's public HTTPS URL (not an internal URL); keep all browser traffic through the frontend rewrite. | Tests real managed Postgres behavior only if migration preflight succeeds. Do not assume Render Postgres permits required role creation/ownership changes; prove this before applying migrations. | Tests managed Render Valkey service/restarts and live Google OIDC. Free Key Value has 25 MB and loses all keys on restart; free Postgres is 1 GB, expires after 30 days, and has no backups. | **$0 if workspace slots/quotas are available**, but one free Postgres and one free Key Value per workspace, idle web spin-down, shared monthly hours/build/bandwidth, and possible usage charges/suspension. Use no production data; resource loss is expected. |
 | **3. Minimal paid Render staging** | Same hosted callback/proxy fidelity as option 2, with less sleep/restart uncertainty. Use exact registered HTTPS frontend URI and same-origin rewrite. | Same managed-role compatibility uncertainty; paid compute does not guarantee a role capability. DBA must verify migration permissions before running 0021/0022. | Managed Valkey and live Google tests without free-tier size/expiry limits; still verify actual eviction/persistence and outage behavior. | Published smallest compute snapshot: two web services at $7 each, Postgres $6, Key Value $10—about **$30/month** plus taxes, bandwidth/build overages, storage, and optional domain. Confirm current dashboard prices and budget before provisioning. |
 
 **Recommendation: start with option 1, then use option 2 only for hosted parity.**
 It is the cheapest way to verify the most independently testable gates: real
 local Redis semantics, PostgreSQL migration/role behavior, password/account
-regressions, and live Google authorization, ID-token signatures/JWKS and
-`auth_time` through a real HTTPS browser callback. A Quick Tunnel is not a
+regressions, and live Google authorization, ID-token signatures/JWKS and optionally
+observe `auth_time` through a real HTTPS browser callback. A Quick Tunnel is not a
 stable hostname: check Google's registered redirect URI validator before
 relying on a generated `trycloudflare.com` hostname, and keep the tunnel open
 only for an approved test. If Google rejects it or any Render-specific
@@ -262,10 +262,10 @@ issue.
   API's private hostname, or the production URI. If Google requires an
   authorized JavaScript origin for the selected client configuration, add
   only `https://<STAGING_FRONTEND_HOST>`; never add a broad origin.
-- [ ] Enable the Google OIDC `auth_time` behavior described in the readiness
-  document for the staging client/project for sensitive actions other than
-  first-password creation. Record the setting and verify the actual returned
-  claim during step 6; configuration alone is not evidence.
+- [ ] If the Google OIDC `auth_time` claim setting is available, enable it only
+  for optional session-age diagnostics and record whether the claim is returned.
+  Do not use it to authorize sensitive actions; Google does not provide a
+  dependable account-reauthentication challenge.
 - [ ] Store the client ID and secret only in the staging API secret store as
   `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`. Set
   `GOOGLE_REDIRECT_URI=https://<STAGING_FRONTEND_HOST>/api/auth/google/callback`
@@ -430,7 +430,7 @@ attempt, never complete it from process memory.
   role behavior.
 - [ ] Exercise logout, logout-all, account deletion, and session-version change
   during and after an OAuth transaction. Confirm old cookies, in-flight
-  transactions, and one-time reauthentication proofs cannot restore access.
+  transactions, and one-time identity/passkey proofs cannot restore access.
 
 ## Rollback and containment
 
@@ -477,7 +477,7 @@ Staging success is not production approval. Keep production
   role preflight, ownership, RLS, executor membership, TLS, and rollback plan.
   Apply migrations only in a separately authorized release window; this
   runbook does not authorize them.
-- [ ] Live Google `auth_time`, JWKS refresh/rotation, exact issuer/audience,
+- [ ] Live Google identity validation, optional `auth_time` diagnostics, JWKS refresh/rotation, exact issuer/audience,
   browser callback cookies, CSRF, no-store/referrer policy, log redaction,
   session invalidation, and provider/Redis outage behavior pass in the approved
   production-like staging environment.
