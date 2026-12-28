@@ -52,6 +52,21 @@ class AccountDeletionRuntime:
                         "B2 deletion database preflight: VERIFIED dedicated role and postgres database; worker remains disabled",
                         flush=True,
                     )
+                print("B2 deletion credential preflight: starting (authorization only; no object access)", flush=True)
+                from b2_deletion_worker import check_b2_credentials
+
+                try:
+                    check_b2_credentials()
+                except Exception as exc:  # noqa: BLE001 - never log provider details
+                    print(
+                        f"B2 deletion credential preflight: FAILED ({type(exc).__name__}); worker remains disabled",
+                        flush=True,
+                    )
+                else:
+                    print(
+                        "B2 deletion credential preflight: VERIFIED exact bucket, media/ prefix, listFiles and deleteFiles; worker remains disabled",
+                        flush=True,
+                    )
             else:
                 print("B2 deletion database preflight: skipped (flag is 0); worker remains disabled", flush=True)
 
