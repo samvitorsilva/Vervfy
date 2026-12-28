@@ -150,6 +150,35 @@ def upgrade():
             "held items unchanged; no rows were changed"
         )
 
+    ledger_mismatches = bind.execute(sa.text("""
+        SELECT count(*)::integer
+        FROM vervfy_b2.account_deletion_items i
+        JOIN vervfy_b2.account_deletion_requests r ON r.id=i.request_id
+        LEFT JOIN vervfy_b2.objects o ON o.id=i.object_id
+        WHERE o.id IS NULL OR o.owner<>r.owner
+           OR o.size<>i.size OR o.digest<>i.digest
+           OR o.content_type<>i.content_type
+           OR o.state<>i.source_state
+           OR o.version IS DISTINCT FROM i.provider_version_id
+    """)).scalar_one()
+    cross_owner_mappings = bind.execute(sa.text("""
+        SELECT count(*)::integer
+        FROM vervfy_b2.account_deletion_items i
+        JOIN vervfy_b2.account_deletion_requests r ON r.id=i.request_id
+        WHERE EXISTS (
+            SELECT 1 FROM vervfy_b2.track_objects t
+            WHERE t.object_id=i.object_id AND t.owner<>r.owner
+        ) OR EXISTS (
+            SELECT 1 FROM vervfy_b2.artwork_objects a
+            WHERE a.object_id=i.object_id AND a.owner<>r.owner
+        )
+    """)).scalar_one()
+    if ledger_mismatches != 0 or cross_owner_mappings != 0:
+        raise RuntimeError(
+            "0059 found ledger identity drift or cross-owner references; "
+            "no rows were changed"
+        )
+
     # Execute CREATE OR REPLACE as the existing function owner. This preserves
     # the function's narrow owner and ACL; the worker still has no table DML.
     op.execute("""
