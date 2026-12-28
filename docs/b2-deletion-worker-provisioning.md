@@ -58,31 +58,34 @@ After the read-only 0056 preflight and before authorizing 0057, a database
 administrator must run
 `scripts/preflight_0057_storage_lifecycle.sql` in the production SQL editor.
 It requires the exact 0056 revision, verifies the existing schema/table and
-restricted lifecycle role, grants only four temporary privileges, and verifies
-the persistent 0046 lifecycle-owner membership:
+restricted lifecycle role, grants only the two temporary lifecycle-owner
+privileges, and verifies the persistent 0046 lifecycle-owner membership:
 
 - temporary `CREATE` on `vervfy_storage` to
   `vervfy_storage_lifecycle_owner`, needed to create its SECURITY DEFINER
   routines;
 - `DELETE` on `vervfy_storage.recording_claims` to that same owner role,
   needed for tenant-bound claim cleanup;
-- temporary `USAGE` on `vervfy_storage` and `TRIGGER` on
-  `vervfy_storage.objects` to `vervfy_prod_migrator`, needed to attach the
-  account-owner insert guard without changing table ownership;
+- `vervfy_prod_migrator` already owns `vervfy_storage` and
+  `vervfy_storage.objects` in production, so its schema `USAGE` and table
+  `TRIGGER` capabilities are ownership-derived. The scripts verify these
+  capabilities but do not grant or revoke them;
 - the persistent 0046 membership granting `vervfy_prod_migrator` SET-only,
   non-admin, non-inherited access to `vervfy_storage_lifecycle_owner`.
   The preflight verifies this existing membership; it must not be recreated
   or revoked by the 0057 scripts.
 
 Then run the Alembic 0057 migration using the direct migration login. The
-migration fails closed if any of the four temporary privileges or the
-persistent 0046 SET membership is missing.
+migration fails closed if either temporary lifecycle-owner privilege,
+its ownership-derived migrator capabilities, or the persistent 0046 SET
+membership is missing.
 Immediately after the migration commits, run
 `scripts/postflight_0057_storage_lifecycle.sql` as the database administrator.
 It requires exact revision 0057, verifies the new routines are owned by the
-lifecycle owner and the B2 gate remains closed, revokes the temporary lifecycle schema `CREATE`, migrator schema `USAGE`,
-and table `TRIGGER` grants, and verifies the lifecycle owner's narrow table
-`DELETE` privilege and persistent 0046 SET membership remain.
+lifecycle owner and the B2 gate remains closed, revokes only the temporary
+lifecycle schema `CREATE` grant, and verifies the lifecycle owner's narrow
+table `DELETE` privilege and persistent 0046 SET membership remain. Existing
+migration-login ownership is untouched.
 
 Both SQL scripts are transactional and abort on a revision or privilege
 mismatch. If 0057 fails and Alembic remains at exact revision 0056, inspect the
