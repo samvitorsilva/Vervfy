@@ -867,9 +867,10 @@ class B2AccountDeletionOutboxPostgresTests(unittest.TestCase):
                     sa.text("""
                         SELECT EXISTS(
                             SELECT 1 FROM vervfy_b2.objects
-                            WHERE owner='a'
+                            WHERE owner=:owner
                         )
-                    """)
+                    """),
+                    {"owner": owner},
                 ).scalar_one()
             )
 
