@@ -105,17 +105,36 @@ def load_worker_config(env: Mapping[str, str] | None = None) -> WorkerConfig:
     except (TypeError, ValueError):
         raise WorkerConfigurationError("B2 deletion database URL is invalid") from None
 
+    # Supabase's shared session pooler is the IPv4-compatible route for Render.
+    # Normalize the standard URL scheme, but never accept an arbitrary host:
+    # pooler mode requires an explicit exact-host allowlist setting.
+    if url.drivername == "postgresql":
+        url = url.set(drivername="postgresql+psycopg")
+
     expected_host = f"db.{PRODUCTION_PROJECT_REF}.supabase.co"
+    configured_pooler_host = values.get(
+        "VERVFY_B2_DELETION_POOLER_HOST", ""
+    ).strip().lower()
+    direct_login = (
+        url.host == expected_host
+        and url.username == WORKER_ROLE
+    )
+    session_pooler_login = (
+        bool(configured_pooler_host)
+        and configured_pooler_host.endswith(".pooler.supabase.com")
+        and configured_pooler_host != ".pooler.supabase.com"
+        and url.host == configured_pooler_host
+        and url.username == f"{WORKER_ROLE}.{PRODUCTION_PROJECT_REF}"
+    )
     if (
         url.drivername != "postgresql+psycopg"
-        or url.host != expected_host
+        or not (direct_login or session_pooler_login)
         or url.port != 5432
         or url.database != "postgres"
-        or url.username != WORKER_ROLE
         or not url.password
     ):
         raise WorkerConfigurationError(
-            "B2 deletion database URL must use the direct production worker login"
+            "B2 deletion database URL must use the dedicated direct or allowlisted session-pooler login"
         )
     query = dict(url.query)
     sslrootcert = Path(query.get("sslrootcert", ""))
