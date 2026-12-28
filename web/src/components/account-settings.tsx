@@ -1197,7 +1197,7 @@ export default function AccountSettings({
                 {t(logoutPasskeyBusy ? "Verifying with your passkey…" : "Sign out of all devices with passkey")}
               </button>
             ) : null}
-            <button className="btn btn-primary" type="button" disabled={pending} onClick={() => void logoutAll()}>{t("Sign out of all devices")}</button>
+            <button className="btn btn-primary" type="button" disabled={pending || !account.has_password} onClick={() => void logoutAll()}>{t("Sign out of all devices")}</button>
             <div className="acct-form-msg" role="status" aria-live="polite">{logoutMessage}</div>
           </div>
         ) : null}
