@@ -1051,6 +1051,7 @@ def _check_account_deletion_preflight(
             if row[1] != "ready" or not row[2] or row[3:] != ("manual_review","held"):
                 raise MigrationBlocked("0059 found an unexpected pinned held item")
 
+        connection.exec_driver_sql("SET LOCAL ROLE vervfy_b2_deletion_owner")
         ledger_mismatches = connection.execute(text("""
             SELECT count(*)::integer
             FROM vervfy_b2.account_deletion_items i
@@ -1074,6 +1075,7 @@ def _check_account_deletion_preflight(
                 WHERE a.object_id=i.object_id AND a.owner<>r.owner
             )
         """)).scalar_one()
+        connection.exec_driver_sql("RESET ROLE")
         if ledger_mismatches or cross_owner_mappings:
             raise MigrationBlocked(
                 "0059 found immutable ledger drift or cross-owner object references"
