@@ -213,6 +213,18 @@ class B2AccountDeletionOutboxPostgresTests(unittest.TestCase):
         ):
             command.upgrade(Config(str(ROOT / "alembic.ini")), CHAIN_HEAD)
 
+        # The lifecycle namespace is deployment-provisioned in production.
+        # Seed a disposable, non-cleanup-enabled binding for this isolated test DB.
+        with cls.engine.begin() as connection:
+            connection.exec_driver_sql("""
+                INSERT INTO vervfy_storage.namespaces(
+                    id,namespace_id,environment,endpoint,bucket
+                ) VALUES (
+                    1,'11111111-1111-4111-8111-111111111111',
+                    'test','https://storage.test.invalid','test-bucket'
+                )
+            """)
+
         # Simulate the DBA postflight: remove temporary migration grants while
         # retaining the 0046 SET membership and the lifecycle owner's claim DELETE.
         with cls.engine.begin() as connection:
@@ -294,35 +306,54 @@ class B2AccountDeletionOutboxPostgresTests(unittest.TestCase):
         )
         self.connection.exec_driver_sql("RESET ROLE")
 
-    def _insert_object(self, object_id, *, state="ready", version="b2-version-1"):
+    def _create_test_owner(self):
+        """Create a unique synthetic tenant for tests that commit deletion."""
+        owner = uuid.uuid4().hex
+        username = f"test-{owner[:16]}"
+        with self.engine.begin() as connection:
+            connection.execute(
+                sa.text("""
+                    INSERT INTO public.users(
+                        id,username,username_key,password_hash,created_at
+                    ) VALUES (:id,:username,:username,'test-hash',1)
+                """),
+                {"id": owner, "username": username},
+            )
+        return owner
+
+    def _insert_object(
+        self, object_id, *, owner="a", state="ready", version="b2-version-1"
+    ):
         self.connection.execute(
             sa.text("""
                 INSERT INTO vervfy_b2.objects(
                     id,owner,size,digest,state,version,content_type
                 ) VALUES (
-                    :id,'a',1024,:digest,:state,:version,'audio/mpeg'
+                    :id,:owner,1024,:digest,:state,:version,'audio/mpeg'
                 )
             """),
             {
                 "id": object_id,
+                "owner": owner,
                 "digest": "a" * 64,
                 "state": state,
                 "version": version if state == "ready" else None,
             },
         )
 
-    def _insert_storage_object(self, object_id, *, state="ready"):
+    def _insert_storage_object(self, object_id, *, owner="a", state="ready"):
         self.connection.execute(
             sa.text("""
                 INSERT INTO vervfy_storage.objects(
                     id,namespace_id,tenant_id,path,kind,classification,state,
                     reservation_token,upload_verified
                 ) VALUES (
-                    :id,1,'a',:path,'audio','managed',:state,:token,:verified
+                    :id,1,:owner,:path,'audio','managed',:state,:token,:verified
                 )
             """),
             {
                 "id": object_id,
+                "owner": owner,
                 "path": f"test/{object_id}.mp3",
                 "state": state,
                 "token": uuid.uuid4(),
@@ -377,8 +408,9 @@ class B2AccountDeletionOutboxPostgresTests(unittest.TestCase):
         )
 
     def test_supabase_insert_committing_before_delete_is_queued(self):
+        owner = self._create_test_owner()
         object_id = uuid.uuid4()
-        self._insert_storage_object(object_id, state="ready")
+        self._insert_storage_object(object_id, owner=owner, state="ready")
         started = threading.Event()
         finished = threading.Event()
         outcome = {}
@@ -390,25 +422,29 @@ class B2AccountDeletionOutboxPostgresTests(unittest.TestCase):
                         connection.exec_driver_sql("SET LOCAL ROLE app_runtime")
                         connection.execute(
                             sa.text(
-                                "SELECT set_config('app.current_user_id','a',true)"
-                            )
+                                "SELECT set_config('app.current_user_id',:owner,true)"
+                            ),
+                            {"owner": owner},
                         )
                         connection.execute(
                             sa.text(
-                                "SELECT vervfy_storage.queue_account_storage_cleanup('a')"
-                            )
+                                "SELECT vervfy_storage.queue_account_storage_cleanup(:owner)"
+                            ),
+                            {"owner": owner},
                         )
                         connection.execute(
                             sa.text(
-                                "SELECT vervfy_storage.delete_account_recording_claims('a')"
-                            )
+                                "SELECT vervfy_storage.delete_account_recording_claims(:owner)"
+                            ),
+                            {"owner": owner},
                         )
                         outcome["pid"] = connection.exec_driver_sql(
                             "SELECT pg_backend_pid()"
                         ).scalar_one()
                         started.set()
-                        connection.exec_driver_sql(
-                            "DELETE FROM public.users WHERE id='a'"
+                        connection.execute(
+                            sa.text("DELETE FROM public.users WHERE id=:owner"),
+                            {"owner": owner},
                         )
             except Exception as exc:
                 outcome["error"] = exc
@@ -439,7 +475,8 @@ class B2AccountDeletionOutboxPostgresTests(unittest.TestCase):
             self.assertEqual(state, "pending")
 
     def test_supabase_insert_waiting_behind_delete_is_rejected(self):
-        self._delete_account("a")
+        owner = self._create_test_owner()
+        self._delete_account(owner)
         started = threading.Event()
         finished = threading.Event()
         outcome = {}
@@ -458,12 +495,13 @@ class B2AccountDeletionOutboxPostgresTests(unittest.TestCase):
                                     id,namespace_id,tenant_id,path,kind,
                                     classification,state,reservation_token
                                 ) VALUES (
-                                    :id,1,'a',:path,'audio','managed',
+                                    :id,1,:owner,:path,'audio','managed',
                                     'reserved',:token
                                 )
                             """),
                             {
                                 "id": uuid.uuid4(),
+                                "owner": owner,
                                 "path": f"test/{uuid.uuid4()}.mp3",
                                 "token": uuid.uuid4(),
                             },
@@ -586,7 +624,11 @@ class B2AccountDeletionOutboxPostgresTests(unittest.TestCase):
             )
 
     def test_account_deletion_removes_tenant_recording_claim_metadata(self):
-        self.connection.exec_driver_sql("SET LOCAL ROLE app_runtime")
+        # claim_recording is an internal lifecycle-owner capability; app_runtime
+        # intentionally lost direct EXECUTE in 0045 and must not regain it.
+        self.connection.exec_driver_sql(
+            "SET LOCAL ROLE vervfy_storage_lifecycle_owner"
+        )
         self.connection.execute(
             sa.text("SELECT set_config('app.current_user_id','a',true)")
         )
@@ -698,8 +740,9 @@ class B2AccountDeletionOutboxPostgresTests(unittest.TestCase):
             )
 
     def test_upload_committing_before_delete_is_included_in_snapshot(self):
+        owner = self._create_test_owner()
         object_id = uuid.uuid4()
-        self._insert_object(object_id)
+        self._insert_object(object_id, owner=owner)
 
         started = threading.Event()
         finished = threading.Event()
@@ -712,20 +755,23 @@ class B2AccountDeletionOutboxPostgresTests(unittest.TestCase):
                         connection.exec_driver_sql("SET LOCAL ROLE app_runtime")
                         connection.execute(
                             sa.text(
-                                "SELECT set_config('app.current_user_id','a',true)"
-                            )
+                                "SELECT set_config('app.current_user_id',:owner,true)"
+                            ),
+                            {"owner": owner},
                         )
                         connection.execute(
                             sa.text(
-                                "SELECT vervfy_storage.delete_account_recording_claims('a')"
-                            )
+                                "SELECT vervfy_storage.delete_account_recording_claims(:owner)"
+                            ),
+                            {"owner": owner},
                         )
                         outcome["pid"] = connection.exec_driver_sql(
                             "SELECT pg_backend_pid()"
                         ).scalar_one()
                         started.set()
-                        connection.exec_driver_sql(
-                            "DELETE FROM public.users WHERE id='a'"
+                        connection.execute(
+                            sa.text("DELETE FROM public.users WHERE id=:owner"),
+                            {"owner": owner},
                         )
             except Exception as exc:
                 outcome["error"] = exc
@@ -754,19 +800,22 @@ class B2AccountDeletionOutboxPostgresTests(unittest.TestCase):
                     FROM vervfy_b2.account_deletion_items i
                     JOIN vervfy_b2.account_deletion_requests r
                       ON r.id=i.request_id
-                    WHERE r.owner='a'
-                """)
+                    WHERE r.owner=:owner
+                """),
+                {"owner": owner},
             ).one()
             self.assertEqual(item.object_id, object_id)
             self.assertEqual(item.status, "pending")
             self.assertFalse(
-                connection.exec_driver_sql(
-                    "SELECT EXISTS(SELECT 1 FROM public.users WHERE id='a')"
+                connection.execute(
+                    sa.text("SELECT EXISTS(SELECT 1 FROM public.users WHERE id=:owner)"),
+                    {"owner": owner},
                 ).scalar_one()
             )
 
     def test_upload_waiting_behind_delete_is_rejected(self):
-        self._delete_account("a")
+        owner = self._create_test_owner()
+        self._delete_account(owner)
         started = threading.Event()
         finished = threading.Event()
         outcome = {}
@@ -784,10 +833,10 @@ class B2AccountDeletionOutboxPostgresTests(unittest.TestCase):
                                 INSERT INTO vervfy_b2.objects(
                                     id,owner,size,digest,state,version,content_type
                                 ) VALUES (
-                                    :id,'a',512,:digest,'held',NULL,'audio/mpeg'
+                                    :id,:owner,512,:digest,'held',NULL,'audio/mpeg'
                                 )
                             """),
-                            {"id": uuid.uuid4(), "digest": "e" * 64},
+                            {"id": uuid.uuid4(), "owner": owner, "digest": "e" * 64},
                         )
                 outcome["inserted"] = True
             except Exception as exc:
@@ -833,11 +882,8 @@ class B2AccountDeletionOutboxPostgresTests(unittest.TestCase):
                     "SELECT vervfy_b2.set_account_deletion_enabled(true)"
                 ).scalar_one()
             )
-            self.assertTrue(
-                connection.exec_driver_sql(
-                    "SELECT enabled FROM vervfy_b2.account_deletion_gate WHERE singleton"
-                ).scalar_one()
-            )
+            # The setter's return value is the supported activation receipt;
+            # the migration login has no direct gate-table read privilege.
             self.assertFalse(
                 connection.exec_driver_sql(
                     "SELECT vervfy_b2.set_account_deletion_enabled(false)"
@@ -851,12 +897,15 @@ class B2AccountDeletionOutboxPostgresTests(unittest.TestCase):
             )
 
     def test_gate_stays_closed_and_worker_has_no_direct_table_access(self):
-        self.assertFalse(
-            self.connection.exec_driver_sql("""
-                SELECT enabled FROM vervfy_b2.account_deletion_gate
-                WHERE singleton
-            """).scalar_one()
+        self.connection.exec_driver_sql(
+            "SET LOCAL ROLE vervfy_b2_deletion_owner"
         )
+        gate_enabled = self.connection.exec_driver_sql("""
+            SELECT enabled FROM vervfy_b2.account_deletion_gate
+            WHERE singleton
+        """).scalar_one()
+        self.connection.exec_driver_sql("RESET ROLE")
+        self.assertFalse(gate_enabled)
         for table in (
             "account_deletion_gate",
             "account_deletion_requests",
