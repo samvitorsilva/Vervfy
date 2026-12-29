@@ -40,6 +40,8 @@ def validate_chain():
     script = ScriptDirectory.from_config(Config(str(core.ROOT / "alembic.ini")))
     chain = list(script.walk_revisions())
     later_revisions = {
+        "0060_b2_deletion_item_scoped_claims",
+        "0059_b2_deletion_claim_scope",
         "0058_storage_cleanup_api_permissions",
         "0057_b2_account_deletion_outbox",
         "0056_managed_storage_cleanup_gate",
