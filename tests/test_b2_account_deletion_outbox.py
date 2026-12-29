@@ -307,9 +307,9 @@ class B2AccountDeletionOutboxPostgresTests(unittest.TestCase):
             sa.text("""
                 INSERT INTO vervfy_storage.objects(
                     id,namespace_id,tenant_id,path,kind,classification,state,
-                    reservation_token,upload_verified
+                    reservation_token,upload_verified,reserved_bytes
                 ) VALUES (
-                    :id,1,'a',:path,'audio','managed',:state,:token,:verified
+                    :id,1,'a',:path,'audio','managed',:state,:token,:verified,1024
                 )
             """),
             {
