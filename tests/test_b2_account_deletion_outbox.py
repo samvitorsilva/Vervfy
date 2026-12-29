@@ -818,6 +818,8 @@ class B2AccountDeletionOutboxPostgresTests(unittest.TestCase):
 class B2DeletionItemScopedClaimsPostgresTests(unittest.TestCase):
     """Exercise 0060 against a disposable 0059-shaped PostgreSQL database."""
 
+    account_snapshot = staticmethod(fixtures.StagingPostgresTests.account_snapshot)
+
     @classmethod
     def setUpClass(cls):
         # Reuse the isolated 0057 role/schema fixture, but do not inherit its
