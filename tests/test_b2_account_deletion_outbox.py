@@ -765,6 +765,7 @@ class B2AccountDeletionOutboxPostgresTests(unittest.TestCase):
 
     def test_upload_waiting_behind_delete_is_rejected(self):
         self._delete_account("a")
+        object_id = uuid.uuid4()
         started = threading.Event()
         finished = threading.Event()
         outcome = {}
@@ -785,7 +786,7 @@ class B2AccountDeletionOutboxPostgresTests(unittest.TestCase):
                                     :id,'a',512,:digest,'held',NULL,'audio/mpeg'
                                 )
                             """),
-                            {"id": uuid.uuid4(), "digest": "e" * 64},
+                            {"id": object_id, "digest": "e" * 64},
                         )
                 outcome["inserted"] = True
             except Exception as exc:
@@ -816,9 +817,10 @@ class B2AccountDeletionOutboxPostgresTests(unittest.TestCase):
                     sa.text("""
                         SELECT EXISTS(
                             SELECT 1 FROM vervfy_b2.objects
-                            WHERE owner='a'
+                            WHERE id=:object_id
                         )
-                    """)
+                    """),
+                    {"object_id": object_id},
                 ).scalar_one()
             )
 
