@@ -54,12 +54,19 @@ class WorkerConfigTests(unittest.TestCase):
             env = valid_environment(ca_file)
             env["VERVFY_B2_DELETION_WORKER_ENABLED"] = "0"
             payload = {
-                "allowed": {
-                    "bucketId": "742cde134e212d41a22a0f1a",
-                    "bucketName": "vervfy-aiudio",
-                    "prefix": "media/",
-                    "name": "vervfy-account-deletion",
-                    "capabilities": ["listFiles", "deleteFiles"],
+                "apiInfo": {
+                    "storageApi": {
+                        "allowed": {
+                            "buckets": [
+                                {
+                                    "id": "742cde134e212d41a22a0f1a",
+                                    "name": "vervfy-aiudio",
+                                }
+                            ],
+                            "namePrefix": "media/",
+                            "capabilities": ["listFiles", "deleteFiles"],
+                        }
+                    }
                 }
             }
             response = MagicMock()
