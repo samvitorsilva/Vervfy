@@ -242,7 +242,7 @@ class B2DeletionTransportBoundaryTests(unittest.TestCase):
         for prefix in ("media/", "media/other", self.item.object_key + "/child"):
             with self.subTest(prefix=prefix), self.assertRaises(B2Error):
                 self.boundary.check_scope(
-                    {"Bucket": BUCKET, "Prefix": prefix},
+                    {"Bucket": BUCKET, "Prefix": prefix, "EncodingType": "url"},
                     self.model("ListObjectVersions"),
                 )
 
@@ -308,7 +308,7 @@ class B2DeletionTransportBoundaryTests(unittest.TestCase):
 
     def test_rejects_final_url_with_wrong_listing_prefix(self):
         self.boundary.check_scope(
-            {"Bucket": BUCKET, "Prefix": self.item.object_key, "MaxKeys": 1000},
+            {"Bucket": BUCKET, "Prefix": self.item.object_key, "MaxKeys": 1000, "EncodingType": "url"},
             self.model("ListObjectVersions"),
         )
         self.boundary.begin_call(self.model("ListObjectVersions"))
