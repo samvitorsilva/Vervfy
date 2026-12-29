@@ -114,9 +114,44 @@ class B2AccountDeletionOutboxPostgresTests(unittest.TestCase):
             cls.url.set(username="vervfy_prod_migrator")
         )
         cls.addClassCleanup(cls.migrator_engine.dispose)
+        # The shared staging fixture must leave this same disposable database
+        # at 0056 before the restricted B2 migrator is allowed to continue.
+        # Assert the handoff using both the bootstrap and migrator connections;
+        # otherwise Alembic can silently treat the database as an empty chain
+        # and attempt 0001 with a role that correctly lacks public CREATE.
+        with cls.engine.connect() as connection:
+            bootstrap_identity = connection.execute(sa.text("""
+                SELECT current_database(), current_user,
+                       (SELECT version_num FROM public.alembic_version)
+            """)).one()
+        if bootstrap_identity[2] != "0056_managed_storage_cleanup_gate":
+            raise RuntimeError(
+                "B2 disposable fixture handoff expected revision "
+                "0056_managed_storage_cleanup_gate; got "
+                f"{bootstrap_identity[2]!r} in database {bootstrap_identity[0]!r}"
+            )
+
         migration_url = cls.url.set(
             username="vervfy_prod_migrator"
         ).render_as_string(hide_password=False)
+        cls.migrator_engine = sa.create_engine(migration_url)
+        cls.addClassCleanup(cls.migrator_engine.dispose)
+        with cls.migrator_engine.connect() as connection:
+            migrator_identity = connection.execute(sa.text("""
+                SELECT current_database(), session_user, current_user,
+                       (SELECT version_num FROM public.alembic_version)
+            """)).one()
+        if tuple(migrator_identity) != (
+            bootstrap_identity[0],
+            "vervfy_prod_migrator",
+            "vervfy_prod_migrator",
+            "0056_managed_storage_cleanup_gate",
+        ):
+            raise RuntimeError(
+                "B2 migration connection does not see the same 0056 fixture "
+                f"database/revision: {tuple(migrator_identity)!r}"
+            )
+
         with patch.dict(
             os.environ,
             {
