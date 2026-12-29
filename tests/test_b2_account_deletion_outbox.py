@@ -174,9 +174,10 @@ class B2AccountDeletionOutboxPostgresTests(unittest.TestCase):
         # Seed the disposable storage namespace used by object-insert tests.
         # Keep physical cleanup disabled; this fixture exercises metadata only.
         with cls.engine.begin() as connection:
-            connection.exec_driver_sql(
-                "SET LOCAL ROLE vervfy_storage_lifecycle_owner"
-            )
+            # This is disposable fixture bootstrap data, not an application
+            # write. Seed it with the fixture's privileged connection; the
+            # lifecycle owner intentionally has no INSERT privilege on this
+            # control table.
             connection.exec_driver_sql("""
                 INSERT INTO vervfy_storage.namespaces(
                     id,namespace_id,environment,endpoint,bucket,
@@ -186,7 +187,6 @@ class B2AccountDeletionOutboxPostgresTests(unittest.TestCase):
                     'disposable-test','https://vervfy.invalid','synthetic',false
                 )
             """)
-            connection.exec_driver_sql("RESET ROLE")
 
         # Simulate the DBA postflight: remove temporary migration grants while
         # retaining the 0046 SET membership and the lifecycle owner's claim DELETE.
