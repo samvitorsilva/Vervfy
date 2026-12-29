@@ -346,9 +346,13 @@ class B2AccountDeletionWorker:
         if poll_seconds <= 0:
             raise ValueError("poll_seconds must be positive")
         stop_event = stop_event or threading.Event()
+        first_successful_poll = True
         while not stop_event.is_set():
             try:
                 processed = self.run_once()
+                if first_successful_poll:
+                    log.info("B2 deletion worker database poll succeeded")
+                    first_successful_poll = False
                 if processed:
                     log.info("B2 deletion worker processed %d item(s)", processed)
             except SQLAlchemyError as exc:
