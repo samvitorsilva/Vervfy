@@ -368,6 +368,13 @@ class B2AccountDeletionOutboxPostgresTests(unittest.TestCase):
                                 "SELECT set_config('app.current_user_id','a',true)"
                             )
                         )
+                        # Capture the backend before the account-scoped
+                        # advisory lock acquisition: queue_account_storage_cleanup
+                        # is the statement expected to block behind the open insert.
+                        outcome["pid"] = connection.exec_driver_sql(
+                            "SELECT pg_backend_pid()"
+                        ).scalar_one()
+                        started.set()
                         connection.execute(
                             sa.text(
                                 "SELECT vervfy_storage.queue_account_storage_cleanup('a')"
@@ -378,10 +385,6 @@ class B2AccountDeletionOutboxPostgresTests(unittest.TestCase):
                                 "SELECT vervfy_storage.delete_account_recording_claims('a')"
                             )
                         )
-                        outcome["pid"] = connection.exec_driver_sql(
-                            "SELECT pg_backend_pid()"
-                        ).scalar_one()
-                        started.set()
                         connection.exec_driver_sql(
                             "DELETE FROM public.users WHERE id='a'"
                         )
