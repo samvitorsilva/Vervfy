@@ -43,6 +43,8 @@ def validate_chain():
     chain = list(script.walk_revisions())
     heads = script.get_heads()
     later_revisions = {
+        "0060_b2_deletion_item_scoped_claims",
+        "0059_b2_deletion_claim_scope",
         "0053_upload_job_worker",
         "0054_b2_track_lookup_requires_live_track",
         "0055_listening_duration",
