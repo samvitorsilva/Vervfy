@@ -76,8 +76,10 @@ class B2DeletionS3Boundary:
             key = params.get("Prefix")
             if not isinstance(key, str) or _OBJECT_KEY.fullmatch(key) is None:
                 raise B2Error("B2 deletion requires one canonical object key")
-            if set(params) - {"Bucket", "Prefix", "MaxKeys", "KeyMarker", "VersionIdMarker"}:
+            if set(params) - {"Bucket", "Prefix", "MaxKeys", "KeyMarker", "VersionIdMarker", "EncodingType"}:
                 raise B2Error("Unexpected B2 version-list parameters")
+            if params.get("EncodingType") != "url":
+                raise B2Error("B2 version-list encoding type is not approved")
             max_keys = params.get("MaxKeys", 1000)
             if type(max_keys) is not int or not 1 <= max_keys <= 1000:
                 raise B2Error("B2 version-list page size is outside the limit")
@@ -93,6 +95,7 @@ class B2DeletionS3Boundary:
                 ("versions", ""),
                 ("prefix", key),
                 ("max-keys", str(max_keys)),
+                ("encoding-type", "url"),
             ]
             if key_marker is not None:
                 expected_query.extend([
