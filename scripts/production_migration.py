@@ -285,8 +285,6 @@ def validate_migration_chain(target_revision: str = TARGET_REVISION) -> None:
             "0057_b2_account_deletion_outbox",
             "0058_storage_cleanup_api_permissions",
             ACCOUNT_DELETION_CLAIMS_TARGET_REVISION,
-            "0059_b2_deletion_claim_scope",
-            ACCOUNT_DELETION_CLAIMS_TARGET_REVISION,
         ),
         FOLLOWUP_TARGET_REVISION: (
             FOLLOWUP_TARGET_REVISION,
