@@ -69,9 +69,12 @@ class AccountDeletionRuntime:
                         flush=True,
                     )
             else:
-                print("B2 deletion database preflight: skipped (flag is 0); worker remains disabled", flush=True)
+                print("B2 deletion database preflight: skipped (flag is 0); no database checks were run", flush=True)
 
-            if os.environ.get("VERVFY_B2_DELETION_WORKER_ENABLED", "0").strip() == "1":
+            worker_enabled = os.environ.get("VERVFY_B2_DELETION_WORKER_ENABLED", "0").strip()
+            print(f"B2 deletion worker effective startup flag: {worker_enabled}", flush=True)
+            if worker_enabled == "1":
+                print("B2 deletion worker: constructing worker resources", flush=True)
                 from b2_deletion_worker import WorkerDisabled, build_worker
 
                 try:
@@ -86,6 +89,9 @@ class AccountDeletionRuntime:
                     "poll_seconds": config.poll_seconds,
                     "stop": threading.Event(),
                 })
+                print("B2 deletion worker: resources constructed; processor will start", flush=True)
+            else:
+                print("B2 deletion worker: disabled by effective startup flag", flush=True)
 
             if os.environ.get("VERVFY_PHYSICAL_STORAGE_CLEANUP", "0").strip() == "1":
                 from scripts.storage_cleanup_worker import build_worker
