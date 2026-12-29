@@ -36,11 +36,20 @@ def upgrade():
     if revision_rows != ["0059_b2_deletion_claim_scope"]:
         raise RuntimeError("0060 requires the exact 0059 Alembic revision")
 
+    can_set_owner = bind.execute(sa.text("""
+        SELECT pg_catalog.pg_has_role(current_user,:role_name,'SET')
+    """), {"role_name": OWNER}).scalar_one()
+    if not can_set_owner:
+        raise RuntimeError("0060 migration login cannot SET ROLE to deletion owner")
+
+    # 0058 removed direct migrator access to the protected B2 gate.
+    op.execute(f"SET LOCAL ROLE {OWNER}")
     gate = bind.execute(sa.text("""
         SELECT enabled
         FROM vervfy_b2.account_deletion_gate
         WHERE singleton
     """)).scalar_one_or_none()
+    op.execute("RESET ROLE")
     if gate is not False:
         raise RuntimeError("0060 requires the B2 account-deletion gate to remain closed")
 
@@ -256,9 +265,11 @@ def upgrade():
     if [tuple(row) for row in verified] != expected:
         raise RuntimeError("0060 deletion-function security postflight failed")
 
+    op.execute(f"SET LOCAL ROLE {OWNER}")
     final_gate = bind.execute(sa.text("""
         SELECT enabled FROM vervfy_b2.account_deletion_gate WHERE singleton
     """)).scalar_one_or_none()
+    op.execute("RESET ROLE")
     if final_gate is not False:
         raise RuntimeError("0060 unexpectedly changed the B2 deletion gate")
 
