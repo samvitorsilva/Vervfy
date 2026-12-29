@@ -654,6 +654,7 @@ class ProductionAuthorizationTests(unittest.TestCase):
                 "0056_managed_storage_cleanup_gate",
                 "0057_b2_account_deletion_outbox",
                 "0058_storage_cleanup_api_permissions",
+                "0060_b2_deletion_item_scoped_claims",
             ),
         )
         with tempfile.TemporaryDirectory(prefix="vervfy-history-test-") as directory:
@@ -839,6 +840,44 @@ class ProductionAuthorizationTests(unittest.TestCase):
         self.assertEqual(
             args.authorize_production_migration,
             ACCOUNT_DELETION_TARGET_REVISION,
+        )
+
+    def test_0060_item_scoped_deletion_claims_are_authorized_only_after_0058(self):
+        from scripts.production_migration import (
+            ACCOUNT_DELETION_CLAIMS_START_REVISION,
+            ACCOUNT_DELETION_CLAIMS_TARGET_REVISION,
+        )
+
+        self.assertEqual(
+            ACCOUNT_DELETION_CLAIMS_START_REVISION,
+            "0058_storage_cleanup_api_permissions",
+        )
+        self.assertEqual(
+            ACCOUNT_DELETION_CLAIMS_TARGET_REVISION,
+            "0060_b2_deletion_item_scoped_claims",
+        )
+        with tempfile.TemporaryDirectory(prefix="vervfy-history-test-") as directory:
+            root = Path(directory)
+            copy_migration_snapshot(
+                production_runner.ROOT, root, ACCOUNT_DELETION_CLAIMS_TARGET_REVISION
+            )
+            with patch.object(production_runner, "ROOT", root):
+                validate_migration_chain(ACCOUNT_DELETION_CLAIMS_TARGET_REVISION)
+
+        args = production_runner._parser().parse_args(
+            [
+                "upgrade",
+                "--confirm-project-ref",
+                PRODUCTION_PROJECT_REF,
+                "--authorize-production-migration",
+                ACCOUNT_DELETION_CLAIMS_TARGET_REVISION,
+                "--authorization-expires-at",
+                "2099-01-01T00:00:00Z",
+            ]
+        )
+        self.assertEqual(
+            args.authorize_production_migration,
+            ACCOUNT_DELETION_CLAIMS_TARGET_REVISION,
         )
 
     def test_authorization_accepts_only_the_exact_approved_target_revisions(self):
