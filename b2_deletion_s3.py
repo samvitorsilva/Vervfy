@@ -157,7 +157,7 @@ class B2DeletionS3Boundary:
 
         try:
             actual_query = sorted(
-                parse_qsl(parts.query, keep_blank_values=True, strict_parsing=True)
+                parse_qsl(parts.query, keep_blank_values=True)
             )
         except ValueError:
             raise B2Error("B2 deletion request has a malformed query") from None

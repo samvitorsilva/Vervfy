@@ -221,7 +221,7 @@ class B2DeletionTransportBoundaryTests(unittest.TestCase):
         )
         self.boundary.begin_call(self.model("ListObjectVersions"))
         self.boundary.before_send(
-            SimpleNamespace(url=ENDPOINT + "/" + BUCKET + "?versions=&prefix="
+            SimpleNamespace(url=ENDPOINT + "/" + BUCKET + "?versions&prefix="
                     + self.item.object_key + "&max-keys=1000",
                 method="GET")
         )
