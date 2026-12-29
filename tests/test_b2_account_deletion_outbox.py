@@ -171,6 +171,23 @@ class B2AccountDeletionOutboxPostgresTests(unittest.TestCase):
         ):
             command.upgrade(Config(str(ROOT / "alembic.ini")), CHAIN_HEAD)
 
+        # Seed the disposable storage namespace used by object-insert tests.
+        # Keep physical cleanup disabled; this fixture exercises metadata only.
+        with cls.engine.begin() as connection:
+            connection.exec_driver_sql(
+                "SET LOCAL ROLE vervfy_storage_lifecycle_owner"
+            )
+            connection.exec_driver_sql("""
+                INSERT INTO vervfy_storage.namespaces(
+                    id,namespace_id,environment,endpoint,bucket,
+                    physical_cleanup_enabled
+                ) VALUES (
+                    1,'00000000-0000-4000-8000-000000000051',
+                    'disposable-test','https://vervfy.invalid','synthetic',false
+                )
+            """)
+            connection.exec_driver_sql("RESET ROLE")
+
         # Simulate the DBA postflight: remove temporary migration grants while
         # retaining the 0046 SET membership and the lifecycle owner's claim DELETE.
         with cls.engine.begin() as connection:
@@ -550,14 +567,16 @@ class B2AccountDeletionOutboxPostgresTests(unittest.TestCase):
         )
         self.connection.execute(
             sa.text("""
-                SELECT vervfy_storage.claim_recording(
-                    :content,:title,:artist,123.0
+                SELECT * FROM vervfy_storage.begin_recording_upload(
+                    :content,:title,:artist,123.0,
+                    'supabase',1024,:sha256,'audio/mpeg','mp3',1000000000
                 )
             """),
             {
                 "content": "c" * 64,
                 "title": "Private test title A",
                 "artist": "Private test artist A",
+                "sha256": "c" * 64,
             },
         )
         self.connection.execute(
@@ -567,14 +586,16 @@ class B2AccountDeletionOutboxPostgresTests(unittest.TestCase):
         )
         self.connection.execute(
             sa.text("""
-                SELECT vervfy_storage.claim_recording(
-                    :content,:title,:artist,123.0
+                SELECT * FROM vervfy_storage.begin_recording_upload(
+                    :content,:title,:artist,123.0,
+                    'supabase',1024,:sha256,'audio/mpeg','mp3',1000000000
                 )
             """),
             {
                 "content": "d" * 64,
                 "title": "Private test title B",
                 "artist": "Private test artist B",
+                "sha256": "d" * 64,
             },
         )
         self.connection.exec_driver_sql("RESET ROLE")
@@ -791,11 +812,14 @@ class B2AccountDeletionOutboxPostgresTests(unittest.TestCase):
                     "SELECT vervfy_b2.set_account_deletion_enabled(true)"
                 ).scalar_one()
             )
-            self.assertTrue(
-                connection.exec_driver_sql(
-                    "SELECT enabled FROM vervfy_b2.account_deletion_gate WHERE singleton"
-                ).scalar_one()
+            connection.exec_driver_sql(
+                "SET LOCAL ROLE vervfy_b2_deletion_owner"
             )
+            gate_enabled = connection.exec_driver_sql(
+                "SELECT enabled FROM vervfy_b2.account_deletion_gate WHERE singleton"
+            ).scalar_one()
+            connection.exec_driver_sql("RESET ROLE")
+            self.assertTrue(gate_enabled)
             self.assertFalse(
                 connection.exec_driver_sql(
                     "SELECT vervfy_b2.set_account_deletion_enabled(false)"
@@ -809,12 +833,15 @@ class B2AccountDeletionOutboxPostgresTests(unittest.TestCase):
             )
 
     def test_gate_stays_closed_and_worker_has_no_direct_table_access(self):
-        self.assertFalse(
-            self.connection.exec_driver_sql("""
-                SELECT enabled FROM vervfy_b2.account_deletion_gate
-                WHERE singleton
-            """).scalar_one()
+        self.connection.exec_driver_sql(
+            "SET LOCAL ROLE vervfy_b2_deletion_owner"
         )
+        gate_enabled = self.connection.exec_driver_sql("""
+            SELECT enabled FROM vervfy_b2.account_deletion_gate
+            WHERE singleton
+        """).scalar_one()
+        self.connection.exec_driver_sql("RESET ROLE")
+        self.assertFalse(gate_enabled)
         for table in (
             "account_deletion_gate",
             "account_deletion_requests",
@@ -899,11 +926,19 @@ class B2DeletionItemScopedClaimsPostgresTests(unittest.TestCase):
             raise AssertionError("Could not extract the exact 0059 claim-function DDL")
 
         with cls.engine.begin() as connection:
+            # 0057 deliberately revokes the owner's schema CREATE privilege.
+            # Recreate it only for this exact DDL installation, then revoke it.
+            connection.exec_driver_sql(
+                "GRANT CREATE ON SCHEMA vervfy_b2 TO vervfy_b2_deletion_owner"
+            )
             connection.exec_driver_sql(
                 "SET LOCAL ROLE vervfy_b2_deletion_owner"
             )
             connection.exec_driver_sql(claim_ddl)
             connection.exec_driver_sql("RESET ROLE")
+            connection.exec_driver_sql(
+                "REVOKE CREATE ON SCHEMA vervfy_b2 FROM vervfy_b2_deletion_owner"
+            )
             definition = connection.exec_driver_sql("""
                 SELECT pg_catalog.pg_get_functiondef(
                     'vervfy_b2.claim_account_deletion_items(integer,integer)'::regprocedure
