@@ -54,7 +54,7 @@ class WorkerConfigTests(unittest.TestCase):
             ca_file = Path(directory) / "root.crt"
             ca_file.write_text("synthetic test CA")
             env = valid_environment(ca_file)
-            env["VERVFY_B2_DELETION_WORKER_ENABLED"] = "0"
+            env["VERVFY_B2_DELETION_WORKER_ENABLED"] = "1"
             payload = {
                 "apiInfo": {
                     "storageApi": {
@@ -130,13 +130,23 @@ class WorkerConfigTests(unittest.TestCase):
         self.assertNotIn("account_deletion_gate", statement)
         fake_engine.dispose.assert_called_once_with()
 
-    def test_database_preflight_refuses_when_worker_is_enabled(self):
+    def test_database_preflight_checks_identity_when_worker_is_enabled(self):
         with tempfile.TemporaryDirectory() as directory:
             ca_file = Path(directory) / "root.crt"
             ca_file.write_text("synthetic test CA")
             env = valid_environment(ca_file)
-            with self.assertRaises(WorkerConfigurationError):
-                check_database_connection(env)
+            env["VERVFY_B2_DELETION_WORKER_ENABLED"] = "1"
+            fake_engine = MagicMock()
+            fake_connection = fake_engine.connect.return_value.__enter__.return_value
+            fake_connection.execute.return_value.one.return_value = (
+                "b2_deletion_worker", "b2_deletion_worker", "postgres"
+            )
+            with patch("b2_deletion_worker.create_engine", return_value=fake_engine):
+                identity = check_database_connection(env)
+        self.assertEqual(
+            identity, ("b2_deletion_worker", "b2_deletion_worker", "postgres")
+        )
+        fake_engine.dispose.assert_called_once_with()
 
     def test_worker_is_disabled_by_default(self):
         with self.assertRaises(WorkerDisabled):
