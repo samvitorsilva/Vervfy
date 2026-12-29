@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import tempfile
+import io
+from contextlib import redirect_stdout
 import threading
 import unittest
 from unittest.mock import MagicMock, patch
@@ -421,6 +423,28 @@ class WorkerProcessingTests(unittest.TestCase):
         worker = B2AccountDeletionWorker(FakeEngine(), FakeProvider())
         with self.assertRaises(ValueError):
             worker.run_forever(poll_seconds=0)
+
+    def test_run_forever_reports_first_successful_database_poll(self):
+        class OnePollWorker(B2AccountDeletionWorker):
+            def __init__(self):
+                super().__init__(FakeEngine(), FakeProvider())
+                self.stop_event = None
+
+            def run_once(self):
+                self.stop_event.set()
+                return 0
+
+        worker = OnePollWorker()
+        stop_event = threading.Event()
+        worker.stop_event = stop_event
+        output = io.StringIO()
+        with redirect_stdout(output):
+            worker.run_forever(poll_seconds=0.01, stop_event=stop_event)
+
+        self.assertEqual(
+            output.getvalue().strip(),
+            "B2 deletion worker database poll succeeded",
+        )
 
 
 if __name__ == "__main__":
