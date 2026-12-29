@@ -93,6 +93,16 @@ class B2AccountDeletionOutboxPostgresTests(unittest.TestCase):
                 "GRANT SELECT,INSERT,UPDATE,DELETE ON public.alembic_version "
                 "TO vervfy_prod_migrator"
             )
+            # 0046's RLS policy is created for the migration login that
+            # applied that revision (migration_owner in this shared fixture).
+            # Production uses vervfy_prod_migrator, so give the disposable
+            # B2 migration login its own narrowly scoped version-table policy.
+            connection.exec_driver_sql("""
+                CREATE POLICY alembic_version_b2_migration_access
+                ON public.alembic_version
+                FOR ALL TO vervfy_prod_migrator
+                USING (true) WITH CHECK (true)
+            """)
             # Simulate the separate DBA prerequisite stage. The migrator
             # itself must not own the lifecycle schema or grant these rights.
             connection.exec_driver_sql(
