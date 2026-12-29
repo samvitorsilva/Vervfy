@@ -351,7 +351,7 @@ class B2AccountDeletionWorker:
             try:
                 processed = self.run_once()
                 if first_successful_poll:
-                    log.info("B2 deletion worker database poll succeeded")
+                    print("B2 deletion worker database poll succeeded", flush=True)
                     first_successful_poll = False
                 if processed:
                     log.info("B2 deletion worker processed %d item(s)", processed)
