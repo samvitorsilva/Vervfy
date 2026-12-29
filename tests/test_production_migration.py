@@ -1795,3 +1795,21 @@ class TestCoverCachePrivilegeOrdering:
 
         positions = [migration.index(statement) for statement in statements]
         assert positions == sorted(positions)
+
+
+class B2DeletionClaimsPreflightTests(unittest.TestCase):
+    def test_0060_requires_exact_0059_source_revision(self):
+        self.assertEqual(
+            production_runner.ACCOUNT_DELETION_CLAIMS_START_REVISION,
+            "0059_b2_deletion_claim_scope",
+        )
+        connection = MagicMock()
+        connection.execute.return_value.scalar_one.return_value = True
+        with patch.object(
+            production_runner,
+            "_verify_b2_deletion_claim_function_security",
+        ) as verify:
+            production_runner._check_b2_deletion_claims_preflight(connection)
+        verify.assert_called_once_with(
+            connection, "0059_b2_deletion_claim_scope"
+        )
