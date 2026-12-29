@@ -956,11 +956,14 @@ class B2DeletionItemScopedClaimsPostgresTests(unittest.TestCase):
                     """)
                 ).all()
             self.assertEqual(
-                [(row.request_id, row.object_id, row.attempt_count) for row in claimed],
-                [
+                {
+                    (row.request_id, row.object_id, row.attempt_count)
+                    for row in claimed
+                },
+                {
                     (mixed_request, mixed_pending, 1),
                     (mixed_request, mixed_expired, 3),
-                ],
+                },
             )
 
             with self.engine.connect() as connection:
