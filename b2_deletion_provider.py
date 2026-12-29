@@ -113,6 +113,7 @@ class B2DeletionProvider:
                 "Bucket": BUCKET,
                 "Prefix": target.object_key,
                 "MaxKeys": self.PAGE_SIZE,
+                "EncodingType": "url",
             }
             if key_marker is not None:
                 params["KeyMarker"] = key_marker
