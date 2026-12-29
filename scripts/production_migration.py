@@ -284,6 +284,7 @@ def validate_migration_chain(target_revision: str = TARGET_REVISION) -> None:
             CLEANUP_GATE_TARGET_REVISION,
             "0057_b2_account_deletion_outbox",
             "0058_storage_cleanup_api_permissions",
+            ACCOUNT_DELETION_CLAIMS_TARGET_REVISION,
             "0059_b2_deletion_claim_scope",
             ACCOUNT_DELETION_CLAIMS_TARGET_REVISION,
         ),
@@ -299,6 +300,7 @@ def validate_migration_chain(target_revision: str = TARGET_REVISION) -> None:
             CLEANUP_GATE_TARGET_REVISION,
             "0057_b2_account_deletion_outbox",
             "0058_storage_cleanup_api_permissions",
+            ACCOUNT_DELETION_CLAIMS_TARGET_REVISION,
         ),
         UPLOAD_QUEUE_TARGET_REVISION: (
             UPLOAD_QUEUE_TARGET_REVISION,
@@ -311,6 +313,7 @@ def validate_migration_chain(target_revision: str = TARGET_REVISION) -> None:
             CLEANUP_GATE_TARGET_REVISION,
             "0057_b2_account_deletion_outbox",
             "0058_storage_cleanup_api_permissions",
+            ACCOUNT_DELETION_CLAIMS_TARGET_REVISION,
         ),
         UPLOAD_RECOVERY_TARGET_REVISION: (
             UPLOAD_RECOVERY_TARGET_REVISION,
@@ -321,6 +324,7 @@ def validate_migration_chain(target_revision: str = TARGET_REVISION) -> None:
             CLEANUP_GATE_TARGET_REVISION,
             "0057_b2_account_deletion_outbox",
             "0058_storage_cleanup_api_permissions",
+            ACCOUNT_DELETION_CLAIMS_TARGET_REVISION,
         ),
         UPLOAD_ACCESS_TARGET_REVISION: (
             UPLOAD_ACCESS_TARGET_REVISION,
@@ -330,6 +334,7 @@ def validate_migration_chain(target_revision: str = TARGET_REVISION) -> None:
             CLEANUP_GATE_TARGET_REVISION,
             "0057_b2_account_deletion_outbox",
             "0058_storage_cleanup_api_permissions",
+            ACCOUNT_DELETION_CLAIMS_TARGET_REVISION,
         ),
         UPLOAD_WORKER_ACCESS_TARGET_REVISION: (
             UPLOAD_WORKER_ACCESS_TARGET_REVISION,
@@ -338,6 +343,7 @@ def validate_migration_chain(target_revision: str = TARGET_REVISION) -> None:
             CLEANUP_GATE_TARGET_REVISION,
             "0057_b2_account_deletion_outbox",
             "0058_storage_cleanup_api_permissions",
+            ACCOUNT_DELETION_CLAIMS_TARGET_REVISION,
         ),
         TRACK_LOOKUP_TARGET_REVISION: (
             TRACK_LOOKUP_TARGET_REVISION,
@@ -345,17 +351,20 @@ def validate_migration_chain(target_revision: str = TARGET_REVISION) -> None:
             CLEANUP_GATE_TARGET_REVISION,
             "0057_b2_account_deletion_outbox",
             "0058_storage_cleanup_api_permissions",
+            ACCOUNT_DELETION_CLAIMS_TARGET_REVISION,
         ),
         LISTENING_DURATION_TARGET_REVISION: (
             LISTENING_DURATION_TARGET_REVISION,
             CLEANUP_GATE_TARGET_REVISION,
             "0057_b2_account_deletion_outbox",
             "0058_storage_cleanup_api_permissions",
+            ACCOUNT_DELETION_CLAIMS_TARGET_REVISION,
         ),
         CLEANUP_GATE_TARGET_REVISION: (
             CLEANUP_GATE_TARGET_REVISION,
             "0057_b2_account_deletion_outbox",
             "0058_storage_cleanup_api_permissions",
+            ACCOUNT_DELETION_CLAIMS_TARGET_REVISION,
         ),
         ACCOUNT_DELETION_OUTBOX_TARGET_REVISION: (
             ACCOUNT_DELETION_OUTBOX_TARGET_REVISION,
@@ -2204,6 +2213,7 @@ def preflight(
             CLEANUP_GATE_TARGET_REVISION: LISTENING_DURATION_TARGET_REVISION,
             ACCOUNT_DELETION_OUTBOX_TARGET_REVISION: ACCOUNT_DELETION_START_REVISION,
             ACCOUNT_DELETION_TARGET_REVISION: ACCOUNT_DELETION_PERMISSIONS_START_REVISION,
+            ACCOUNT_DELETION_CLAIMS_TARGET_REVISION: ACCOUNT_DELETION_CLAIMS_START_REVISION,
         }[target_revision]
         if revision != [start_revision]:
             raise MigrationBlocked(
