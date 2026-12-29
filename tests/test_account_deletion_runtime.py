@@ -102,3 +102,48 @@ def test_runtime_stops_and_disposes_both_workers(monkeypatch):
     assert b2_engine.disposed and b2_client.closed
     assert supabase_engine.disposed
     assert supabase_worker.calls >= 0
+
+
+def test_runtime_requires_successful_preflight_before_starting_enabled_worker(monkeypatch):
+    monkeypatch.setenv("VERVFY_B2_DELETION_WORKER_ENABLED", "1")
+    monkeypatch.setenv("VERVFY_B2_DELETION_DB_PREFLIGHT", "1")
+    monkeypatch.setenv("VERVFY_PHYSICAL_STORAGE_CLEANUP", "0")
+    worker = B2Worker()
+    engine, client = Resource(), Resource()
+    config = SimpleNamespace(poll_seconds=1)
+    calls = []
+
+    def db_preflight():
+        calls.append("database")
+
+    def b2_preflight():
+        calls.append("credentials")
+
+    with (
+        patch("b2_deletion_worker.check_database_connection", side_effect=db_preflight),
+        patch("b2_deletion_worker.check_b2_credentials", side_effect=b2_preflight),
+        patch("b2_deletion_worker.build_worker", return_value=(worker, engine, client, config)),
+    ):
+        runtime = AccountDeletionRuntime()
+        runtime.start()
+        runtime.stop()
+
+    assert calls == ["database", "credentials"]
+    assert worker.stopped.is_set()
+    assert engine.disposed and client.closed
+
+
+def test_runtime_does_not_start_worker_when_enabled_preflight_fails(monkeypatch):
+    monkeypatch.setenv("VERVFY_B2_DELETION_WORKER_ENABLED", "1")
+    monkeypatch.setenv("VERVFY_B2_DELETION_DB_PREFLIGHT", "1")
+    monkeypatch.setenv("VERVFY_PHYSICAL_STORAGE_CLEANUP", "0")
+    with (
+        patch("b2_deletion_worker.check_database_connection", side_effect=RuntimeError("db failed")),
+        patch("b2_deletion_worker.check_b2_credentials"),
+        patch("b2_deletion_worker.build_worker") as build,
+    ):
+        runtime = AccountDeletionRuntime()
+        with pytest.raises(RuntimeError, match="startup preflight failed"):
+            runtime.start()
+    build.assert_not_called()
+    assert runtime._threads == []
