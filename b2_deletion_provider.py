@@ -119,8 +119,13 @@ class B2DeletionProvider:
                 params["VersionIdMarker"] = version_marker
             try:
                 response = self.client.list_object_versions(**params)
-            except B2Error:
-                raise B2DeletionHold("B2 version listing was blocked by the deletion boundary") from None
+            except B2Error as exc:
+                # Boundary messages are fixed, code-authored checks. Preserve
+                # the exact check that rejected the SDK request; never expose
+                # provider responses, request URLs, headers, or credentials.
+                raise B2DeletionHold(
+                    f"B2 version listing boundary rejected the request: {exc}"
+                ) from None
             except Exception as exc:
                 if self._permanent_provider_error(exc, include_not_found=True):
                     raise B2DeletionHold("B2 rejected the version listing") from None
@@ -199,8 +204,10 @@ class B2DeletionProvider:
                 Key=target.object_key,
                 VersionId=target.version_id,
             )
-        except B2Error:
-            raise B2DeletionHold("B2 deletion was blocked by the deletion boundary") from None
+        except B2Error as exc:
+            raise B2DeletionHold(
+                f"B2 exact-version deletion boundary rejected the request: {exc}"
+            ) from None
         except Exception as exc:
             # Do not assume failure or success after a lost response. Reconcile
             # with a fresh complete version listing below.
