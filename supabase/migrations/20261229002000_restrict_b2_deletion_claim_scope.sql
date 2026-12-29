@@ -1,17 +1,88 @@
 -- Temporarily restrict B2 deletion claims to the two approved orphan owners.
 -- The gate remains closed; this migration does not start the worker.
 DO $preflight$
-DECLARE v_gate boolean; v_requests integer; v_items integer; v_pending integer; v_held integer;
+DECLARE
+ v_gate boolean;
+ v_requests integer;
+ v_items integer;
+ v_pending integer;
+ v_held integer;
+ v_done integer;
+ v_a_pending integer;
+ v_b_pending integer;
+ v_c_pending integer;
+ v_unpinned integer;
+ v_held_unpinned integer;
+ v_held_manual_review integer;
 BEGIN
- SELECT enabled INTO STRICT v_gate FROM vervfy_b2.account_deletion_gate WHERE singleton;
+ SELECT enabled INTO STRICT v_gate
+ FROM vervfy_b2.account_deletion_gate WHERE singleton;
  SELECT count(*) INTO v_requests FROM vervfy_b2.account_deletion_requests;
  SELECT count(*) INTO v_items FROM vervfy_b2.account_deletion_items;
- SELECT count(*) INTO v_pending FROM vervfy_b2.account_deletion_items WHERE status='pending';
- SELECT count(*) INTO v_held FROM vervfy_b2.account_deletion_items WHERE status='held';
- IF v_gate IS DISTINCT FROM false THEN RAISE EXCEPTION 'B2 deletion gate must remain closed'; END IF;
- IF (v_requests,v_items,v_pending,v_held) IS DISTINCT FROM (2,90,85,5) THEN RAISE EXCEPTION 'B2 outbox changed'; END IF;
- IF EXISTS (SELECT 1 FROM vervfy_b2.account_deletion_requests WHERE owner NOT IN ('9db0e131461940ec9d3fc22654e13346','eadfc3eb782a480c8c2365c73d5a2bda')) THEN RAISE EXCEPTION 'Out-of-scope owner in outbox'; END IF;
- IF EXISTS (SELECT 1 FROM vervfy_b2.account_deletion_items i JOIN vervfy_b2.account_deletion_requests r ON r.id=i.request_id WHERE r.owner='b9bebd0b06e541d6889224e6e9fb88a6') THEN RAISE EXCEPTION 'Nate items in outbox'; END IF;
+ SELECT count(*) FILTER (WHERE status='pending'),
+        count(*) FILTER (WHERE status='held'),
+        count(*) FILTER (WHERE status='done')
+ INTO v_pending,v_held,v_done
+ FROM vervfy_b2.account_deletion_items;
+ SELECT count(*) INTO v_a_pending
+ FROM vervfy_b2.account_deletion_items i
+ JOIN vervfy_b2.account_deletion_requests r ON r.id=i.request_id
+ WHERE r.owner='9db0e131461940ec9d3fc22654e13346' AND i.status='pending';
+ SELECT count(*) INTO v_b_pending
+ FROM vervfy_b2.account_deletion_items i
+ JOIN vervfy_b2.account_deletion_requests r ON r.id=i.request_id
+ WHERE r.owner='e1e10fe3a5454774acfbc7d154ee1fb7' AND i.status='pending';
+ SELECT count(*) INTO v_c_pending
+ FROM vervfy_b2.account_deletion_items i
+ JOIN vervfy_b2.account_deletion_requests r ON r.id=i.request_id
+ WHERE r.owner='eadfc3eb782a480c8c2365c73d5a2bda' AND i.status='pending';
+ SELECT count(*) INTO v_unpinned
+ FROM vervfy_b2.account_deletion_items
+ WHERE status='pending' AND provider_version_id IS NULL;
+ SELECT count(*) FILTER (
+          WHERE source_state='held' AND provider_version_id IS NULL
+        ),
+        count(*) FILTER (
+          WHERE source_state='ready' AND failure_code='manual_review'
+        )
+ INTO v_held_unpinned,v_held_manual_review
+ FROM vervfy_b2.account_deletion_items WHERE status='held';
+
+ -- Preserve the already-open gate; this migration does not toggle it.
+ IF v_gate IS DISTINCT FROM true THEN
+   RAISE EXCEPTION 'B2 deletion gate state changed; expected already-open gate';
+ END IF;
+ IF (v_requests,v_items,v_pending,v_held,v_done)
+    IS DISTINCT FROM (3,97,79,18,0) THEN
+   RAISE EXCEPTION 'B2 deletion inventory changed; refusing scope update';
+ END IF;
+ IF (v_a_pending,v_b_pending,v_c_pending)
+    IS DISTINCT FROM (63,7,9) THEN
+   RAISE EXCEPTION 'Approved A/B/C pending inventory changed';
+ END IF;
+ IF v_unpinned<>0 THEN
+   RAISE EXCEPTION 'A pending deletion item lacks its pinned provider version';
+ END IF;
+ IF (v_held_unpinned,v_held_manual_review) IS DISTINCT FROM (5,13) THEN
+   RAISE EXCEPTION 'Held-item inventory changed; refusing scope update';
+ END IF;
+ IF EXISTS (
+   SELECT 1 FROM vervfy_b2.account_deletion_requests
+   WHERE owner NOT IN (
+     '9db0e131461940ec9d3fc22654e13346',
+     'e1e10fe3a5454774acfbc7d154ee1fb7',
+     'eadfc3eb782a480c8c2365c73d5a2bda'
+   )
+ ) THEN
+   RAISE EXCEPTION 'Unexpected owner in deletion outbox';
+ END IF;
+ IF EXISTS (
+   SELECT 1 FROM vervfy_b2.account_deletion_items i
+   JOIN vervfy_b2.account_deletion_requests r ON r.id=i.request_id
+   WHERE r.owner='b9bebd0b06e541d6889224e6e9fb88a6'
+ ) THEN
+   RAISE EXCEPTION 'Protected account items found in deletion outbox';
+ END IF;
 END $preflight$;
 
 SET LOCAL ROLE vervfy_prod_migrator;
@@ -71,15 +142,60 @@ REVOKE CREATE ON SCHEMA vervfy_b2 FROM vervfy_b2_deletion_owner;
 RESET ROLE;
 
 DO $verify$
-DECLARE v_gate boolean; v_owner text; v_definition text;
+DECLARE
+ v_gate boolean;
+ v_owner text;
+ v_security_definer boolean;
+ v_worker_execute boolean;
+ v_runtime_execute boolean;
+ v_definition text;
+ v_a_occurrences integer;
+ v_c_occurrences integer;
 BEGIN
- SELECT enabled INTO STRICT v_gate FROM vervfy_b2.account_deletion_gate WHERE singleton;
- SELECT pg_catalog.pg_get_userbyid(p.proowner),pg_catalog.pg_get_functiondef(p.oid)
- INTO STRICT v_owner,v_definition FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
- WHERE n.nspname='vervfy_b2' AND p.proname='claim_account_deletion_items'
- AND pg_catalog.pg_get_function_identity_arguments(p.oid)='p_limit integer, p_lease_seconds integer';
- IF v_gate IS DISTINCT FROM false THEN RAISE EXCEPTION 'Gate unexpectedly opened'; END IF;
- IF v_owner<>'vervfy_b2_deletion_owner' THEN RAISE EXCEPTION 'Claim function owner changed'; END IF;
- IF position('9db0e131461940ec9d3fc22654e13346' in v_definition)=0 OR position('eadfc3eb782a480c8c2365c73d5a2bda' in v_definition)=0 THEN RAISE EXCEPTION 'Approved scope missing'; END IF;
- IF position('b9bebd0b06e541d6889224e6e9fb88a6' in v_definition)>0 THEN RAISE EXCEPTION 'Nate owner unexpectedly appears'; END IF;
+ SELECT enabled INTO STRICT v_gate
+ FROM vervfy_b2.account_deletion_gate WHERE singleton;
+ SELECT pg_catalog.pg_get_userbyid(p.proowner),p.prosecdef,
+        pg_catalog.has_function_privilege(
+          'b2_deletion_worker',
+          'vervfy_b2.claim_account_deletion_items(integer,integer)',
+          'EXECUTE'
+        ),
+        pg_catalog.has_function_privilege(
+          'app_runtime',
+          'vervfy_b2.claim_account_deletion_items(integer,integer)',
+          'EXECUTE'
+        ),
+        pg_catalog.pg_get_functiondef(p.oid)
+ INTO STRICT v_owner,v_security_definer,v_worker_execute,v_runtime_execute,v_definition
+ FROM pg_catalog.pg_proc p
+ JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
+ WHERE n.nspname='vervfy_b2'
+   AND p.proname='claim_account_deletion_items'
+   AND pg_catalog.pg_get_function_identity_arguments(p.oid)
+       ='p_limit integer, p_lease_seconds integer';
+
+ IF v_gate IS DISTINCT FROM true THEN
+   RAISE EXCEPTION 'Deletion gate changed unexpectedly';
+ END IF;
+ IF (v_owner,v_security_definer,v_worker_execute,v_runtime_execute)
+    IS DISTINCT FROM ('vervfy_b2_deletion_owner',true,true,false) THEN
+   RAISE EXCEPTION 'Claim function owner, security mode, or ACL changed';
+ END IF;
+ v_a_occurrences :=
+   (length(v_definition)-length(replace(
+     v_definition,'9db0e131461940ec9d3fc22654e13346',''
+   ))) / length('9db0e131461940ec9d3fc22654e13346');
+ v_c_occurrences :=
+   (length(v_definition)-length(replace(
+     v_definition,'eadfc3eb782a480c8c2365c73d5a2bda',''
+   ))) / length('eadfc3eb782a480c8c2365c73d5a2bda');
+ IF v_a_occurrences<>4 OR v_c_occurrences<>4 THEN
+   RAISE EXCEPTION 'Claim function does not contain exactly four A/C scope filters';
+ END IF;
+ IF position('e1e10fe3a5454774acfbc7d154ee1fb7' in v_definition)>0 THEN
+   RAISE EXCEPTION 'Excluded request B remains in claim function';
+ END IF;
+ IF position('b9bebd0b06e541d6889224e6e9fb88a6' in v_definition)>0 THEN
+   RAISE EXCEPTION 'Protected account appears in claim function';
+ END IF;
 END $verify$;
