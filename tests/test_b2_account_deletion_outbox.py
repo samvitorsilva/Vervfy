@@ -1001,10 +1001,10 @@ class B2DeletionItemScopedClaimsPostgresTests(unittest.TestCase):
                     ) VALUES
                       (:mixed_request,:pending_id,:pending_key,'version-pending',
                        1024,:digest,'audio/mpeg','ready','pending',0,
-                       pg_catalog.clock_timestamp()-interval '1 second',NULL),
+                       pg_catalog.clock_timestamp()-interval '1 second',NULL,NULL,NULL),
                       (:mixed_request,:held_id,:held_key,'version-held',
                        1024,:digest,'audio/mpeg','ready','held',3,
-                       pg_catalog.clock_timestamp(),'manual_review'),
+                       pg_catalog.clock_timestamp(),'manual_review',NULL,NULL),
                       (:mixed_request,:expired_id,:expired_key,'version-expired',
                        1024,:digest,'audio/mpeg','ready','leased',2,
                        pg_catalog.clock_timestamp()-interval '2 minutes','lease_expired',
@@ -1012,7 +1012,7 @@ class B2DeletionItemScopedClaimsPostgresTests(unittest.TestCase):
                        pg_catalog.clock_timestamp()-interval '1 minute'),
                       (:exhausted_request,:exhausted_id,:exhausted_key,'version-exhausted',
                        1024,:digest,'audio/mpeg','ready','retry',100,
-                       pg_catalog.clock_timestamp()-interval '1 second',NULL)
+                       pg_catalog.clock_timestamp()-interval '1 second',NULL,NULL,NULL)
                 """),
                 {
                     "mixed_request": mixed_request,
