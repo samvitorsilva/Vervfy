@@ -145,6 +145,7 @@ def upgrade():
         LANGUAGE plpgsql VOLATILE SECURITY DEFINER
         SET search_path=pg_catalog,pg_temp AS $b2$
         DECLARE gate_enabled boolean;
+                exhausted_request_id uuid;
         BEGIN
             IF p_limit IS NULL OR p_limit NOT BETWEEN 1 AND 50
                OR p_lease_seconds IS NULL OR p_lease_seconds NOT BETWEEN 30 AND 900 THEN
@@ -162,20 +163,32 @@ def upgrade():
 
             -- Exhausted work is held per item. It does not block other items
             -- belonging to the same request or other account requests.
-            UPDATE vervfy_b2.account_deletion_items i
-               SET status='held',
-                   lease_token=NULL,
-                   lease_expires_at=NULL,
-                   failure_code='manual_review',
-                   updated_at=pg_catalog.clock_timestamp()
-             WHERE i.attempt_count>=100
-               AND (
-                   i.status IN ('pending','retry')
-                   OR (
-                       i.status IN ('leased','deleting','verifying')
-                       AND i.lease_expires_at<=pg_catalog.clock_timestamp()
-                   )
-               );
+            -- Exhausted work is held per item, then each affected parent
+            -- is refreshed so its aggregate status cannot remain stale.
+            FOR exhausted_request_id IN
+                WITH exhausted AS (
+                    UPDATE vervfy_b2.account_deletion_items i
+                       SET status='held',
+                           lease_token=NULL,
+                           lease_expires_at=NULL,
+                           failure_code='manual_review',
+                           updated_at=pg_catalog.clock_timestamp()
+                     WHERE i.attempt_count>=100
+                       AND (
+                           i.status IN ('pending','retry')
+                           OR (
+                               i.status IN ('leased','deleting','verifying')
+                               AND i.lease_expires_at<=pg_catalog.clock_timestamp()
+                           )
+                       )
+                    RETURNING i.request_id
+                )
+                SELECT DISTINCT request_id FROM exhausted
+            LOOP
+                PERFORM vervfy_b2.refresh_account_deletion_request(
+                    exhausted_request_id
+                );
+            END LOOP;
 
             RETURN QUERY
             WITH candidates AS (
