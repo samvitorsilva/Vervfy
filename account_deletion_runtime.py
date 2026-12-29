@@ -185,12 +185,10 @@ class AccountDeletionRuntime:
             raise
         self._started = True
         if not resources:
-            log.info("Account-deletion storage processors remain disabled")
+            print("Account-deletion storage processors remain disabled", flush=True)
         else:
-            log.info(
-                "Account-deletion storage processors started: %s",
-                ",".join(resource["kind"] for resource in resources),
-            )
+            kinds = ",".join(resource["kind"] for resource in resources)
+            print(f"Account-deletion storage processors started: {kinds}", flush=True)
 
     def stop(self):
         if not self._started:
