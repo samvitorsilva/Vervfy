@@ -97,6 +97,8 @@ ALLOWED_EXTERNAL_HOSTS = {
     "21st.dev",
     "kokonutui.com",
     "schema.org",
+    # Explicit B2 account-authorization endpoint used by the scoped deletion preflight.
+    "api.backblazeb2.com",
     # Explicit B2 S3 endpoint. URL scheme and endpoint are pinned in b2_storage.py.
     "s3.us-east-005.backblazeb2.com",
 }
