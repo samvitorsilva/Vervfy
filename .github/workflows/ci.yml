@@ -76,6 +76,14 @@ jobs:
           python-version: "3.12"
       - run: sudo apt-get update && sudo apt-get install -y postgresql
       - run: python -m pip install --require-hashes -r requirements.lock -r requirements-test.lock -r requirements-b2.lock
+      - name: Verify B2 account-deletion outbox and PostgreSQL claim migrations
+        env:
+          DATABASE_URL: "sqlite:///:memory:"
+          VERVFY_SECRET_KEY: "isolated-phase2-test"
+          REDIS_URL: ""
+        run: |
+          export PATH="$(pg_config --bindir):$PATH"
+          python -m pytest -q tests/test_b2_account_deletion_outbox.py
       - name: Verify dormant B2, security, sessions, playback and atomic quotas
         env:
           DATABASE_URL: "sqlite:///:memory:"
