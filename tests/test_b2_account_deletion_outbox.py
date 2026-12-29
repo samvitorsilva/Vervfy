@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import os
 import threading
 import time
@@ -825,7 +826,43 @@ class B2DeletionItemScopedClaimsPostgresTests(unittest.TestCase):
         # is supplied by the preceding migration and then the revision marker
         # is advanced solely inside this disposable database.
         B2AccountDeletionOutboxPostgresTests.setUpClass.__func__(cls)
+        # Install the exact 0059 claim-function DDL in this disposable
+        # database without invoking 0059's production-only inventory preflight.
+        # This makes the fixture reject synthetic owners before 0060, rather
+        # than merely relabeling the unrestricted 0057 function as revision 0059.
+        migration_source = (
+            ROOT / "alembic/versions/0059_b2_deletion_claim_scope.py"
+        ).read_text()
+        migration_tree = ast.parse(migration_source)
+        claim_ddl = None
+        for node in ast.walk(migration_tree):
+            if not isinstance(node, ast.Call) or not node.args:
+                continue
+            argument = node.args[0]
+            if (
+                isinstance(argument, ast.Constant)
+                and isinstance(argument.value, str)
+                and "CREATE OR REPLACE FUNCTION vervfy_b2.claim_account_deletion_items"
+                in argument.value
+            ):
+                claim_ddl = argument.value
+                break
+        if claim_ddl is None:
+            raise AssertionError("Could not extract the exact 0059 claim-function DDL")
+
         with cls.engine.begin() as connection:
+            connection.exec_driver_sql(
+                "SET LOCAL ROLE vervfy_b2_deletion_owner"
+            )
+            connection.exec_driver_sql(claim_ddl)
+            connection.exec_driver_sql("RESET ROLE")
+            definition = connection.exec_driver_sql("""
+                SELECT pg_catalog.pg_get_functiondef(
+                    'vervfy_b2.claim_account_deletion_items(integer,integer)'::regprocedure
+                )
+            """).scalar_one()
+            if "9db0e131461940ec9d3fc22654e13346" not in definition:
+                raise AssertionError("0059 owner restriction was not installed")
             connection.exec_driver_sql(
                 "UPDATE public.alembic_version "
                 "SET version_num='0059_b2_deletion_claim_scope'"
@@ -853,6 +890,7 @@ class B2DeletionItemScopedClaimsPostgresTests(unittest.TestCase):
         mixed_request = uuid.uuid4()
         mixed_pending = uuid.uuid4()
         mixed_held = uuid.uuid4()
+        mixed_expired = uuid.uuid4()
         exhausted_request = uuid.uuid4()
         exhausted_item = uuid.uuid4()
 
@@ -883,6 +921,9 @@ class B2DeletionItemScopedClaimsPostgresTests(unittest.TestCase):
                       (:mixed_request,:held_id,:held_key,'version-held',
                        1024,:digest,'audio/mpeg','ready','held',3,
                        pg_catalog.clock_timestamp(),'manual_review'),
+                      (:mixed_request,:expired_id,:expired_key,'version-expired',
+                       1024,:digest,'audio/mpeg','ready','leased',2,
+                       pg_catalog.clock_timestamp()-interval '2 minutes','old_failure'),
                       (:exhausted_request,:exhausted_id,:exhausted_key,'version-exhausted',
                        1024,:digest,'audio/mpeg','ready','retry',100,
                        pg_catalog.clock_timestamp()-interval '1 second',NULL)
@@ -893,6 +934,8 @@ class B2DeletionItemScopedClaimsPostgresTests(unittest.TestCase):
                     "pending_key": f"media/{mixed_pending}",
                     "held_id": mixed_held,
                     "held_key": f"media/{mixed_held}",
+                    "expired_id": mixed_expired,
+                    "expired_key": f"media/{mixed_expired}",
                     "exhausted_request": exhausted_request,
                     "exhausted_id": exhausted_item,
                     "exhausted_key": f"media/{exhausted_item}",
@@ -914,7 +957,10 @@ class B2DeletionItemScopedClaimsPostgresTests(unittest.TestCase):
                 ).all()
             self.assertEqual(
                 [(row.request_id, row.object_id, row.attempt_count) for row in claimed],
-                [(mixed_request, mixed_pending, 1)],
+                [
+                    (mixed_request, mixed_pending, 1),
+                    (mixed_request, mixed_expired, 3),
+                ],
             )
 
             with self.engine.connect() as connection:
@@ -928,6 +974,9 @@ class B2DeletionItemScopedClaimsPostgresTests(unittest.TestCase):
                 by_id = {row.object_id: row for row in states}
                 self.assertEqual(by_id[mixed_pending].status, "leased")
                 self.assertEqual(by_id[mixed_held].status, "held")
+                self.assertEqual(by_id[mixed_expired].status, "leased")
+                self.assertEqual(by_id[mixed_expired].attempt_count, 3)
+                self.assertEqual(by_id[mixed_expired].failure_code, "lease_expired")
                 self.assertEqual(by_id[exhausted_item].status, "held")
                 self.assertEqual(by_id[exhausted_item].attempt_count, 100)
                 parents = dict(connection.execute(
