@@ -187,7 +187,7 @@ def upgrade():
                        )
                     RETURNING i.request_id
                 )
-                SELECT DISTINCT request_id FROM exhausted
+                SELECT DISTINCT exhausted.request_id FROM exhausted
             LOOP
                 PERFORM vervfy_b2.refresh_account_deletion_request(
                     exhausted_request_id
