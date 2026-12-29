@@ -11,6 +11,7 @@ import os
 import re
 import urllib.error
 import urllib.request
+import argparse
 import base64
 from uuid import UUID
 
@@ -20,10 +21,6 @@ from sqlalchemy.pool import NullPool
 from b2_storage import BUCKET, ENDPOINT, REGION
 from scripts.production_migration import load_target
 
-APPROVED_OWNERS = {
-    "9db0e131461940ec9d3fc22654e13346",
-    "eadfc3eb782a480c8c2365c73d5a2bda",
-}
 BUCKET_ID = "742cde134e212d41a22a0f1a"
 VERSION_RE = re.compile(r"[^\x00-\x20\x7f]{1,1024}\Z")
 
@@ -149,7 +146,12 @@ def _list_exact_key(client, object_key: str):
     return "pagination_limit", None
 
 
-def main():
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        description="Read-only inspection of all held B2 account-deletion items."
+    )
+    parser.parse_args(argv)
+
     if os.environ.get("VERVFY_B2_DELETION_WORKER_ENABLED", "0").strip() != "0":
         raise RuntimeError("Stop: B2 deletion worker must remain disabled")
     target = load_target()
@@ -186,11 +188,6 @@ def main():
                 transaction.rollback()
                 raise
 
-        if any(row["owner"] not in APPROVED_OWNERS for row in rows):
-            raise RuntimeError("Stop: held queue contains an owner outside the approved scope")
-        if len(rows) != 10:
-            raise RuntimeError(f"Stop: expected 10 held rows; found {len(rows)}")
-
         client = _authorized_deletion_key()
         counts = {}
         for row in rows:
@@ -218,7 +215,15 @@ def main():
         print("Read-only B2 held-item inspection")
         print("Database deletion gate: " + ("enabled" if gate else "closed") + " (read-only; unchanged)")
         print("Deletion worker: disabled (required local setting)")
-        print(f"Held ledger rows inspected: {len(rows)}")
+        print(f"All held ledger rows inspected: {len(rows)}")
+        print("Held items by source state and failure code:")
+        held_groups = {}
+        for row in rows:
+            group = (row["source_state"], row["failure_code"] or "(none)")
+            held_groups[group] = held_groups.get(group, 0) + 1
+        for (source_state, failure_code), count in sorted(held_groups.items()):
+            print(f"source_state={source_state}, failure_code={failure_code}: {count}")
+        print("B2 exact-key inspection results:")
         for reason, count in sorted(counts.items()):
             print(f"{reason}: {count}")
         print("No B2 objects or database rows were changed.")
