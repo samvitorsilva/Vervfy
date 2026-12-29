@@ -26,7 +26,7 @@ import test_staging_migrations as fixtures
 class B2AccountDeletionOutboxPostgresTests(unittest.TestCase):
     """Run 0057 as its intended login against an isolated PostgreSQL cluster."""
 
-    migration_target = "head"
+    migration_target = "0056_managed_storage_cleanup_gate"
     account_snapshot = staticmethod(fixtures.StagingPostgresTests.account_snapshot)
 
     @classmethod
