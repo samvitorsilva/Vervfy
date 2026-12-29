@@ -487,7 +487,7 @@ def test_migration_graph_is_additive():
     from alembic.script import ScriptDirectory
 
     graph = ScriptDirectory.from_config(Config("alembic.ini"))
-    assert graph.get_heads() == ["0058_storage_cleanup_api_permissions"]
+    assert graph.get_heads() == ["0060_b2_deletion_item_scoped_claims"]
     assert (
         graph.get_revision("0035_storage_providers").down_revision
         == "0034_storage_byte_reservations"
