@@ -853,6 +853,7 @@ class B2AccountDeletionOutboxPostgresTests(unittest.TestCase):
 class B2DeletionItemScopedClaimsPostgresTests(unittest.TestCase):
     """Exercise 0060 against a disposable 0059-shaped PostgreSQL database."""
 
+    migration_target = "0056_managed_storage_cleanup_gate"
     account_snapshot = staticmethod(fixtures.StagingPostgresTests.account_snapshot)
 
     @classmethod
