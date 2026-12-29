@@ -189,8 +189,8 @@ BEGIN
    (length(v_definition)-length(replace(
      v_definition,'eadfc3eb782a480c8c2365c73d5a2bda',''
    ))) / length('eadfc3eb782a480c8c2365c73d5a2bda');
- IF v_a_occurrences<>4 OR v_c_occurrences<>4 THEN
-   RAISE EXCEPTION 'Claim function does not contain exactly four A/C scope filters';
+ IF v_a_occurrences<>5 OR v_c_occurrences<>5 THEN
+   RAISE EXCEPTION 'Claim function does not contain exactly five A/C scope filters';
  END IF;
  IF position('e1e10fe3a5454774acfbc7d154ee1fb7' in v_definition)>0 THEN
    RAISE EXCEPTION 'Excluded request B remains in claim function';
