@@ -420,10 +420,8 @@ def check_database_connection(env: Mapping[str, str] | None = None):
     but deliberately skips B2 client creation and all deletion-gate/queue SQL.
     """
     values = dict(os.environ if env is None else env)
-    if values.get("VERVFY_B2_DELETION_WORKER_ENABLED", "0").strip() != "0":
-        raise WorkerConfigurationError(
-            "Database preflight requires the B2 deletion worker to remain disabled"
-        )
+    # Validate a copied environment as enabled; this does not change the
+    # process flag or start the worker.
     # The existing config loader also validates the dedicated B2 credential
     # settings. The override is local to this copied mapping; it does not alter
     # the process environment or start the worker.
@@ -457,10 +455,8 @@ def check_b2_credentials(env: Mapping[str, str] | None = None):
     create buckets, read object data, or perform any storage mutation.
     """
     values = dict(os.environ if env is None else env)
-    if values.get("VERVFY_B2_DELETION_WORKER_ENABLED", "0").strip() != "0":
-        raise WorkerConfigurationError(
-            "B2 credential preflight requires the deletion worker to remain disabled"
-        )
+    # Validate a copied environment as enabled; this does not change the
+    # process flag or start the worker.
     values["VERVFY_B2_DELETION_WORKER_ENABLED"] = "1"
     try:
         config = load_worker_config(values)
