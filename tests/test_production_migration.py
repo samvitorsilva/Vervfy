@@ -850,7 +850,7 @@ class ProductionAuthorizationTests(unittest.TestCase):
 
         self.assertEqual(
             ACCOUNT_DELETION_CLAIMS_START_REVISION,
-            "0058_storage_cleanup_api_permissions",
+            "0059_b2_deletion_claim_scope",
         )
         self.assertEqual(
             ACCOUNT_DELETION_CLAIMS_TARGET_REVISION,
