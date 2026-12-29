@@ -996,7 +996,8 @@ class B2DeletionItemScopedClaimsPostgresTests(unittest.TestCase):
                     INSERT INTO vervfy_b2.account_deletion_items(
                         request_id,object_id,object_key,provider_version_id,
                         size,digest,content_type,source_state,status,
-                        attempt_count,next_attempt_at,failure_code
+                        attempt_count,next_attempt_at,failure_code,
+                        lease_token,lease_expires_at
                     ) VALUES
                       (:mixed_request,:pending_id,:pending_key,'version-pending',
                        1024,:digest,'audio/mpeg','ready','pending',0,
@@ -1006,7 +1007,9 @@ class B2DeletionItemScopedClaimsPostgresTests(unittest.TestCase):
                        pg_catalog.clock_timestamp(),'manual_review'),
                       (:mixed_request,:expired_id,:expired_key,'version-expired',
                        1024,:digest,'audio/mpeg','ready','leased',2,
-                       pg_catalog.clock_timestamp()-interval '2 minutes','old_failure'),
+                       pg_catalog.clock_timestamp()-interval '2 minutes','lease_expired',
+                       :expired_token,
+                       pg_catalog.clock_timestamp()-interval '1 minute'),
                       (:exhausted_request,:exhausted_id,:exhausted_key,'version-exhausted',
                        1024,:digest,'audio/mpeg','ready','retry',100,
                        pg_catalog.clock_timestamp()-interval '1 second',NULL)
@@ -1019,6 +1022,7 @@ class B2DeletionItemScopedClaimsPostgresTests(unittest.TestCase):
                     "held_key": f"media/{mixed_held}",
                     "expired_id": mixed_expired,
                     "expired_key": f"media/{mixed_expired}",
+                    "expired_token": uuid.uuid4(),
                     "exhausted_request": exhausted_request,
                     "exhausted_id": exhausted_item,
                     "exhausted_key": f"media/{exhausted_item}",
