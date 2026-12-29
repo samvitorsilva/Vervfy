@@ -294,6 +294,20 @@ class B2DeletionTransportBoundaryTests(unittest.TestCase):
                     )
                 )
 
+    def test_allows_s3_bare_versions_subresource(self):
+        self.boundary.check_scope(
+            {"Bucket": BUCKET, "Prefix": self.item.object_key, "MaxKeys": 1000},
+            self.model("ListObjectVersions"),
+        )
+        self.boundary.begin_call(self.model("ListObjectVersions"))
+        self.boundary.before_send(
+            SimpleNamespace(
+                url=ENDPOINT + "/" + BUCKET + "?versions&prefix="
+                    + self.item.object_key + "&max-keys=1000",
+                method="GET",
+            )
+        )
+
     def test_rejects_final_url_with_wrong_listing_prefix(self):
         self.boundary.check_scope(
             {"Bucket": BUCKET, "Prefix": self.item.object_key, "MaxKeys": 1000},
