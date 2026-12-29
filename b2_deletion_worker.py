@@ -352,9 +352,15 @@ class B2AccountDeletionWorker:
                 if processed:
                     log.info("B2 deletion worker processed %d item(s)", processed)
             except SQLAlchemyError as exc:
+                original = getattr(exc, "orig", None)
+                sqlstate = (
+                    getattr(original, "sqlstate", None)
+                    or getattr(original, "pgcode", None)
+                )
                 log.warning(
-                    "B2 deletion worker database operation failed (%s)",
+                    "B2 deletion worker database operation failed (%s, SQLSTATE=%s)",
                     type(exc).__name__,
+                    sqlstate or "unavailable",
                 )
             except Exception as exc:  # noqa: BLE001 - keep worker alive without raw details
                 log.warning(
