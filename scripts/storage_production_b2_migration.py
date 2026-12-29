@@ -44,6 +44,8 @@ def validate_b2_migration_chain() -> None:
         "0053_upload_job_worker",
         "0054_b2_track_lookup_requires_live_track",
         "0055_listening_duration",
+        "0060_b2_deletion_item_scoped_claims",
+        "0059_b2_deletion_claim_scope",
         "0058_storage_cleanup_api_permissions",
         "0057_b2_account_deletion_outbox",
         "0056_managed_storage_cleanup_gate",
