@@ -811,3 +811,139 @@ class B2AccountDeletionOutboxPostgresTests(unittest.TestCase):
             self.connection.exec_driver_sql(
                 "SELECT * FROM vervfy_b2.claim_account_deletion_items(1,120)"
             )
+
+
+
+class B2DeletionItemScopedClaimsPostgresTests(unittest.TestCase):
+    """Exercise 0060 against a disposable 0059-shaped PostgreSQL database."""
+
+    @classmethod
+    def setUpClass(cls):
+        # Reuse the isolated 0057 role/schema fixture, but do not inherit its
+        # tests. 0059's production-only inventory preflight is intentionally
+        # not run against synthetic data; its schema/function security shape
+        # is supplied by the preceding migration and then the revision marker
+        # is advanced solely inside this disposable database.
+        B2AccountDeletionOutboxPostgresTests.setUpClass.__func__(cls)
+        with cls.engine.begin() as connection:
+            connection.exec_driver_sql(
+                "UPDATE public.alembic_version "
+                "SET version_num='0059_b2_deletion_claim_scope'"
+            )
+        migration_url = cls.url.set(
+            username="vervfy_prod_migrator"
+        ).render_as_string(hide_password=False)
+        with patch.dict(
+            os.environ,
+            {
+                "DATABASE_URL": migration_url,
+                "MIGRATION_DATABASE_URL": migration_url,
+            },
+        ):
+            command.upgrade(
+                Config(str(ROOT / "alembic.ini")),
+                "0060_b2_deletion_item_scoped_claims",
+            )
+        cls.worker_engine = sa.create_engine(
+            cls.url.set(username="b2_deletion_worker")
+        )
+        cls.addClassCleanup(cls.worker_engine.dispose)
+
+    def test_0060_claims_eligible_item_beside_held_item_and_refreshes_exhausted(self):
+        mixed_request = uuid.uuid4()
+        mixed_pending = uuid.uuid4()
+        mixed_held = uuid.uuid4()
+        exhausted_request = uuid.uuid4()
+        exhausted_item = uuid.uuid4()
+
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql("SET LOCAL ROLE vervfy_b2_deletion_owner")
+            connection.execute(
+                sa.text("""
+                    INSERT INTO vervfy_b2.account_deletion_requests(id,owner,status)
+                    VALUES
+                      (:mixed_request,'synthetic-mixed-owner','held'),
+                      (:exhausted_request,'synthetic-exhausted-owner','pending')
+                """),
+                {
+                    "mixed_request": mixed_request,
+                    "exhausted_request": exhausted_request,
+                },
+            )
+            connection.execute(
+                sa.text("""
+                    INSERT INTO vervfy_b2.account_deletion_items(
+                        request_id,object_id,object_key,provider_version_id,
+                        size,digest,content_type,source_state,status,
+                        attempt_count,next_attempt_at,failure_code
+                    ) VALUES
+                      (:mixed_request,:pending_id,:pending_key,'version-pending',
+                       1024,:digest,'audio/mpeg','ready','pending',0,
+                       pg_catalog.clock_timestamp()-interval '1 second',NULL),
+                      (:mixed_request,:held_id,:held_key,'version-held',
+                       1024,:digest,'audio/mpeg','ready','held',3,
+                       pg_catalog.clock_timestamp(),'manual_review'),
+                      (:exhausted_request,:exhausted_id,:exhausted_key,'version-exhausted',
+                       1024,:digest,'audio/mpeg','ready','retry',100,
+                       pg_catalog.clock_timestamp()-interval '1 second',NULL)
+                """),
+                {
+                    "mixed_request": mixed_request,
+                    "pending_id": mixed_pending,
+                    "pending_key": f"media/{mixed_pending}",
+                    "held_id": mixed_held,
+                    "held_key": f"media/{mixed_held}",
+                    "exhausted_request": exhausted_request,
+                    "exhausted_id": exhausted_item,
+                    "exhausted_key": f"media/{exhausted_item}",
+                    "digest": "a" * 64,
+                },
+            )
+
+        with self.migrator_engine.begin() as connection:
+            connection.exec_driver_sql(
+                "SELECT vervfy_b2.set_account_deletion_enabled(true)"
+            )
+        try:
+            with self.worker_engine.begin() as connection:
+                claimed = connection.execute(
+                    sa.text("""
+                        SELECT request_id,object_id,attempt_count
+                        FROM vervfy_b2.claim_account_deletion_items(10,120)
+                    """)
+                ).all()
+            self.assertEqual(
+                [(row.request_id, row.object_id, row.attempt_count) for row in claimed],
+                [(mixed_request, mixed_pending, 1)],
+            )
+
+            with self.engine.connect() as connection:
+                states = connection.execute(
+                    sa.text("""
+                        SELECT request_id,object_id,status,attempt_count
+                        FROM vervfy_b2.account_deletion_items
+                        ORDER BY request_id,object_id
+                    """)
+                ).all()
+                by_id = {row.object_id: row for row in states}
+                self.assertEqual(by_id[mixed_pending].status, "leased")
+                self.assertEqual(by_id[mixed_held].status, "held")
+                self.assertEqual(by_id[exhausted_item].status, "held")
+                self.assertEqual(by_id[exhausted_item].attempt_count, 100)
+                parents = dict(connection.execute(
+                    sa.text("""
+                        SELECT id,status FROM vervfy_b2.account_deletion_requests
+                        WHERE id IN (:mixed_request,:exhausted_request)
+                    """),
+                    {
+                        "mixed_request": mixed_request,
+                        "exhausted_request": exhausted_request,
+                    },
+                ).all())
+                self.assertEqual(parents[mixed_request], "processing")
+                self.assertEqual(parents[exhausted_request], "held")
+        finally:
+            with self.migrator_engine.begin() as connection:
+                connection.exec_driver_sql(
+                    "SELECT vervfy_b2.set_account_deletion_enabled(false)"
+                )
