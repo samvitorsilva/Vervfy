@@ -236,6 +236,22 @@ class B2AccountDeletionOutboxPostgresTests(unittest.TestCase):
                 raise AssertionError(f"Expected {CHAIN_HEAD}, got {revision}")
 
     def setUp(self):
+        # Some concurrency tests commit a real account deletion. Recreate the
+        # synthetic account through the privileged disposable fixture
+        # connection before each test so test order cannot leak account state.
+        with self.engine.begin() as bootstrap:
+            bootstrap.execute(
+                sa.text("""
+                    INSERT INTO public.users(
+                        id,username,username_key,password_hash,created_at
+                    )
+                    VALUES (
+                        'a','synthetic-a','synthetic-a',:password_hash,1
+                    )
+                    ON CONFLICT(id) DO NOTHING
+                """),
+                {"password_hash": self.passwords["a"][1]},
+            )
         self.connection = self.engine.connect()
         self.addCleanup(self.connection.close)
         self.transaction = self.connection.begin()
@@ -1059,7 +1075,7 @@ class B2DeletionItemScopedClaimsPostgresTests(unittest.TestCase):
             with self.engine.connect() as connection:
                 states = connection.execute(
                     sa.text("""
-                        SELECT request_id,object_id,status,attempt_count
+                        SELECT request_id,object_id,status,attempt_count,failure_code
                         FROM vervfy_b2.account_deletion_items
                         ORDER BY request_id,object_id
                     """)
