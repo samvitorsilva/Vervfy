@@ -89,8 +89,12 @@ def upgrade():
             "0060 found unexpected deletion-function ownership, security, or grants"
         )
 
-    # The dedicated owner retains the existing narrow SECURITY DEFINER boundary.
-    # CREATE OR REPLACE preserves the function ACL; no table grants are added.
+    # 0057 removed the owner's temporary schema CREATE privilege after
+    # installing the original functions. Re-provision it only for this
+    # reviewed replacement, then revoke it before the migration commits.
+    # The migration login is the schema owner and performs both privilege
+    # transitions; the SECURITY DEFINER owner receives no table grants.
+    op.execute(f"GRANT CREATE ON SCHEMA vervfy_b2 TO {OWNER}")
     op.execute(f"SET LOCAL ROLE {OWNER}")
 
     op.execute("""
@@ -249,6 +253,7 @@ def upgrade():
     """)
 
     op.execute("RESET ROLE")
+    op.execute(f"REVOKE CREATE ON SCHEMA vervfy_b2 FROM {OWNER}")
 
     verified = bind.execute(sa.text("""
         SELECT
