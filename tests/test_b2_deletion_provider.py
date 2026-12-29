@@ -86,6 +86,7 @@ class B2DeletionProviderTests(unittest.TestCase):
         )
         self.assertEqual(len(client.list_calls), 2)
         self.assertEqual(client.list_calls[0]["Prefix"], item.object_key)
+        self.assertEqual(client.list_calls[0]["EncodingType"], "url")
 
     def test_already_absent_is_verified_without_delete(self):
         item = target()
@@ -159,6 +160,8 @@ class B2DeletionProviderTests(unittest.TestCase):
         self.assertEqual(len(client.list_calls), 3)
         self.assertEqual(client.list_calls[1]["KeyMarker"], item.object_key)
         self.assertEqual(client.list_calls[1]["VersionIdMarker"], "page-marker")
+        self.assertEqual(client.list_calls[0]["EncodingType"], "url")
+        self.assertEqual(client.list_calls[1]["EncodingType"], "url")
 
     def test_incomplete_pagination_is_held(self):
         item = target()
