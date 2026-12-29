@@ -11,7 +11,6 @@ BEGIN
  END IF;
 END $preflight$;
 
-SET LOCAL ROLE vervfy_b2_deletion_owner;
 CREATE OR REPLACE FUNCTION vervfy_b2.claim_account_deletion_items(
  p_limit integer,p_lease_seconds integer
 ) RETURNS TABLE(
@@ -118,7 +117,11 @@ BEGIN
  )
  AND r.status='processing';
 END $b2$;
-RESET ROLE;
+-- The owner role deliberately has no persistent CREATE privilege on this schema.
+GRANT CREATE ON SCHEMA vervfy_b2 TO vervfy_b2_deletion_owner;
+ALTER FUNCTION vervfy_b2.claim_account_deletion_items(integer,integer)
+ OWNER TO vervfy_b2_deletion_owner;
+REVOKE CREATE ON SCHEMA vervfy_b2 FROM vervfy_b2_deletion_owner;
 
 DO $verify$
 DECLARE v_gate boolean; v_owner text; v_definition text;
