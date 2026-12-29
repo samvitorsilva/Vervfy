@@ -33,40 +33,41 @@ class AccountDeletionRuntime:
             raise RuntimeError("VERVFY_B2_DELETION_DB_PREFLIGHT must be exactly 0 or 1")
         try:
             if preflight == "1":
-                if os.environ.get("VERVFY_B2_DELETION_WORKER_ENABLED", "0").strip() != "0":
-                    raise RuntimeError(
-                        "B2 deletion DB preflight requires the deletion worker to remain disabled"
-                    )
-                print("B2 deletion database preflight: starting (worker remains disabled)", flush=True)
-                from b2_deletion_worker import check_database_connection
+                print("B2 deletion startup preflight: starting (database identity and B2 authorization only)", flush=True)
+                from b2_deletion_worker import check_database_connection, check_b2_credentials
 
+                preflight_errors = []
                 try:
                     check_database_connection()
                 except Exception as exc:  # noqa: BLE001 - never log connection details
+                    preflight_errors.append("database")
                     print(
-                        f"B2 deletion database preflight: FAILED ({type(exc).__name__}); worker remains disabled",
+                        f"B2 deletion database preflight: FAILED ({type(exc).__name__})",
                         flush=True,
                     )
                 else:
                     print(
-                        "B2 deletion database preflight: VERIFIED dedicated role and postgres database; worker remains disabled",
+                        "B2 deletion database preflight: VERIFIED dedicated role and postgres database",
                         flush=True,
                     )
                 print("B2 deletion credential preflight: starting (authorization only; no object access)", flush=True)
-                from b2_deletion_worker import check_b2_credentials
-
                 try:
                     check_b2_credentials()
                 except Exception as exc:  # noqa: BLE001 - errors are sanitized static diagnostics
+                    preflight_errors.append("credentials")
                     detail = str(exc) if type(exc).__name__ == "WorkerConfigurationError" else type(exc).__name__
                     print(
-                        f"B2 deletion credential preflight: FAILED ({detail}); worker remains disabled",
+                        f"B2 deletion credential preflight: FAILED ({detail})",
                         flush=True,
                     )
                 else:
                     print(
-                        "B2 deletion credential preflight: VERIFIED exact bucket, media/ prefix, listFiles and deleteFiles; worker remains disabled",
+                        "B2 deletion credential preflight: VERIFIED exact bucket, media/ prefix, listFiles and deleteFiles",
                         flush=True,
+                    )
+                if preflight_errors and os.environ.get("VERVFY_B2_DELETION_WORKER_ENABLED", "0").strip() == "1":
+                    raise RuntimeError(
+                        "B2 deletion startup preflight failed; worker will not start"
                     )
             else:
                 print("B2 deletion database preflight: skipped (flag is 0); no database checks were run", flush=True)
