@@ -216,15 +216,27 @@ class B2DeletionTransportBoundaryTests(unittest.TestCase):
 
     def test_allows_only_exact_key_version_listing(self):
         self.boundary.check_scope(
-            {"Bucket": BUCKET, "Prefix": self.item.object_key, "MaxKeys": 1000},
+            {"Bucket": BUCKET, "Prefix": self.item.object_key, "MaxKeys": 1000, "EncodingType": "url"},
             self.model("ListObjectVersions"),
         )
         self.boundary.begin_call(self.model("ListObjectVersions"))
         self.boundary.before_send(
             SimpleNamespace(url=ENDPOINT + "/" + BUCKET + "?versions&prefix="
-                    + self.item.object_key + "&max-keys=1000",
+                    + self.item.object_key + "&max-keys=1000&encoding-type=url",
                 method="GET")
         )
+
+    def test_rejects_unapproved_version_listing_encoding(self):
+        with self.assertRaises(B2Error):
+            self.boundary.check_scope(
+                {
+                    "Bucket": BUCKET,
+                    "Prefix": self.item.object_key,
+                    "MaxKeys": 1000,
+                    "EncodingType": "xml",
+                },
+                self.model("ListObjectVersions"),
+            )
 
     def test_rejects_bucket_wide_or_wrong_key_listing(self):
         for prefix in ("media/", "media/other", self.item.object_key + "/child"):
@@ -303,7 +315,7 @@ class B2DeletionTransportBoundaryTests(unittest.TestCase):
         with self.assertRaises(B2Error):
             self.boundary.before_send(
                 SimpleNamespace(
-                    url=ENDPOINT + "/" + BUCKET + "?versions=&prefix=media%2Fother&max-keys=1000",
+                    url=ENDPOINT + "/" + BUCKET + "?versions=&prefix=media%2Fother&max-keys=1000&encoding-type=url",
                     method="GET",
                 )
             )
