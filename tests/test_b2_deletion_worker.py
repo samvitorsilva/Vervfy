@@ -438,7 +438,7 @@ class WorkerProcessingTests(unittest.TestCase):
             if "hold_account_deletion_item" in statement
         )
         self.assertEqual(hold_call["failure_code"], "manual_review")
-        self.assertNotIn("mark_account_deletion_done", "\\n".join(
+        self.assertNotIn("mark_account_deletion_done", "\n".join(
             statement for statement, _ in engine.statements
         ))
 
