@@ -109,9 +109,6 @@ def upgrade():
         END
         $b2$
     """)
-    op.execute("RESET ROLE")
-    op.execute(f"REVOKE CREATE ON SCHEMA vervfy_b2 FROM {OWNER}")
-
     op.execute("""
         REVOKE ALL ON FUNCTION
           vervfy_b2.requeue_account_deletion_item(uuid,uuid) FROM PUBLIC
@@ -126,6 +123,8 @@ def upgrade():
           vervfy_b2.requeue_account_deletion_item(uuid,uuid)
           FROM b2_deletion_worker,app_runtime
     """)
+    op.execute("RESET ROLE")
+    op.execute(f"REVOKE CREATE ON SCHEMA vervfy_b2 FROM {OWNER}")
 
     verified = bind.execute(sa.text("""
         SELECT
