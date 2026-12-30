@@ -1848,5 +1848,7 @@ class B2DeletionClaimsPreflightTests(unittest.TestCase):
                 connection, production_runner.ACCOUNT_DELETION_CLAIMS_TARGET_REVISION
             )
         verify.assert_called_once_with(
-            connection, "0059_b2_deletion_claim_scope"
+            connection,
+            "0059_b2_deletion_claim_scope",
+            require_gate_closed=True,
         )
