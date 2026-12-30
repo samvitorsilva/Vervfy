@@ -27,9 +27,13 @@ class PopulatedRehearsalTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         original = command.upgrade
+        # Pin the shared PostgreSQL fixture to this rehearsal's declared
+        # baseline. Its default target advances through upload-job ACL
+        # hardening, which is intentionally beyond this rehearsal's start.
+        cls.migration_target = cls.start
 
         def baseline(config, revision, *args, **kwargs):
-            if revision == "head":
+            if revision == cls.start:
                 with cls.engine.begin() as c:
                     for actor, track in (("a", "embedded"), ("b", "track-b")):
                         c.execute(
@@ -42,7 +46,6 @@ class PopulatedRehearsalTests(unittest.TestCase):
                             ),
                             {"id": track, "a": actor},
                         )
-                revision = cls.start
             return original(config, revision, *args, **kwargs)
 
         with patch.object(command, "upgrade", baseline):
