@@ -17,6 +17,14 @@ export default function PrivacyPolicyContent() {
       </section>
 
       <section className="credits-source">
+        <h2>{t("Children and younger users")}</h2>
+        <p>
+          {t("Vervfy is available to users of all ages, subject to applicable legal requirements, but is not specifically designed for children. Vervfy does not currently perform age verification. Personal information is handled as described in this Privacy Policy and in accordance with applicable law. Where the law requires parent or legal guardian involvement or authorization, those requirements apply. A parent or legal guardian with a question or request about a child's personal information may contact the maintainer at")}{" "}
+          <a href="mailto:privacy@vervfy.com">privacy@vervfy.com</a>.
+        </p>
+      </section>
+
+      <section className="credits-source">
         <h2>{t("Information handled by the service")}</h2>
         <p>
           {t("Vervfy processes an internal account ID, username, password hash (not your password), optional email and its verification state, Google account identifier when Google sign-in is used, account creation time, profile and artist photos, uploaded audio and its filename and tags, cover images, lyrics you save, playlists, favorites, and listening history.")}
