@@ -82,13 +82,14 @@ def upgrade():
              WHERE request_id=p_request_id AND object_id=p_object_id
              FOR UPDATE;
 
-            IF v_source_state <> 'ready'
-               OR v_status <> 'held'
-               OR v_failure_code <> 'manual_review'
+            IF v_source_state IS DISTINCT FROM 'ready'
+               OR v_status IS DISTINCT FROM 'held'
+               OR v_failure_code IS DISTINCT FROM 'manual_review'
                OR v_version_id IS NULL
                OR v_version_id = 'null'
                OR length(v_version_id) NOT BETWEEN 1 AND 1024
-               OR v_object_key <> 'media/' || p_object_id::text
+               OR v_object_key IS DISTINCT FROM 'media/' || p_object_id::text
+               OR v_attempt_count IS NULL
                OR v_attempt_count >= 100 THEN
                 RAISE EXCEPTION 'B2 deletion item is not eligible for replay'
                     USING ERRCODE='55000';
@@ -140,8 +141,12 @@ def upgrade():
           pg_catalog.has_function_privilege(
             'app_runtime',p.oid,'EXECUTE'
           ),
-          pg_catalog.has_function_privilege(
-            'public',p.oid,'EXECUTE'
+          EXISTS (
+            SELECT 1
+            FROM pg_catalog.aclexplode(
+              COALESCE(p.proacl,pg_catalog.acldefault('f',p.proowner))
+            ) AS acl
+            WHERE acl.grantee=0 AND acl.privilege_type='EXECUTE'
           )
         FROM pg_catalog.pg_proc p
         WHERE p.oid=pg_catalog.to_regprocedure(
@@ -155,10 +160,13 @@ def upgrade():
     if verified is None or tuple(verified) != expected:
         raise RuntimeError("0061 B2 replay function security postflight failed")
 
-    if bind.execute(sa.text("""
+    op.execute(f"SET LOCAL ROLE {OWNER}")
+    gate_enabled = bind.execute(sa.text("""
         SELECT enabled FROM vervfy_b2.account_deletion_gate
         WHERE singleton
-    """)).scalar_one_or_none() is not True:
+    """)).scalar_one_or_none()
+    op.execute("RESET ROLE")
+    if gate_enabled is not True:
         raise RuntimeError("0061 unexpectedly found the B2 deletion gate disabled")
 
 
