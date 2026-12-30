@@ -18,7 +18,7 @@ export default function LegalDocument({
     month: "long",
     year: "numeric",
     timeZone: "UTC",
-  }).format(new Date("2026-11-13T00:00:00Z"));
+  }).format(new Date("2026-12-30T00:00:00Z"));
 
   return (
     <main className="credits-page">
@@ -26,9 +26,6 @@ export default function LegalDocument({
         <Link className="credits-back" href="/">← {t("Back to Vervfy")}</Link>
         <h1>{t(title)}</h1>
         <p className="legal-updated">{t("Last updated: {date}").replace("{date}", updatedDate)}</p>
-        <p className="legal-draft">
-          {t("This document describes the current implementation and is not a certification of legal compliance.")}
-        </p>
         {children}
         <SiteFooter />
       </article>
