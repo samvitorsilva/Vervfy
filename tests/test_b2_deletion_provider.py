@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import uuid
 import unittest
 from types import SimpleNamespace
@@ -357,7 +358,7 @@ class B2DeletionProviderTests(unittest.TestCase):
 
 class BotocoreDeletionTransportTests(unittest.TestCase):
     @unittest.skipUnless(
-        __import__("importlib").util.find_spec("boto3"),
+        importlib.util.find_spec("boto3"),
         "optional B2 SDK is not installed",
     )
     def test_real_botocore_list_versions_request_passes_boundary(self):
