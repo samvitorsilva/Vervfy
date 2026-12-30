@@ -262,7 +262,7 @@ class B2AccountDeletionWorker:
                 raise B2DeletionRetry("B2 absence was not verified")
         except B2DeletionHold as exc:
             reason_code = getattr(exc, "reason_code", "manual_review")
-            if reason_code not in B2DeletionHold.ALLOWED_REASON_CODES:
+            if not isinstance(reason_code, str) or reason_code not in B2DeletionHold.ALLOWED_REASON_CODES:
                 reason_code = "manual_review"
             self._call(
                 "SELECT vervfy_b2.hold_account_deletion_item("
