@@ -880,6 +880,40 @@ class ProductionAuthorizationTests(unittest.TestCase):
             ACCOUNT_DELETION_CLAIMS_TARGET_REVISION,
         )
 
+    def test_0061_held_item_replay_is_authorized_after_0060(self):
+        from scripts.production_migration import (
+            ACCOUNT_DELETION_CLAIMS_TARGET_REVISION,
+            ACCOUNT_DELETION_REPLAY_TARGET_REVISION,
+        )
+
+        self.assertEqual(
+            ACCOUNT_DELETION_REPLAY_TARGET_REVISION,
+            "0061_b2_deletion_held_item_replay",
+        )
+        with tempfile.TemporaryDirectory(prefix="vervfy-history-test-") as directory:
+            root = Path(directory)
+            copy_migration_snapshot(
+                production_runner.ROOT, root, ACCOUNT_DELETION_REPLAY_TARGET_REVISION
+            )
+            with patch.object(production_runner, "ROOT", root):
+                validate_migration_chain(ACCOUNT_DELETION_REPLAY_TARGET_REVISION)
+
+        args = production_runner._parser().parse_args(
+            [
+                "upgrade",
+                "--confirm-project-ref",
+                PRODUCTION_PROJECT_REF,
+                "--authorize-production-migration",
+                ACCOUNT_DELETION_REPLAY_TARGET_REVISION,
+                "--authorization-expires-at",
+                "2099-01-01T00:00:00Z",
+            ]
+        )
+        self.assertEqual(
+            args.authorize_production_migration,
+            ACCOUNT_DELETION_REPLAY_TARGET_REVISION,
+        )
+
     def test_authorization_accepts_only_the_exact_approved_target_revisions(self):
         check_args = production_runner._parser().parse_args(
             [
