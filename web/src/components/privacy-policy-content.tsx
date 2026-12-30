@@ -60,6 +60,21 @@ export default function PrivacyPolicyContent() {
                 ? "La integración de analítica de PostHog está habilitada en la versión de producción de Vervfy, pero solo envía eventos si la aceptas en las opciones de privacidad. Cuando la aceptas, Vervfy envía a PostHog EU Cloud eventos limitados de analítica del producto: categorías de páginas públicas y registros e inicios de sesión correctos. Estos eventos de cuenta utilizan un identificador seudónimo unidireccional, derivado en tu navegador del identificador interno de la cuenta. Así se puede contar la misma cuenta en distintos dispositivos sin enviar el identificador original. No enviamos nombres de usuario, correos electrónicos, contraseñas, títulos de canciones, nombres de archivos, letras ni contenido privado de la biblioteca. La captura automática de interacciones, los mapas de calor y las grabaciones de sesiones permanecen desactivados. No se envía ningún evento analítico antes de tu elección. PostHog puede procesar datos técnicos de conexión, como la dirección IP, al recibir solicitudes; no se han verificado los periodos de conservación del proveedor."
                 : "The PostHog analytics integration is enabled in Vervfy's production deployment, but it sends events only if you opt in through Privacy choices. When enabled by your choice, Vervfy sends limited product-analytics events to PostHog EU Cloud: public-page categories and successful sign-up and login events. Account events use a one-way pseudonymous identifier derived in your browser from the internal account ID, allowing the same account to be counted across devices without sending the raw ID. We do not send usernames, email addresses, passwords, track titles, filenames, lyrics, or private library content. Automatic interaction capture, heatmaps, and session recordings remain disabled. No analytics events are sent before you make a choice. PostHog may process technical connection data, such as IP address, when receiving requests; the provider’s retention periods have not been verified."}
         </p>
+        <p>
+          <button
+            type="button"
+            className="privacy-choice-link"
+            onClick={() => window.dispatchEvent(new Event("vervfy:open-privacy-choices"))}
+          >
+            {language === "pt-BR"
+              ? "Abrir opções de privacidade"
+              : language === "fr"
+                ? "Ouvrir les choix de confidentialité"
+                : language === "es"
+                  ? "Abrir opciones de privacidad"
+                  : "Open Privacy choices"}
+          </button>
+        </p>
       </section>
 
       <section className="credits-source">
