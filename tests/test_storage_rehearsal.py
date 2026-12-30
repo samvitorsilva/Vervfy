@@ -232,8 +232,22 @@ class PopulatedRehearsalTests(unittest.TestCase):
             # the disposable database's bootstrap connection instead.
             with cls.engine.begin() as c:
                 c.execute(
-                    sa.text("""INSERT INTO upload_jobs(id,user_id,filename,storage_path,status,attempts,cover_data,created_at)
-                    VALUES(:id,:a,'synthetic.mp3',:p,'pending',0,:cover,1)"""),
+                    sa.text(
+                        "SELECT set_config('app.current_user_id', :a, true)"
+                    ),
+                    {"a": actor},
+                )
+                c.execute(
+                    sa.text("""
+                        INSERT INTO upload_jobs(
+                            id, user_id, filename, storage_path,
+                            status, attempts, cover_data, created_at
+                        )
+                        VALUES(
+                            :id, :a, 'synthetic.mp3', :p,
+                            'pending', 0, :cover, 1
+                        )
+                    """),
                     {
                         "id": "job-" + actor,
                         "a": actor,
