@@ -415,6 +415,33 @@ class WorkerProcessingTests(unittest.TestCase):
             statement for statement, _ in engine.statements
         ))
 
+    def test_boundary_diagnostic_is_logged_but_persists_manual_review(self):
+        from b2_deletion_provider import B2DeletionHold
+
+        row = self.row()
+        engine = FakeEngine([row])
+        worker = B2AccountDeletionWorker(
+            engine,
+            FakeProvider(error=B2DeletionHold(
+                "boundary rejected request",
+                diagnostic_code="query_scope",
+            )),
+        )
+        with self.assertLogs("vervfy.b2_deletion_worker", level="WARNING") as captured:
+            worker.run_once()
+
+        self.assertIn("reason_code=manual_review", captured.output[0])
+        self.assertIn("boundary_check=query_scope", captured.output[0])
+        self.assertNotIn("boundary rejected request", captured.output[0])
+        hold_call = next(
+            params for statement, params in engine.statements
+            if "hold_account_deletion_item" in statement
+        )
+        self.assertEqual(hold_call["failure_code"], "manual_review")
+        self.assertNotIn("mark_account_deletion_done", "\\n".join(
+            statement for statement, _ in engine.statements
+        ))
+
     def test_unknown_hold_reason_falls_back_to_manual_review(self):
         from b2_deletion_provider import B2DeletionHold
 
