@@ -280,6 +280,29 @@ def test_storage_failure_is_logged_with_operation_without_provider_details(caplo
     assert "synthetic provider failure" not in record.getMessage()
 
 
+def test_upload_worker_does_not_log_database_lease_tokens(caplog):
+    claim = SimpleNamespace(
+        job_id="job-123",
+        status="processing",
+        lease_token="lease-secret",
+        processing_token="processing-secret",
+    )
+
+    with caplog.at_level(logging.INFO, logger="vervfy.upload_worker"):
+        upload_worker._log_claim(claim)
+
+    record = next(
+        record
+        for record in caplog.records
+        if record.name == "vervfy.upload_worker"
+        and record.event == "upload_job_claimed"
+    )
+    assert record.job_id == "job-123"
+    assert record.status == "processing"
+    assert "lease-secret" not in caplog.text
+    assert "processing-secret" not in caplog.text
+
+
 def test_worker_heartbeat_reports_poll_and_pool_health(caplog):
     with (
         patch.object(
