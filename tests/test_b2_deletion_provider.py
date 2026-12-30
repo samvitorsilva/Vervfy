@@ -144,7 +144,7 @@ class B2DeletionProviderTests(unittest.TestCase):
         ])
         with self.assertRaises(B2DeletionHold) as caught:
             B2DeletionProvider(client).delete_and_verify(item)
-        self.assertEqual(caught.exception.reason_code, "incomplete_listing")
+        self.assertEqual(caught.exception.reason_code, "unexpected_version")
         self.assertEqual(client.delete_calls, [])
 
     def test_complete_pagination_is_required(self):
@@ -171,8 +171,9 @@ class B2DeletionProviderTests(unittest.TestCase):
         client = FakeClient([
             listing(versions=[version(item)], truncated=True, next_key=None)
         ])
-        with self.assertRaises(B2DeletionHold):
+        with self.assertRaises(B2DeletionHold) as caught:
             B2DeletionProvider(client).delete_and_verify(item)
+        self.assertEqual(caught.exception.reason_code, "incomplete_listing")
         self.assertEqual(client.delete_calls, [])
 
     def test_provider_listing_failure_is_retryable(self):
