@@ -55,6 +55,7 @@ ACCOUNT_DELETION_PERMISSIONS_START_REVISION = ACCOUNT_DELETION_OUTBOX_TARGET_REV
 ACCOUNT_DELETION_TARGET_REVISION = "0058_storage_cleanup_api_permissions"
 ACCOUNT_DELETION_CLAIMS_START_REVISION = "0059_b2_deletion_claim_scope"
 ACCOUNT_DELETION_CLAIMS_TARGET_REVISION = "0060_b2_deletion_item_scoped_claims"
+ACCOUNT_DELETION_REPLAY_START_REVISION = ACCOUNT_DELETION_CLAIMS_TARGET_REVISION
 ACCOUNT_DELETION_REPLAY_TARGET_REVISION = "0061_b2_deletion_held_item_replay"
 WRITER_DRAIN_TARGETS = (
     UPLOAD_QUEUE_TARGET_REVISION,
@@ -1106,9 +1107,14 @@ def _check_b2_deletion_claims_preflight(
         "SELECT pg_catalog.pg_has_role(current_user,'vervfy_b2_deletion_owner','SET')"
     )).scalar_one():
         raise MigrationBlocked("Migration login cannot SET ROLE to B2 deletion owner")
+    expected_revision = (
+        ACCOUNT_DELETION_REPLAY_START_REVISION
+        if target_revision == ACCOUNT_DELETION_REPLAY_TARGET_REVISION
+        else ACCOUNT_DELETION_CLAIMS_START_REVISION
+    )
     _verify_b2_deletion_claim_function_security(
         connection,
-        ACCOUNT_DELETION_CLAIMS_START_REVISION,
+        expected_revision,
         require_gate_closed=(target_revision == ACCOUNT_DELETION_CLAIMS_TARGET_REVISION),
     )
 
