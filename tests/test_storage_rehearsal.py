@@ -227,6 +227,10 @@ class PopulatedRehearsalTests(unittest.TestCase):
                     VALUES(:a,'synthetic','user',:p)"""),
                     {"a": actor, "p": paths["artist-photo"]},
                 )
+            # upload_jobs is intentionally not writable by app_runtime after
+            # upload-worker ACL hardening. Seed this synthetic fixture row with
+            # the disposable database's bootstrap connection instead.
+            with cls.engine.begin() as c:
                 c.execute(
                     sa.text("""INSERT INTO upload_jobs(id,user_id,filename,storage_path,status,attempts,cover_data,created_at)
                     VALUES(:id,:a,'synthetic.mp3',:p,'pending',0,:cover,1)"""),
