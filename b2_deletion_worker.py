@@ -26,12 +26,11 @@ from sqlalchemy.pool import NullPool
 
 from b2_deletion_provider import (
     B2DeletionHold,
-    B2DeletionBoundaryError,
     B2DeletionProvider,
     B2DeletionRetry,
     B2DeletionTarget,
 )
-from b2_deletion_s3 import build_b2_deletion_transport
+from b2_deletion_s3 import B2DeletionBoundaryError, build_b2_deletion_transport
 from b2_storage import B2Error
 from scripts.production_migration import PRODUCTION_PROJECT_REF
 
