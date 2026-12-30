@@ -12,6 +12,7 @@ import uuid
 from dataclasses import dataclass
 
 from b2_storage import AUDIO_TYPES, BUCKET, MAX_OBJECT, PREFIX, B2Error
+from b2_deletion_s3 import B2DeletionBoundaryError
 
 
 class B2DeletionHold(B2Error):
@@ -25,11 +26,17 @@ class B2DeletionHold(B2Error):
         "manual_review",
     })
 
-    def __init__(self, message: str, *, reason_code: str = "manual_review"):
+    def __init__(self, message: str, *, reason_code: str = "manual_review", diagnostic_code: str | None = None):
         if not isinstance(reason_code, str) or reason_code not in self.ALLOWED_REASON_CODES:
             reason_code = "manual_review"
         super().__init__(message)
         self.reason_code = reason_code
+        self.diagnostic_code = (
+            diagnostic_code
+            if isinstance(diagnostic_code, str)
+            and diagnostic_code in B2DeletionBoundaryError.ALLOWED_DIAGNOSTIC_CODES
+            else None
+        )
 
 
 class B2DeletionRetry(B2Error):
@@ -137,6 +144,11 @@ class B2DeletionProvider:
                 params["VersionIdMarker"] = version_marker
             try:
                 response = self.client.list_object_versions(**params)
+            except B2DeletionBoundaryError as exc:
+                raise B2DeletionHold(
+                    "B2 version listing was blocked by the deletion boundary",
+                    diagnostic_code=exc.diagnostic_code,
+                ) from None
             except B2Error:
                 raise B2DeletionHold("B2 version listing was blocked by the deletion boundary") from None
             except Exception as exc:
@@ -217,6 +229,11 @@ class B2DeletionProvider:
                 Key=target.object_key,
                 VersionId=target.version_id,
             )
+        except B2DeletionBoundaryError as exc:
+            raise B2DeletionHold(
+                "B2 deletion was blocked by the deletion boundary",
+                diagnostic_code=exc.diagnostic_code,
+            ) from None
         except B2Error:
             raise B2DeletionHold("B2 deletion was blocked by the deletion boundary") from None
         except Exception as exc:
