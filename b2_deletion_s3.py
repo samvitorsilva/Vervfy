@@ -27,6 +27,24 @@ def _valid_version(value):
     )
 
 
+class B2DeletionBoundaryError(B2Error):
+    """A fixed, non-sensitive identifier for a rejected boundary check."""
+
+    ALLOWED_DIAGNOSTIC_CODES = frozenset({
+        "bucket_scope", "object_key_scope", "unexpected_parameters",
+        "listing_encoding", "listing_page_size", "pagination_marker",
+        "version_pin", "operation_scope", "url_path_scope",
+        "endpoint_method", "query_malformed", "query_scope",
+        "delete_key_scope", "send_count",
+    })
+
+    def __init__(self, diagnostic_code: str):
+        if not isinstance(diagnostic_code, str) or diagnostic_code not in self.ALLOWED_DIAGNOSTIC_CODES:
+            diagnostic_code = "operation_scope"
+        super().__init__("B2 deletion boundary rejected the request")
+        self.diagnostic_code = diagnostic_code
+
+
 def build_b2_deletion_transport(access_key_id: str, secret_access_key: str):
     """Build an explicit-credential client limited to exact-version deletion."""
     if not isinstance(access_key_id, str) or not access_key_id:
@@ -70,27 +88,27 @@ class B2DeletionS3Boundary:
 
     def check_scope(self, params, model, **kwargs):
         if params.get("Bucket") != BUCKET:
-            raise B2Error("B2 deletion bucket escape blocked")
+            raise B2DeletionBoundaryError("bucket_scope")
 
         if model.name == "ListObjectVersions":
             key = params.get("Prefix")
             if not isinstance(key, str) or _OBJECT_KEY.fullmatch(key) is None:
-                raise B2Error("B2 deletion requires one canonical object key")
+                raise B2DeletionBoundaryError("object_key_scope")
             if set(params) - {"Bucket", "Prefix", "MaxKeys", "KeyMarker", "VersionIdMarker", "EncodingType"}:
-                raise B2Error("Unexpected B2 version-list parameters")
+                raise B2DeletionBoundaryError("unexpected_parameters")
             if params.get("EncodingType") != "url":
-                raise B2Error("B2 version-list encoding type is not approved")
+                raise B2DeletionBoundaryError("listing_encoding")
             max_keys = params.get("MaxKeys", 1000)
             if type(max_keys) is not int or not 1 <= max_keys <= 1000:
-                raise B2Error("B2 version-list page size is outside the limit")
+                raise B2DeletionBoundaryError("listing_page_size")
             key_marker = params.get("KeyMarker")
             version_marker = params.get("VersionIdMarker")
             if key_marker is not None and (
                 key_marker != key or not _valid_version(version_marker)
             ):
-                raise B2Error("B2 pagination marker escaped the exact object key")
+                raise B2DeletionBoundaryError("pagination_marker")
             if key_marker is None and version_marker is not None:
-                raise B2Error("B2 version marker requires its exact key marker")
+                raise B2DeletionBoundaryError("pagination_marker")
             expected_query = [
                 ("versions", ""),
                 ("prefix", key),
@@ -114,15 +132,15 @@ class B2DeletionS3Boundary:
                 or _OBJECT_KEY.fullmatch(key) is None
                 or not _valid_version(version_id)
             ):
-                raise B2Error("B2 deletion requires one exact object version")
+                raise B2DeletionBoundaryError("version_pin")
             if set(params) - {"Bucket", "Key", "VersionId"}:
-                raise B2Error("Unexpected B2 deletion parameters")
+                raise B2DeletionBoundaryError("unexpected_parameters")
             self.state.expected_query = [("versionId", version_id)]
             self.state.expected_key = key
             self.state.expected_version = version_id
             return
 
-        raise B2Error("B2 deletion operation is blocked")
+        raise B2DeletionBoundaryError("operation_scope")
 
     def begin_call(self, model, **kwargs):
         if model.name not in {"ListObjectVersions", "DeleteObject"}:
@@ -141,14 +159,14 @@ class B2DeletionS3Boundary:
             expected_path = None
             expected_method = "DELETE"
         else:
-            raise B2Error("B2 deletion request has no approved operation")
+            raise B2DeletionBoundaryError("operation_scope")
 
         if operation == "DeleteObject":
             prefix = f"/{BUCKET}/{PREFIX}"
             if not path.startswith(prefix) or _OBJECT_KEY.fullmatch(path[len(f"/{BUCKET}/"):]) is None:
-                raise B2Error("B2 deletion URL escaped the exact media prefix")
+                raise B2DeletionBoundaryError("url_path_scope")
         elif path != expected_path:
-            raise B2Error("B2 version-list URL escaped the bucket endpoint")
+            raise B2DeletionBoundaryError("url_path_scope")
 
         if (
             f"{parts.scheme}://{parts.netloc}" != ENDPOINT
@@ -156,20 +174,20 @@ class B2DeletionS3Boundary:
             or parts.password
             or request.method != expected_method
         ):
-            raise B2Error("B2 deletion endpoint or HTTP method mismatch")
+            raise B2DeletionBoundaryError("endpoint_method")
 
         try:
             actual_query = sorted(
                 parse_qsl(parts.query, keep_blank_values=True)
             )
         except ValueError:
-            raise B2Error("B2 deletion request has a malformed query") from None
+            raise B2DeletionBoundaryError("query_malformed") from None
         if actual_query != getattr(self.state, "expected_query", None):
-            raise B2Error("B2 deletion request query differs from approved parameters")
+            raise B2DeletionBoundaryError("query_scope")
         if operation == "DeleteObject":
             if path != f"/{BUCKET}/{self.state.expected_key}":
-                raise B2Error("B2 deletion URL does not match the exact object key")
+                raise B2DeletionBoundaryError("delete_key_scope")
 
         self.state.sends = getattr(self.state, "sends", 0) + 1
         if self.state.sends != 1:
-            raise B2Error("B2 deletion retries and redirects are blocked")
+            raise B2DeletionBoundaryError("send_count")

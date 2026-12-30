@@ -30,7 +30,7 @@ from b2_deletion_provider import (
     B2DeletionRetry,
     B2DeletionTarget,
 )
-from b2_deletion_s3 import build_b2_deletion_transport
+from b2_deletion_s3 import B2DeletionBoundaryError, build_b2_deletion_transport
 from b2_storage import B2Error
 from scripts.production_migration import PRODUCTION_PROJECT_REF
 
@@ -271,10 +271,20 @@ class B2AccountDeletionWorker:
             )
             # Persist and log only an allowlisted code, never exception text,
             # provider responses, URLs, object metadata, or credentials.
-            log.warning(
-                "B2 deletion item held for manual review (reason_code=%s)",
-                reason_code,
-            )
+            diagnostic_code = getattr(exc, "diagnostic_code", None)
+            if not isinstance(diagnostic_code, str) or diagnostic_code not in B2DeletionBoundaryError.ALLOWED_DIAGNOSTIC_CODES:
+                diagnostic_code = None
+            if diagnostic_code is None:
+                log.warning(
+                    "B2 deletion item held for manual review (reason_code=%s)",
+                    reason_code,
+                )
+            else:
+                log.warning(
+                    "B2 deletion item held for manual review (reason_code=%s, boundary_check=%s)",
+                    reason_code,
+                    diagnostic_code,
+                )
             return
         except B2DeletionRetry:
             self._call(

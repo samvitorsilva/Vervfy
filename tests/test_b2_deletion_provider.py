@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import importlib.util
 import uuid
 import unittest
 from types import SimpleNamespace
+from urllib.parse import parse_qsl, urlsplit
 
 from b2_deletion_provider import (
     B2DeletionHold,
@@ -12,7 +14,7 @@ from b2_deletion_provider import (
     B2DeletionRetry,
     B2DeletionTarget,
 )
-from b2_deletion_s3 import B2DeletionS3Boundary
+from b2_deletion_s3 import B2DeletionBoundaryError, B2DeletionS3Boundary
 from b2_storage import BUCKET, ENDPOINT, B2Error
 
 
@@ -286,6 +288,27 @@ class B2DeletionProviderTests(unittest.TestCase):
                 with self.assertRaises(B2DeletionRetry):
                     B2DeletionProvider(client).delete_and_verify(item)
 
+    def test_boundary_diagnostic_survives_provider_translation(self):
+        item = target()
+        boundary_error = B2DeletionBoundaryError("query_scope")
+        client = FakeClient([boundary_error])
+        with self.assertRaises(B2DeletionHold) as caught:
+            B2DeletionProvider(client).delete_and_verify(item)
+        self.assertEqual(caught.exception.reason_code, "manual_review")
+        self.assertEqual(caught.exception.diagnostic_code, "query_scope")
+
+    def test_boundary_diagnostic_codes_are_fixed_and_type_safe(self):
+        for value, expected in (
+            ("query_scope", "query_scope"),
+            ("not-allowlisted", "operation_scope"),
+            ([], "operation_scope"),
+        ):
+            with self.subTest(value=value):
+                self.assertEqual(
+                    B2DeletionBoundaryError(value).diagnostic_code,
+                    expected,
+                )
+
     def test_b2_error_boundary_holds(self):
         item = target()
         list_client = FakeClient([B2Error("blocked")])
@@ -332,6 +355,50 @@ class B2DeletionProviderTests(unittest.TestCase):
                     item.size, item.digest, item.content_type
                 )
             )
+
+
+class BotocoreDeletionTransportTests(unittest.TestCase):
+    @unittest.skipUnless(
+        importlib.util.find_spec("boto3"),
+        "optional B2 SDK is not installed",
+    )
+    def test_real_botocore_list_versions_request_passes_boundary(self):
+        from b2_deletion_s3 import build_b2_deletion_transport
+
+        item = target()
+        client = build_b2_deletion_transport("synthetic-key-id", "synthetic-secret")
+        captured = {}
+
+        class StopBeforeNetwork(Exception):
+            pass
+
+        def capture_request(request, **kwargs):
+            captured["url"] = request.url
+            captured["method"] = request.method
+            raise StopBeforeNetwork()
+
+        client.meta.events.register("before-send.s3", capture_request)
+        with self.assertRaises(StopBeforeNetwork):
+            client.list_object_versions(
+                Bucket=BUCKET,
+                Prefix=item.object_key,
+                MaxKeys=1000,
+                EncodingType="url",
+            )
+
+        self.assertEqual(captured["method"], "GET")
+        parts = urlsplit(captured["url"])
+        self.assertEqual(parts.scheme + "://" + parts.netloc, ENDPOINT)
+        self.assertEqual(parts.path, "/" + BUCKET)
+        self.assertEqual(
+            sorted(parse_qsl(parts.query, keep_blank_values=True)),
+            sorted([
+                ("versions", ""),
+                ("prefix", item.object_key),
+                ("max-keys", "1000"),
+                ("encoding-type", "url"),
+            ]),
+        )
 
 
 class B2DeletionTransportBoundaryTests(unittest.TestCase):
