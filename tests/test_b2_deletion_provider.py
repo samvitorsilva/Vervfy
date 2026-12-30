@@ -6,6 +6,7 @@ import importlib.util
 import uuid
 import unittest
 from types import SimpleNamespace
+from urllib.parse import parse_qsl, urlsplit
 
 from b2_deletion_provider import (
     B2DeletionHold,
@@ -386,10 +387,17 @@ class BotocoreDeletionTransportTests(unittest.TestCase):
             )
 
         self.assertEqual(captured["method"], "GET")
+        parts = urlsplit(captured["url"])
+        self.assertEqual(parts.scheme + "://" + parts.netloc, ENDPOINT)
+        self.assertEqual(parts.path, "/" + BUCKET)
         self.assertEqual(
-            captured["url"],
-            ENDPOINT + "/" + BUCKET + "?versions=&prefix="
-            + item.object_key + "&max-keys=1000&encoding-type=url",
+            sorted(parse_qsl(parts.query, keep_blank_values=True)),
+            sorted([
+                ("versions", ""),
+                ("prefix", item.object_key),
+                ("max-keys", "1000"),
+                ("encoding-type", "url"),
+            ]),
         )
 
 
