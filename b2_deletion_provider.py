@@ -26,7 +26,7 @@ class B2DeletionHold(B2Error):
     })
 
     def __init__(self, message: str, *, reason_code: str = "manual_review"):
-        if reason_code not in self.ALLOWED_REASON_CODES:
+        if not isinstance(reason_code, str) or reason_code not in self.ALLOWED_REASON_CODES:
             reason_code = "manual_review"
         super().__init__(message)
         self.reason_code = reason_code
