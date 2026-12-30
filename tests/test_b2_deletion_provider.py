@@ -355,6 +355,43 @@ class B2DeletionProviderTests(unittest.TestCase):
             )
 
 
+class BotocoreDeletionTransportTests(unittest.TestCase):
+    @unittest.skipUnless(
+        __import__("importlib").util.find_spec("boto3"),
+        "optional B2 SDK is not installed",
+    )
+    def test_real_botocore_list_versions_request_passes_boundary(self):
+        from b2_deletion_s3 import build_b2_deletion_transport
+
+        item = target()
+        client = build_b2_deletion_transport("synthetic-key-id", "synthetic-secret")
+        captured = {}
+
+        class StopBeforeNetwork(Exception):
+            pass
+
+        def capture_request(request, **kwargs):
+            captured["url"] = request.url
+            captured["method"] = request.method
+            raise StopBeforeNetwork()
+
+        client.meta.events.register("before-send.s3", capture_request)
+        with self.assertRaises(StopBeforeNetwork):
+            client.list_object_versions(
+                Bucket=BUCKET,
+                Prefix=item.object_key,
+                MaxKeys=1000,
+                EncodingType="url",
+            )
+
+        self.assertEqual(captured["method"], "GET")
+        self.assertEqual(
+            captured["url"],
+            ENDPOINT + "/" + BUCKET + "?versions=&prefix="
+            + item.object_key + "&max-keys=1000&encoding-type=url",
+        )
+
+
 class B2DeletionTransportBoundaryTests(unittest.TestCase):
     def setUp(self):
         self.boundary = B2DeletionS3Boundary()
