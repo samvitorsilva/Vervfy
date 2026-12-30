@@ -77,6 +77,12 @@ export default function AnalyticsConsent() {
   }, []);
 
   useEffect(() => {
+    const openChoices = () => setOpen(true);
+    window.addEventListener("vervfy:open-privacy-choices", openChoices);
+    return () => window.removeEventListener("vervfy:open-privacy-choices", openChoices);
+  }, []);
+
+  useEffect(() => {
     if (choice !== "accepted") return;
     if (new URLSearchParams(window.location.search).has("vervfy_auth")) return;
     const page = publicPage(pathname);
@@ -159,16 +165,6 @@ export default function AnalyticsConsent() {
 
   return (
     <>
-      {consentLoaded && choice === null && (
-        <button
-          type="button"
-          className="analytics-privacy-trigger"
-          onClick={() => setOpen(true)}
-          aria-haspopup="dialog"
-        >
-          {labels.manage}
-        </button>
-      )}
       {open && (
         <div className="analytics-consent-backdrop">
           <section
