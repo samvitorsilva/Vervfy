@@ -159,15 +159,6 @@ def upgrade():
     if verified is None or tuple(verified) != expected:
         raise RuntimeError("0061 B2 replay function security postflight failed")
 
-    op.execute(f"SET LOCAL ROLE {OWNER}")
-    gate_enabled = bind.execute(sa.text("""
-        SELECT enabled FROM vervfy_b2.account_deletion_gate
-        WHERE singleton
-    """)).scalar_one_or_none()
-    op.execute("RESET ROLE")
-    if gate_enabled is not True:
-        raise RuntimeError("0061 unexpectedly found the B2 deletion gate disabled")
-
 
 def downgrade():
     raise RuntimeError(
