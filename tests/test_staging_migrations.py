@@ -26,7 +26,7 @@ from alembic import command
 
 ROOT = Path(__file__).resolve().parents[1]
 HEAD = "0053_upload_job_worker"
-CHAIN_HEAD = "0060_b2_deletion_item_scoped_claims"
+CHAIN_HEAD = "0061_b2_deletion_held_item_replay"
 POSTGRES_TEST_PORT = 55432
 PRE_ACCOUNT_MIGRATION_HEAD = "0020_playlist_last_played"
 ACCOUNT_TABLES = {
