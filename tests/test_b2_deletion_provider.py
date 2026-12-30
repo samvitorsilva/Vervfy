@@ -119,8 +119,9 @@ class B2DeletionProviderTests(unittest.TestCase):
                 version(item, version_id="unexpected-version"),
             ])
         ])
-        with self.assertRaises(B2DeletionHold):
+        with self.assertRaises(B2DeletionHold) as caught:
             B2DeletionProvider(client).delete_and_verify(item)
+        self.assertEqual(caught.exception.reason_code, "unexpected_version")
         self.assertEqual(client.delete_calls, [])
 
     def test_wrong_version_or_size_is_held(self):
@@ -131,8 +132,9 @@ class B2DeletionProviderTests(unittest.TestCase):
         ):
             with self.subTest(row=row):
                 client = FakeClient([listing(versions=[row])])
-                with self.assertRaises(B2DeletionHold):
+                with self.assertRaises(B2DeletionHold) as caught:
                     B2DeletionProvider(client).delete_and_verify(item)
+                self.assertEqual(caught.exception.reason_code, "unexpected_version")
                 self.assertEqual(client.delete_calls, [])
 
     def test_delete_marker_is_held(self):
@@ -140,8 +142,9 @@ class B2DeletionProviderTests(unittest.TestCase):
         client = FakeClient([
             listing(markers=[{"Key": item.object_key, "VersionId": "marker-1"}])
         ])
-        with self.assertRaises(B2DeletionHold):
+        with self.assertRaises(B2DeletionHold) as caught:
             B2DeletionProvider(client).delete_and_verify(item)
+        self.assertEqual(caught.exception.reason_code, "incomplete_listing")
         self.assertEqual(client.delete_calls, [])
 
     def test_complete_pagination_is_required(self):
