@@ -113,7 +113,10 @@ class B2DeletionProvider:
             "InvalidArgument",
             "MalformedXML",
         }
-        return status in ({400, 401, 403, 404} if include_not_found else {400, 401, 403}) or code in permanent_codes
+        return (
+            status in ({400, 401, 403, 404} if include_not_found else {400, 401, 403})
+            or (isinstance(code, str) and code in permanent_codes)
+        )
 
     def _list_all_versions(self, target: B2DeletionTarget):
         versions = []

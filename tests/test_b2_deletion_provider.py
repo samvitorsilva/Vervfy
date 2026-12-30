@@ -72,6 +72,16 @@ class FakeClient:
         return self.delete_result
 
 
+class ProviderError(Exception):
+    def __init__(self, status=None, code=None):
+        super().__init__("synthetic provider error")
+        self.response = {}
+        if status is not None:
+            self.response["ResponseMetadata"] = {"HTTPStatusCode": status}
+        if code is not None:
+            self.response["Error"] = {"Code": code}
+
+
 class B2DeletionProviderTests(unittest.TestCase):
     def test_exact_version_is_deleted_and_absence_is_rechecked(self):
         item = target()
@@ -181,6 +191,117 @@ class B2DeletionProviderTests(unittest.TestCase):
         client = FakeClient([TimeoutError("synthetic timeout")])
         with self.assertRaises(B2DeletionRetry):
             B2DeletionProvider(client).delete_and_verify(item)
+
+    def test_permanent_listing_error_is_held(self):
+        item = target()
+        for err in (
+            ProviderError(status=400),
+            ProviderError(status=401),
+            ProviderError(status=403),
+            ProviderError(status=404),
+            ProviderError(status=500, code="AccessDenied"),
+            ProviderError(code="NoSuchBucket"),
+        ):
+            with self.subTest(err=err.response):
+                client = FakeClient([err])
+                with self.assertRaises(B2DeletionHold) as caught:
+                    B2DeletionProvider(client).delete_and_verify(item)
+                self.assertEqual(caught.exception.reason_code, "provider_rejected")
+                self.assertEqual(client.delete_calls, [])
+
+    def test_permanent_delete_error_reconciles_before_holding(self):
+        item = target()
+        for err in (
+            ProviderError(status=403),
+            ProviderError(status=500, code="AccessDenied"),
+            ProviderError(code="InvalidArgument"),
+        ):
+            with self.subTest(err=err.response, absent=True):
+                client = FakeClient(
+                    [listing(versions=[version(item)]), listing()],
+                    delete_error=err,
+                )
+                self.assertTrue(B2DeletionProvider(client).delete_and_verify(item))
+
+            with self.subTest(err=err.response, absent=False):
+                client = FakeClient(
+                    [listing(versions=[version(item)]), listing(versions=[version(item)])],
+                    delete_error=err,
+                )
+                with self.assertRaises(B2DeletionHold) as caught:
+                    B2DeletionProvider(client).delete_and_verify(item)
+                self.assertEqual(caught.exception.reason_code, "provider_rejected")
+
+    def test_bare_404_delete_error_reconciles_or_retries(self):
+        item = target()
+        client_absent = FakeClient(
+            [listing(versions=[version(item)]), listing()],
+            delete_error=ProviderError(status=404),
+        )
+        self.assertTrue(B2DeletionProvider(client_absent).delete_and_verify(item))
+
+        client_present = FakeClient(
+            [listing(versions=[version(item)]), listing(versions=[version(item)])],
+            delete_error=ProviderError(status=404),
+        )
+        with self.assertRaises(B2DeletionRetry):
+            B2DeletionProvider(client_present).delete_and_verify(item)
+
+    def test_permanent_http_delete_response_reconciles_before_holding(self):
+        item = target()
+        for status in (400, 401, 403):
+            with self.subTest(status=status, absent=True):
+                client = FakeClient(
+                    [listing(versions=[version(item)]), listing()],
+                    delete_result={"ResponseMetadata": {"HTTPStatusCode": status}},
+                )
+                self.assertTrue(B2DeletionProvider(client).delete_and_verify(item))
+
+            with self.subTest(status=status, absent=False):
+                client = FakeClient(
+                    [listing(versions=[version(item)]), listing(versions=[version(item)])],
+                    delete_result={"ResponseMetadata": {"HTTPStatusCode": status}},
+                )
+                with self.assertRaises(B2DeletionHold) as caught:
+                    B2DeletionProvider(client).delete_and_verify(item)
+                self.assertEqual(caught.exception.reason_code, "provider_rejected")
+
+    def test_transient_and_unhashable_provider_errors_retry(self):
+        item = target()
+        for err in (
+            ProviderError(status=429, code="SlowDown"),
+            ProviderError(status=503, code=["AccessDenied"]),
+            ProviderError(status=500, code={"Code": "AccessDenied"}),
+        ):
+            with self.subTest(op="list", err=err.response):
+                client = FakeClient([err])
+                with self.assertRaises(B2DeletionRetry):
+                    B2DeletionProvider(client).delete_and_verify(item)
+
+            with self.subTest(op="delete", err=err.response):
+                client = FakeClient(
+                    [listing(versions=[version(item)]), listing(versions=[version(item)])],
+                    delete_error=err,
+                )
+                with self.assertRaises(B2DeletionRetry):
+                    B2DeletionProvider(client).delete_and_verify(item)
+
+    def test_b2_error_boundary_holds(self):
+        item = target()
+        list_client = FakeClient([B2Error("blocked")])
+        with self.assertRaises(B2DeletionHold) as caught:
+            B2DeletionProvider(list_client).delete_and_verify(item)
+        self.assertEqual(caught.exception.reason_code, "manual_review")
+        self.assertEqual(list_client.delete_calls, [])
+
+        delete_client = FakeClient(
+            [listing(versions=[version(item)])],
+            delete_error=B2Error("blocked"),
+        )
+        with self.assertRaises(B2DeletionHold) as caught:
+            B2DeletionProvider(delete_client).delete_and_verify(item)
+        self.assertEqual(caught.exception.reason_code, "manual_review")
+        self.assertEqual(len(delete_client.list_calls), 1)
 
     def test_delete_marker_response_is_held(self):
         item = target()
