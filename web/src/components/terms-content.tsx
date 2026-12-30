@@ -12,7 +12,7 @@ export default function TermsContent() {
       <section className="credits-source">
         <h2>{t("Operator and privacy")}</h2>
         <p>
-          {t("Vervfy is an independent project operated by an individual maintainer. Questions about these terms can be sent to")}{" "}
+          {t("Vervfy is an independently operated service based in Brazil. Questions about these Terms can be sent to Vervfy at")}{" "}
           <a href="mailto:privacy@vervfy.com">privacy@vervfy.com</a>.
         </p>
         <p>
@@ -33,7 +33,7 @@ export default function TermsContent() {
           {t("You may use Vervfy only where permitted by applicable law. If you are under the age at which you can legally accept these Terms independently, you must have the involvement or authorization of a parent or legal guardian where required by applicable law. Vervfy does not currently perform age verification. Provide accurate account information and protect your sign-in details. The service supports username/password accounts and Google sign-in. Email is optional for password accounts and is not used to sign in; password recovery is available for eligible password accounts with an email address. Related verification and recovery messages are sent by email. Google-only accounts cannot use password recovery unless they add a password.")}
         </p>
         <p>
-          {t("Google-only accounts must add a password before unlinking Google. You are responsible for activity carried out through your account. Sensitive actions may require your current password or a fresh Google sign-in. You may delete your account in account settings. The deletion flow attempts to invalidate sessions, removes primary account records, and records storage-cleanup obligations. It does not confirm physical deletion of uploaded audio from Backblaze B2 or other stored objects, guarantee removal from provider backups or logs, or remove offline copies from every device. See the Privacy Policy.")}
+          {t("Google-only accounts must add a password before unlinking Google. You are responsible for activity carried out through your account. Sensitive actions may require your current password or a fresh Google sign-in. You may delete your account in account settings. The deletion flow attempts to invalidate sessions, removes primary account records, and records storage-cleanup obligations. The B2 deletion processor is enabled in the current production configuration, while the separate Supabase physical-storage cleanup processor is currently disabled. This does not guarantee immediate removal of every object, provider backup, or log, or removal of offline copies from every device. See the Privacy Policy.")}
         </p>
       </section>
 
