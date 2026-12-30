@@ -55,6 +55,8 @@ ACCOUNT_DELETION_PERMISSIONS_START_REVISION = ACCOUNT_DELETION_OUTBOX_TARGET_REV
 ACCOUNT_DELETION_TARGET_REVISION = "0058_storage_cleanup_api_permissions"
 ACCOUNT_DELETION_CLAIMS_START_REVISION = "0059_b2_deletion_claim_scope"
 ACCOUNT_DELETION_CLAIMS_TARGET_REVISION = "0060_b2_deletion_item_scoped_claims"
+ACCOUNT_DELETION_REPLAY_START_REVISION = ACCOUNT_DELETION_CLAIMS_TARGET_REVISION
+ACCOUNT_DELETION_REPLAY_TARGET_REVISION = "0061_b2_deletion_held_item_replay"
 WRITER_DRAIN_TARGETS = (
     UPLOAD_QUEUE_TARGET_REVISION,
     UPLOAD_RECOVERY_TARGET_REVISION,
@@ -74,6 +76,7 @@ AUTHORIZATIONS = (
     ACCOUNT_DELETION_OUTBOX_TARGET_REVISION,
     ACCOUNT_DELETION_TARGET_REVISION,
     ACCOUNT_DELETION_CLAIMS_TARGET_REVISION,
+    ACCOUNT_DELETION_REPLAY_TARGET_REVISION,
 )
 AUTHORIZATION = TARGET_REVISION
 AUTHORIZATION_TTL = timedelta(minutes=15)
@@ -92,6 +95,7 @@ EXPECTED_MIGRATION_COUNTS = {
     ACCOUNT_DELETION_TARGET_REVISION: 58,
     "0059_b2_deletion_claim_scope": 59,
     ACCOUNT_DELETION_CLAIMS_TARGET_REVISION: 60,
+    ACCOUNT_DELETION_REPLAY_TARGET_REVISION: 61,
 }
 STAGING_PROJECT_REF = "xgqvwqogdtktgfuubzwk"
 PRODUCTION_PROJECT_REF = "llxmskxxchpmeavorusj"
@@ -285,6 +289,7 @@ def validate_migration_chain(target_revision: str = TARGET_REVISION) -> None:
             "0057_b2_account_deletion_outbox",
             "0058_storage_cleanup_api_permissions",
             ACCOUNT_DELETION_CLAIMS_TARGET_REVISION,
+            ACCOUNT_DELETION_REPLAY_TARGET_REVISION,
         ),
         FOLLOWUP_TARGET_REVISION: (
             FOLLOWUP_TARGET_REVISION,
@@ -299,6 +304,7 @@ def validate_migration_chain(target_revision: str = TARGET_REVISION) -> None:
             "0057_b2_account_deletion_outbox",
             "0058_storage_cleanup_api_permissions",
             ACCOUNT_DELETION_CLAIMS_TARGET_REVISION,
+            ACCOUNT_DELETION_REPLAY_TARGET_REVISION,
         ),
         UPLOAD_QUEUE_TARGET_REVISION: (
             UPLOAD_QUEUE_TARGET_REVISION,
@@ -312,6 +318,7 @@ def validate_migration_chain(target_revision: str = TARGET_REVISION) -> None:
             "0057_b2_account_deletion_outbox",
             "0058_storage_cleanup_api_permissions",
             ACCOUNT_DELETION_CLAIMS_TARGET_REVISION,
+            ACCOUNT_DELETION_REPLAY_TARGET_REVISION,
         ),
         UPLOAD_RECOVERY_TARGET_REVISION: (
             UPLOAD_RECOVERY_TARGET_REVISION,
@@ -323,6 +330,7 @@ def validate_migration_chain(target_revision: str = TARGET_REVISION) -> None:
             "0057_b2_account_deletion_outbox",
             "0058_storage_cleanup_api_permissions",
             ACCOUNT_DELETION_CLAIMS_TARGET_REVISION,
+            ACCOUNT_DELETION_REPLAY_TARGET_REVISION,
         ),
         UPLOAD_ACCESS_TARGET_REVISION: (
             UPLOAD_ACCESS_TARGET_REVISION,
@@ -333,6 +341,7 @@ def validate_migration_chain(target_revision: str = TARGET_REVISION) -> None:
             "0057_b2_account_deletion_outbox",
             "0058_storage_cleanup_api_permissions",
             ACCOUNT_DELETION_CLAIMS_TARGET_REVISION,
+            ACCOUNT_DELETION_REPLAY_TARGET_REVISION,
         ),
         UPLOAD_WORKER_ACCESS_TARGET_REVISION: (
             UPLOAD_WORKER_ACCESS_TARGET_REVISION,
@@ -342,6 +351,7 @@ def validate_migration_chain(target_revision: str = TARGET_REVISION) -> None:
             "0057_b2_account_deletion_outbox",
             "0058_storage_cleanup_api_permissions",
             ACCOUNT_DELETION_CLAIMS_TARGET_REVISION,
+            ACCOUNT_DELETION_REPLAY_TARGET_REVISION,
         ),
         TRACK_LOOKUP_TARGET_REVISION: (
             TRACK_LOOKUP_TARGET_REVISION,
@@ -350,6 +360,7 @@ def validate_migration_chain(target_revision: str = TARGET_REVISION) -> None:
             "0057_b2_account_deletion_outbox",
             "0058_storage_cleanup_api_permissions",
             ACCOUNT_DELETION_CLAIMS_TARGET_REVISION,
+            ACCOUNT_DELETION_REPLAY_TARGET_REVISION,
         ),
         LISTENING_DURATION_TARGET_REVISION: (
             LISTENING_DURATION_TARGET_REVISION,
@@ -357,23 +368,33 @@ def validate_migration_chain(target_revision: str = TARGET_REVISION) -> None:
             "0057_b2_account_deletion_outbox",
             "0058_storage_cleanup_api_permissions",
             ACCOUNT_DELETION_CLAIMS_TARGET_REVISION,
+            ACCOUNT_DELETION_REPLAY_TARGET_REVISION,
         ),
         CLEANUP_GATE_TARGET_REVISION: (
             CLEANUP_GATE_TARGET_REVISION,
             "0057_b2_account_deletion_outbox",
             "0058_storage_cleanup_api_permissions",
             ACCOUNT_DELETION_CLAIMS_TARGET_REVISION,
+            ACCOUNT_DELETION_REPLAY_TARGET_REVISION,
         ),
         ACCOUNT_DELETION_OUTBOX_TARGET_REVISION: (
             ACCOUNT_DELETION_OUTBOX_TARGET_REVISION,
             ACCOUNT_DELETION_TARGET_REVISION,
             ACCOUNT_DELETION_CLAIMS_TARGET_REVISION,
+            ACCOUNT_DELETION_REPLAY_TARGET_REVISION,
         ),
         ACCOUNT_DELETION_TARGET_REVISION: (
             ACCOUNT_DELETION_TARGET_REVISION,
             ACCOUNT_DELETION_CLAIMS_TARGET_REVISION,
+            ACCOUNT_DELETION_REPLAY_TARGET_REVISION,
         ),
-        ACCOUNT_DELETION_CLAIMS_TARGET_REVISION: (ACCOUNT_DELETION_CLAIMS_TARGET_REVISION,),
+        ACCOUNT_DELETION_CLAIMS_TARGET_REVISION: (
+            ACCOUNT_DELETION_CLAIMS_TARGET_REVISION,
+            ACCOUNT_DELETION_REPLAY_TARGET_REVISION,
+        ),
+        ACCOUNT_DELETION_REPLAY_TARGET_REVISION: (
+            ACCOUNT_DELETION_REPLAY_TARGET_REVISION,
+        ),
     }[target_revision]
     expected_count = EXPECTED_MIGRATION_COUNTS.get(repository_head)
     if (
@@ -407,6 +428,7 @@ def validate_migration_chain(target_revision: str = TARGET_REVISION) -> None:
         ACCOUNT_DELETION_OUTBOX_TARGET_REVISION: ACCOUNT_DELETION_START_REVISION,
         ACCOUNT_DELETION_TARGET_REVISION: ACCOUNT_DELETION_PERMISSIONS_START_REVISION,
         ACCOUNT_DELETION_CLAIMS_TARGET_REVISION: ACCOUNT_DELETION_CLAIMS_START_REVISION,
+        ACCOUNT_DELETION_REPLAY_TARGET_REVISION: ACCOUNT_DELETION_CLAIMS_TARGET_REVISION,
     }[target_revision]
     if target.down_revision != expected_parent:
         raise MigrationBlocked("Production migration target has an unexpected parent")
@@ -1024,7 +1046,10 @@ def _verify_b2_account_deletion_outbox_postflight(
 
 
 def _verify_b2_deletion_claim_function_security(
-    connection: Connection, expected_revision: str
+    connection: Connection,
+    expected_revision: str,
+    *,
+    require_gate_closed: bool = True,
 ) -> None:
     revision = connection.execute(
         text("SELECT version_num FROM public.alembic_version")
@@ -1032,13 +1057,14 @@ def _verify_b2_deletion_claim_function_security(
     if revision != [expected_revision]:
         raise MigrationBlocked("B2 deletion-claim revision differs from the expected boundary")
 
-    connection.exec_driver_sql("SET LOCAL ROLE vervfy_b2_deletion_owner")
-    gate = connection.execute(text("""
-        SELECT enabled FROM vervfy_b2.account_deletion_gate WHERE singleton
-    """)).scalar_one_or_none()
-    connection.exec_driver_sql("RESET ROLE")
-    if gate is not False:
-        raise MigrationBlocked("B2 account-deletion gate must remain closed")
+    if require_gate_closed:
+        connection.exec_driver_sql("SET LOCAL ROLE vervfy_b2_deletion_owner")
+        gate = connection.execute(text("""
+            SELECT enabled FROM vervfy_b2.account_deletion_gate WHERE singleton
+        """)).scalar_one_or_none()
+        connection.exec_driver_sql("RESET ROLE")
+        if gate is not False:
+            raise MigrationBlocked("B2 account-deletion gate must remain closed")
 
     rows = connection.execute(text("""
         SELECT p.proname,pg_catalog.pg_get_userbyid(p.proowner),
@@ -1074,20 +1100,71 @@ def _verify_b2_deletion_claim_function_security(
         )
 
 
-def _check_b2_deletion_claims_preflight(connection: Connection) -> None:
+def _check_b2_deletion_claims_preflight(
+    connection: Connection, target_revision: str
+) -> None:
     if not connection.execute(text(
         "SELECT pg_catalog.pg_has_role(current_user,'vervfy_b2_deletion_owner','SET')"
     )).scalar_one():
         raise MigrationBlocked("Migration login cannot SET ROLE to B2 deletion owner")
+    expected_revision = (
+        ACCOUNT_DELETION_REPLAY_START_REVISION
+        if target_revision == ACCOUNT_DELETION_REPLAY_TARGET_REVISION
+        else ACCOUNT_DELETION_CLAIMS_START_REVISION
+    )
     _verify_b2_deletion_claim_function_security(
-        connection, ACCOUNT_DELETION_CLAIMS_START_REVISION
+        connection,
+        expected_revision,
+        require_gate_closed=(target_revision == ACCOUNT_DELETION_CLAIMS_TARGET_REVISION),
     )
 
 
-def _verify_b2_deletion_claims_postflight(connection: Connection) -> None:
+def _verify_b2_deletion_claims_postflight(
+    connection: Connection, target_revision: str
+) -> None:
     _verify_b2_deletion_claim_function_security(
-        connection, ACCOUNT_DELETION_CLAIMS_TARGET_REVISION
+        connection,
+        target_revision,
+        require_gate_closed=(target_revision == ACCOUNT_DELETION_CLAIMS_TARGET_REVISION),
     )
+    if target_revision == ACCOUNT_DELETION_REPLAY_TARGET_REVISION:
+        replay = connection.execute(text("""
+            SELECT pg_catalog.pg_get_userbyid(p.proowner),
+                   p.prosecdef,p.proconfig,
+                   pg_catalog.has_function_privilege(
+                       'vervfy_prod_migrator',p.oid,'EXECUTE'
+                   ),
+                   pg_catalog.has_function_privilege(
+                       'b2_deletion_worker',p.oid,'EXECUTE'
+                   ),
+                   pg_catalog.has_function_privilege(
+                       'app_runtime',p.oid,'EXECUTE'
+                   ),
+                   EXISTS (
+                       SELECT 1
+                       FROM pg_catalog.aclexplode(
+                           COALESCE(p.proacl,pg_catalog.acldefault('f',p.proowner))
+                       ) acl
+                       WHERE acl.grantee=0 AND acl.privilege_type='EXECUTE'
+                   )
+            FROM pg_catalog.pg_proc p
+            WHERE p.oid=pg_catalog.to_regprocedure(
+                'vervfy_b2.requeue_account_deletion_item(uuid,uuid)'
+            )
+        """)).one_or_none()
+        expected = (
+            "vervfy_b2_deletion_owner",
+            True,
+            ["search_path=pg_catalog, pg_temp"],
+            True,
+            False,
+            False,
+            False,
+        )
+        if replay is None or tuple(replay) != expected:
+            raise MigrationBlocked(
+                "B2 held-item replay function ownership, SECURITY DEFINER settings, or grants differ"
+            )
 
 
 def _verify_account_deletion_postflight(connection: Connection) -> None:
@@ -2216,6 +2293,7 @@ def preflight(
             ACCOUNT_DELETION_OUTBOX_TARGET_REVISION: ACCOUNT_DELETION_START_REVISION,
             ACCOUNT_DELETION_TARGET_REVISION: ACCOUNT_DELETION_PERMISSIONS_START_REVISION,
             ACCOUNT_DELETION_CLAIMS_TARGET_REVISION: ACCOUNT_DELETION_CLAIMS_START_REVISION,
+            ACCOUNT_DELETION_REPLAY_TARGET_REVISION: ACCOUNT_DELETION_CLAIMS_TARGET_REVISION,
         }[target_revision]
         if revision != [start_revision]:
             raise MigrationBlocked(
@@ -2242,6 +2320,7 @@ def preflight(
             ACCOUNT_DELETION_OUTBOX_TARGET_REVISION,
             ACCOUNT_DELETION_TARGET_REVISION,
             ACCOUNT_DELETION_CLAIMS_TARGET_REVISION,
+            ACCOUNT_DELETION_REPLAY_TARGET_REVISION,
         ):
             private_schema_owner = connection.execute(
                 text("""
@@ -2280,8 +2359,11 @@ def preflight(
             ACCOUNT_DELETION_TARGET_REVISION,
         ):
             _check_account_deletion_preflight(connection, target_revision)
-        if target_revision == ACCOUNT_DELETION_CLAIMS_TARGET_REVISION:
-            _check_b2_deletion_claims_preflight(connection)
+        if target_revision in (
+            ACCOUNT_DELETION_CLAIMS_TARGET_REVISION,
+            ACCOUNT_DELETION_REPLAY_TARGET_REVISION,
+        ):
+            _check_b2_deletion_claims_preflight(connection, target_revision)
         _check_role_graph(connection, current_user)
         if target_revision == UPLOAD_QUEUE_TARGET_REVISION:
             return _upload_job_inventory(connection)
@@ -2513,8 +2595,11 @@ def run_upgrade(
                     _verify_b2_account_deletion_outbox_postflight(connection)
                 elif target_revision == ACCOUNT_DELETION_TARGET_REVISION:
                     _verify_account_deletion_postflight(connection)
-                elif target_revision == ACCOUNT_DELETION_CLAIMS_TARGET_REVISION:
-                    _verify_b2_deletion_claims_postflight(connection)
+                elif target_revision in (
+                    ACCOUNT_DELETION_CLAIMS_TARGET_REVISION,
+                    ACCOUNT_DELETION_REPLAY_TARGET_REVISION,
+                ):
+                    _verify_b2_deletion_claims_postflight(connection, target_revision)
             if writer_gate_active:
                 connection.commit()
                 unlocked = connection.execute(
@@ -2610,6 +2695,7 @@ def main(argv: list[str] | None = None) -> int:
                 ACCOUNT_DELETION_OUTBOX_TARGET_REVISION: ACCOUNT_DELETION_START_REVISION,
                 ACCOUNT_DELETION_TARGET_REVISION: ACCOUNT_DELETION_PERMISSIONS_START_REVISION,
                 ACCOUNT_DELETION_CLAIMS_TARGET_REVISION: ACCOUNT_DELETION_CLAIMS_START_REVISION,
+                ACCOUNT_DELETION_REPLAY_TARGET_REVISION: ACCOUNT_DELETION_CLAIMS_TARGET_REVISION,
             }[target_revision]
             print(
                 f"Read-only production preflight passed at "

@@ -655,6 +655,7 @@ class ProductionAuthorizationTests(unittest.TestCase):
                 "0057_b2_account_deletion_outbox",
                 "0058_storage_cleanup_api_permissions",
                 "0060_b2_deletion_item_scoped_claims",
+                "0061_b2_deletion_held_item_replay",
             ),
         )
         with tempfile.TemporaryDirectory(prefix="vervfy-history-test-") as directory:
@@ -878,6 +879,40 @@ class ProductionAuthorizationTests(unittest.TestCase):
         self.assertEqual(
             args.authorize_production_migration,
             ACCOUNT_DELETION_CLAIMS_TARGET_REVISION,
+        )
+
+    def test_0061_held_item_replay_is_authorized_after_0060(self):
+        from scripts.production_migration import (
+            ACCOUNT_DELETION_CLAIMS_TARGET_REVISION,
+            ACCOUNT_DELETION_REPLAY_TARGET_REVISION,
+        )
+
+        self.assertEqual(
+            ACCOUNT_DELETION_REPLAY_TARGET_REVISION,
+            "0061_b2_deletion_held_item_replay",
+        )
+        with tempfile.TemporaryDirectory(prefix="vervfy-history-test-") as directory:
+            root = Path(directory)
+            copy_migration_snapshot(
+                production_runner.ROOT, root, ACCOUNT_DELETION_REPLAY_TARGET_REVISION
+            )
+            with patch.object(production_runner, "ROOT", root):
+                validate_migration_chain(ACCOUNT_DELETION_REPLAY_TARGET_REVISION)
+
+        args = production_runner._parser().parse_args(
+            [
+                "upgrade",
+                "--confirm-project-ref",
+                PRODUCTION_PROJECT_REF,
+                "--authorize-production-migration",
+                ACCOUNT_DELETION_REPLAY_TARGET_REVISION,
+                "--authorization-expires-at",
+                "2099-01-01T00:00:00Z",
+            ]
+        )
+        self.assertEqual(
+            args.authorize_production_migration,
+            ACCOUNT_DELETION_REPLAY_TARGET_REVISION,
         )
 
     def test_authorization_accepts_only_the_exact_approved_target_revisions(self):
@@ -1809,7 +1844,31 @@ class B2DeletionClaimsPreflightTests(unittest.TestCase):
             production_runner,
             "_verify_b2_deletion_claim_function_security",
         ) as verify:
-            production_runner._check_b2_deletion_claims_preflight(connection)
+            production_runner._check_b2_deletion_claims_preflight(
+                connection, production_runner.ACCOUNT_DELETION_CLAIMS_TARGET_REVISION
+            )
         verify.assert_called_once_with(
-            connection, "0059_b2_deletion_claim_scope"
+            connection,
+            "0059_b2_deletion_claim_scope",
+            require_gate_closed=True,
+        )
+
+    def test_0061_requires_exact_0060_source_revision_without_gate_requirement(self):
+        self.assertEqual(
+            production_runner.ACCOUNT_DELETION_REPLAY_START_REVISION,
+            "0060_b2_deletion_item_scoped_claims",
+        )
+        connection = MagicMock()
+        connection.execute.return_value.scalar_one.return_value = True
+        with patch.object(
+            production_runner,
+            "_verify_b2_deletion_claim_function_security",
+        ) as verify:
+            production_runner._check_b2_deletion_claims_preflight(
+                connection, production_runner.ACCOUNT_DELETION_REPLAY_TARGET_REVISION
+            )
+        verify.assert_called_once_with(
+            connection,
+            "0060_b2_deletion_item_scoped_claims",
+            require_gate_closed=False,
         )
