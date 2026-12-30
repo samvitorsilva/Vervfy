@@ -12,7 +12,7 @@ from b2_deletion_provider import (
     B2DeletionRetry,
     B2DeletionTarget,
 )
-from b2_deletion_s3 import B2DeletionS3Boundary
+from b2_deletion_s3 import B2DeletionBoundaryError, B2DeletionS3Boundary
 from b2_storage import BUCKET, ENDPOINT, B2Error
 
 
@@ -285,6 +285,27 @@ class B2DeletionProviderTests(unittest.TestCase):
                 )
                 with self.assertRaises(B2DeletionRetry):
                     B2DeletionProvider(client).delete_and_verify(item)
+
+    def test_boundary_diagnostic_survives_provider_translation(self):
+        item = target()
+        boundary_error = B2DeletionBoundaryError("query_scope")
+        client = FakeClient([boundary_error])
+        with self.assertRaises(B2DeletionHold) as caught:
+            B2DeletionProvider(client).delete_and_verify(item)
+        self.assertEqual(caught.exception.reason_code, "manual_review")
+        self.assertEqual(caught.exception.diagnostic_code, "query_scope")
+
+    def test_boundary_diagnostic_codes_are_fixed_and_type_safe(self):
+        for value, expected in (
+            ("query_scope", "query_scope"),
+            ("not-allowlisted", "operation_scope"),
+            ([], "operation_scope"),
+        ):
+            with self.subTest(value=value):
+                self.assertEqual(
+                    B2DeletionBoundaryError(value).diagnostic_code,
+                    expected,
+                )
 
     def test_b2_error_boundary_holds(self):
         item = target()

@@ -39,7 +39,7 @@ class B2DeletionBoundaryError(B2Error):
     })
 
     def __init__(self, diagnostic_code: str):
-        if diagnostic_code not in self.ALLOWED_DIAGNOSTIC_CODES:
+        if not isinstance(diagnostic_code, str) or diagnostic_code not in self.ALLOWED_DIAGNOSTIC_CODES:
             diagnostic_code = "operation_scope"
         super().__init__("B2 deletion boundary rejected the request")
         self.diagnostic_code = diagnostic_code
