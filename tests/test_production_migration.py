@@ -655,6 +655,7 @@ class ProductionAuthorizationTests(unittest.TestCase):
                 "0057_b2_account_deletion_outbox",
                 "0058_storage_cleanup_api_permissions",
                 "0060_b2_deletion_item_scoped_claims",
+                "0061_b2_deletion_held_item_replay",
             ),
         )
         with tempfile.TemporaryDirectory(prefix="vervfy-history-test-") as directory:
@@ -1843,7 +1844,9 @@ class B2DeletionClaimsPreflightTests(unittest.TestCase):
             production_runner,
             "_verify_b2_deletion_claim_function_security",
         ) as verify:
-            production_runner._check_b2_deletion_claims_preflight(connection)
+            production_runner._check_b2_deletion_claims_preflight(
+                connection, production_runner.ACCOUNT_DELETION_CLAIMS_TARGET_REVISION
+            )
         verify.assert_called_once_with(
             connection, "0059_b2_deletion_claim_scope"
         )
