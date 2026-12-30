@@ -17,6 +17,20 @@ from b2_storage import AUDIO_TYPES, BUCKET, MAX_OBJECT, PREFIX, B2Error
 class B2DeletionHold(B2Error):
     """Provider state is unexpected or incomplete; require manual reconciliation."""
 
+    ALLOWED_REASON_CODES = frozenset({
+        "provider_rejected",
+        "unexpected_version",
+        "incomplete_listing",
+        "identity_mismatch",
+        "manual_review",
+    })
+
+    def __init__(self, message: str, *, reason_code: str = "manual_review"):
+        if reason_code not in self.ALLOWED_REASON_CODES:
+            reason_code = "manual_review"
+        super().__init__(message)
+        self.reason_code = reason_code
+
 
 class B2DeletionRetry(B2Error):
     """A transient or ambiguous provider operation must be retried safely."""
@@ -34,27 +48,27 @@ class B2DeletionTarget:
     @classmethod
     def validate(cls, value: "B2DeletionTarget") -> "B2DeletionTarget":
         if not isinstance(value, cls):
-            raise B2DeletionHold("Invalid B2 deletion target")
+            raise B2DeletionHold("Invalid B2 deletion target", reason_code="identity_mismatch")
         if not isinstance(value.object_id, uuid.UUID):
-            raise B2DeletionHold("Invalid B2 object identity")
+            raise B2DeletionHold("Invalid B2 object identity", reason_code="identity_mismatch")
         expected_key = f"{PREFIX}{value.object_id}"
         if value.object_key != expected_key:
-            raise B2DeletionHold("B2 object key does not match its ledger identity")
+            raise B2DeletionHold("B2 object key does not match its ledger identity", reason_code="identity_mismatch")
         if (
             not isinstance(value.version_id, str)
             or not 0 < len(value.version_id) <= 1024
             or value.version_id == "null"
             or any(ord(char) < 32 or ord(char) == 127 for char in value.version_id)
         ):
-            raise B2DeletionHold("B2 provider version is not pinned")
+            raise B2DeletionHold("B2 provider version is not pinned", reason_code="identity_mismatch")
         if type(value.size) is not int or not 0 < value.size <= MAX_OBJECT:
-            raise B2DeletionHold("B2 object size is outside the ledger limit")
+            raise B2DeletionHold("B2 object size is outside the ledger limit", reason_code="identity_mismatch")
         if not isinstance(value.digest, str) or re.fullmatch(r"[a-f0-9]{64}", value.digest) is None:
-            raise B2DeletionHold("B2 object digest is invalid")
+            raise B2DeletionHold("B2 object digest is invalid", reason_code="identity_mismatch")
         if not isinstance(value.content_type, str) or value.content_type not in AUDIO_TYPES | {
             "image/jpeg", "image/png", "image/webp", "image/avif"
         }:
-            raise B2DeletionHold("B2 object content type is unsupported")
+            raise B2DeletionHold("B2 object content type is unsupported", reason_code="identity_mismatch")
         return value
 
 
@@ -124,7 +138,7 @@ class B2DeletionProvider:
                 raise B2DeletionHold("B2 version listing was blocked by the deletion boundary") from None
             except Exception as exc:
                 if self._permanent_provider_error(exc, include_not_found=True):
-                    raise B2DeletionHold("B2 rejected the version listing") from None
+                    raise B2DeletionHold("B2 rejected the version listing", reason_code="provider_rejected") from None
                 raise B2DeletionRetry("B2 version listing failed") from None
 
             if (
@@ -137,17 +151,17 @@ class B2DeletionProvider:
             page_versions = response.get("Versions", [])
             delete_markers = response.get("DeleteMarkers", [])
             if not isinstance(page_versions, list) or not isinstance(delete_markers, list):
-                raise B2DeletionHold("B2 version listing returned an invalid shape")
+                raise B2DeletionHold("B2 version listing returned an invalid shape", reason_code="manual_review")
 
             if delete_markers:
                 for marker in delete_markers:
                     if not isinstance(marker, dict) or marker.get("Key") != target.object_key:
-                        raise B2DeletionHold("B2 listing contains an unexpected delete marker")
-                raise B2DeletionHold("B2 object has a delete marker requiring reconciliation")
+                        raise B2DeletionHold("B2 listing contains an unexpected delete marker", reason_code="unexpected_version")
+                raise B2DeletionHold("B2 object has a delete marker requiring reconciliation", reason_code="unexpected_version")
 
             for row in page_versions:
                 if not isinstance(row, dict) or row.get("Key") != target.object_key:
-                    raise B2DeletionHold("B2 listing contains an unexpected object key")
+                    raise B2DeletionHold("B2 listing contains an unexpected object key", reason_code="unexpected_version")
                 version_id = row.get("VersionId")
                 size = row.get("Size")
                 if (
@@ -156,7 +170,7 @@ class B2DeletionProvider:
                     or size <= 0
                     or version_id in seen_versions
                 ):
-                    raise B2DeletionHold("B2 listing contains malformed or duplicate versions")
+                    raise B2DeletionHold("B2 listing contains malformed or duplicate versions", reason_code="unexpected_version")
                 seen_versions.add(version_id)
                 versions.append((version_id, size))
 
@@ -166,23 +180,23 @@ class B2DeletionProvider:
             next_key = response.get("NextKeyMarker")
             next_version = response.get("NextVersionIdMarker")
             if next_key != target.object_key or not self._valid_version(next_version):
-                raise B2DeletionHold("B2 pagination markers are incomplete or out of scope")
+                raise B2DeletionHold("B2 pagination markers are incomplete or out of scope", reason_code="incomplete_listing")
             marker_pair = (next_key, next_version)
             if marker_pair in seen_markers:
-                raise B2DeletionHold("B2 pagination markers repeated")
+                raise B2DeletionHold("B2 pagination markers repeated", reason_code="incomplete_listing")
             seen_markers.add(marker_pair)
             key_marker, version_marker = marker_pair
 
-        raise B2DeletionHold("B2 version listing exceeded the pagination safety limit")
+        raise B2DeletionHold("B2 version listing exceeded the pagination safety limit", reason_code="incomplete_listing")
 
     def _classify_versions(self, target: B2DeletionTarget, versions):
         if not versions:
             return "absent"
         if len(versions) != 1:
-            raise B2DeletionHold("B2 object has unexpected additional versions")
+            raise B2DeletionHold("B2 object has unexpected additional versions", reason_code="unexpected_version")
         version_id, size = versions[0]
         if version_id != target.version_id or size != target.size:
-            raise B2DeletionHold("B2 version or size differs from the deletion ledger")
+            raise B2DeletionHold("B2 version or size differs from the deletion ledger", reason_code="unexpected_version")
         return "expected"
 
     def delete_and_verify(self, raw_target: B2DeletionTarget) -> bool:
@@ -216,15 +230,15 @@ class B2DeletionProvider:
                     permanent_delete_error = True
                 response = None
             elif response.get("DeleteMarker") is True:
-                raise B2DeletionHold("B2 returned a delete marker instead of version deletion")
+                raise B2DeletionHold("B2 returned a delete marker instead of version deletion", reason_code="unexpected_version")
             elif response.get("VersionId") not in (None, target.version_id):
-                raise B2DeletionHold("B2 acknowledged deletion of a different version")
+                raise B2DeletionHold("B2 acknowledged deletion of a different version", reason_code="unexpected_version")
 
         remaining = self._classify_versions(target, self._list_all_versions(target))
         if remaining == "absent":
             return True
         if permanent_delete_error:
-            raise B2DeletionHold("B2 rejected exact-version deletion")
+            raise B2DeletionHold("B2 rejected exact-version deletion", reason_code="provider_rejected")
         if response is None:
             raise B2DeletionRetry("B2 deletion outcome remains ambiguous")
         raise B2DeletionRetry("B2 still reports the recorded object version")
