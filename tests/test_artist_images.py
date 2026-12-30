@@ -611,5 +611,53 @@ class ArtistImageLookupTests(unittest.TestCase):
         sleep.assert_called_once()
 
 
+    def test_provider_json_decode_failure_retries_once_through_global_limiter(self) -> None:
+        decisions: list[tuple[str, int, int]] = []
+        responses = [
+            lambda request: httpx.Response(
+                200, content=b"<html>temporary provider error</html>", request=request
+            ),
+            lambda request: httpx.Response(200, json={"track": []}, request=request),
+        ]
+        calls = 0
+        original_client = httpx.Client
+
+        def transport_handler(request: httpx.Request) -> httpx.Response:
+            nonlocal calls
+            response = responses[calls](request)
+            calls += 1
+            return response
+
+        queue = artist_images.TheAudioDBQueue(
+            lambda key, limit, window: decisions.append((key, limit, window)) or True
+        )
+        with (
+            patch.dict("os.environ", {"AUDIODB_API_KEY": "123"}),
+            patch.object(
+                artist_images.httpx,
+                "Client",
+                side_effect=lambda *args, **kwargs: original_client(
+                    *args,
+                    transport=httpx.MockTransport(transport_handler),
+                    **kwargs,
+                ),
+            ),
+            patch.object(artist_images.time, "sleep"),
+        ):
+            result = queue._request_json(
+                "searchtrack.php", {"s": "Artist", "t": "Title"}
+            )
+
+        self.assertEqual(result, {"track": []})
+        self.assertEqual(calls, 2)
+        self.assertEqual(
+            decisions,
+            [
+                ("theaudiodb:global", 25, 60),
+                ("theaudiodb:global", 25, 60),
+            ],
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
