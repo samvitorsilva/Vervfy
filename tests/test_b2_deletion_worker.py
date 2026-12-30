@@ -388,24 +388,47 @@ class WorkerProcessingTests(unittest.TestCase):
                 self.assertIn(expected, sql)
                 self.assertNotIn("mark_account_deletion_done", sql)
 
-    def test_hold_logs_only_the_fixed_provider_reason(self):
+    def test_hold_persists_and_logs_only_allowlisted_reason_code(self):
         from b2_deletion_provider import B2DeletionHold
 
         row = self.row()
         engine = FakeEngine([row])
         worker = B2AccountDeletionWorker(
-            engine, FakeProvider(error=B2DeletionHold("B2 object has a delete marker requiring reconciliation"))
+            engine,
+            FakeProvider(error=B2DeletionHold(
+                "B2 object has a delete marker requiring reconciliation",
+                reason_code="unexpected_version",
+            )),
         )
         with self.assertLogs("vervfy.b2_deletion_worker", level="WARNING") as captured:
             worker.run_once()
-        self.assertIn(
-            "reason=B2 object has a delete marker requiring reconciliation",
-            captured.output[0],
-        )
+        self.assertIn("reason_code=unexpected_version", captured.output[0])
+        self.assertNotIn("delete marker", captured.output[0])
         self.assertNotIn("synthetic-secret", captured.output[0])
-        sql = "\n".join(statement for statement, _ in engine.statements)
-        self.assertIn("hold_account_deletion_item", sql)
-        self.assertNotIn("mark_account_deletion_done", sql)
+        hold_call = next(
+            (statement, params) for statement, params in engine.statements
+            if "hold_account_deletion_item" in statement
+        )
+        self.assertIn(":failure_code", hold_call[0])
+        self.assertEqual(hold_call[1]["failure_code"], "unexpected_version")
+        self.assertNotIn("mark_account_deletion_done", "\n".join(
+            statement for statement, _ in engine.statements
+        ))
+
+    def test_unknown_hold_reason_falls_back_to_manual_review(self):
+        from b2_deletion_provider import B2DeletionHold
+
+        row = self.row()
+        engine = FakeEngine([row])
+        worker = B2AccountDeletionWorker(
+            engine, FakeProvider(error=B2DeletionHold("untrusted", reason_code="not_allowed"))
+        )
+        worker.run_once()
+        hold_call = next(
+            params for statement, params in engine.statements
+            if "hold_account_deletion_item" in statement
+        )
+        self.assertEqual(hold_call["failure_code"], "manual_review")
 
     def test_retry_backoff_is_bounded(self):
         worker = B2AccountDeletionWorker(FakeEngine(), FakeProvider())
