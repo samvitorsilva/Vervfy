@@ -347,6 +347,12 @@ def test_http_registration_assertion_recovery_and_email(
     assert get_user("a").email == "new@example.com"
     assert get_user("a").session_version == 3
 
+    csrf_response = client.get("/api/csrf")
+    assert csrf_response.status_code == 200, csrf_response.text
+    fresh_csrf = csrf_response.json()["csrf_token"]
+    assert fresh_csrf
+    client.headers["x-csrf-token"] = fresh_csrf
+
     deletion_proof = prove("account_delete", 3)
     monkeypatch.setattr(server.user_store, "bump_session_version", Mock())
     monkeypatch.setattr(server, "fence_user_b2_playback_cache_for_deletion", Mock())
