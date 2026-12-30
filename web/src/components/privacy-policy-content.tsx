@@ -11,7 +11,7 @@ export default function PrivacyPolicyContent() {
       <section className="credits-source">
         <h2>{t("Who operates Vervfy")}</h2>
         <p>
-          {t("Vervfy is an independent project operated by an individual maintainer. For privacy questions or requests, contact the maintainer at")}{" "}
+          {t("Vervfy is an independently operated service based in Brazil. For privacy-related questions and requests, contact Vervfy at")}{" "}
           <a href="mailto:privacy@vervfy.com">privacy@vervfy.com</a>.
         </p>
       </section>
@@ -43,10 +43,10 @@ export default function PrivacyPolicyContent() {
       <section className="credits-source">
         <h2>{t("How information is used and shared")}</h2>
         <p>
-          {t("We use account and library information to create and maintain accounts, store and play your library, sync it across devices, and provide requested features. Technical and security information helps keep accounts signed in, protect the service, and limit abusive requests. The operator should confirm the applicable legal bases under the LGPD and other relevant law.")}
+          {t("We use account and library information to create and maintain accounts, store and play your library, sync it across devices, and provide requested features. We generally rely on the need to perform the service requested by you for account, authentication, library, and recovery functions. We may process technical and security information where necessary to protect accounts and the service, prevent abuse, and apply rate limits, taking applicable legal requirements and your rights into account. Optional product analytics are processed only after you actively opt in. Where a specific legal obligation requires information to be retained or disclosed, we process it for that purpose. The applicable legal basis depends on the purpose and circumstances of each processing activity.")}
         </p>
         <p>
-          {t("The public website is served through Vercel. The application and API services run on Render. Supabase PostgreSQL stores account and library records; Redis-compatible infrastructure, when configured, supports sessions and temporary security or rate-limit data. Backblaze B2 is used to store uploaded audio files. These providers may process request and connection information needed to deliver and protect the service. The precise regions and provider log, backup, and retention periods have not been independently verified.")}
+          {t("The public website is served through Vercel. The application and API services run on Render. Supabase PostgreSQL stores account and library records; Redis-compatible infrastructure, when configured, supports sessions and temporary security or rate-limit data. Backblaze B2 is used to store uploaded audio files, with Cloudflare supporting relevant network, DNS, and audio-delivery functions. Resend is used to deliver service emails, including account verification and recovery messages. Google provides Google sign-in and Google Fonts. PostHog provides optional product analytics as described below. Vervfy also uses LRCLIB, MusicBrainz, Cover Art Archive, TheAudioDB, and Wikipedia for requested or automatic lyrics, artwork, and artist-information lookups. These providers may process request and connection information needed to deliver and protect their services. Some providers may process information in countries outside Brazil. Provider locations, applicable transfer mechanisms, and provider-specific log, backup, and retention periods have not all been independently verified.")}
         </p>
         <p>
           {t("Optional LRCLIB lookups send track and artist search terms and, where supplied, album or duration metadata or a search query from the app server to LRCLIB. Cover and artist lookups may send track and artist names to MusicBrainz, artist, title, or album metadata to TheAudioDB, or artist names to Wikipedia; some run automatically while resolving artwork or a profile. MusicBrainz and Cover Art Archive also receive server requests to resolve cover art. Uploaded audio files are not sent to these lookup providers. Shared result caches may retain normalized names, provider IDs, URLs, statuses, and timestamps without an account ID. The browser may load images directly from TheAudioDB or Cover Art Archive and fonts from Google Fonts; those providers can receive your IP address and ordinary browser request information.")}
@@ -100,9 +100,26 @@ export default function PrivacyPolicyContent() {
       </section>
 
       <section className="credits-source">
+        <h2>{t("International data transfers")}</h2>
+        <p>
+          {t("Because Vervfy uses service providers that may operate in different countries, personal information may be processed or stored outside Brazil. International transfers will be carried out only in accordance with applicable data-protection law, including the LGPD and its international-transfer requirements. The specific countries and transfer mechanisms used by each provider have not all been independently verified; this Policy does not claim that a particular safeguard applies to every transfer.")}
+        </p>
+      </section>
+
+      <section className="credits-source">
+        <h2>{t("Data security and incidents")}</h2>
+        <p>
+          {t("Vervfy uses reasonable technical and organizational measures intended to protect personal information, including access controls, protected connections, account authentication, and safeguards provided by its infrastructure providers. No online service or storage system can be guaranteed to be completely secure.")}
+        </p>
+        <p>
+          {t("If Vervfy becomes aware of a security incident involving personal information, it will investigate, take reasonable steps to contain and address the incident, and assess the potential risks and impacts. Vervfy will notify the Brazilian data-protection authority and affected individuals when notification is required by applicable law.")}
+        </p>
+      </section>
+
+      <section className="credits-source">
         <h2>{t("Retention and deletion")}</h2>
         <p>
-          {t("Account and library information is kept while your account is active. Account deletion attempts to invalidate sessions, removes the account's primary database records, and records storage-cleanup obligations. This does not confirm physical deletion of uploaded audio from Backblaze B2 or of other stored objects; the production physical-cleanup process is not currently active. After a successful server response, the browser attempts to clear cached LRCLIB lyrics and offline data for that account, but this can fail and only affects the browser used for deletion. Offline copies on other devices are not reached. Shared artwork caches may retain normalized names and result URLs without an account ID; their cleanup period is not verified. Provider backups and logs are outside this flow, and their retention periods have not been confirmed.")}
+          {t("Account and library information is kept while your account is active and for as long as reasonably needed for the purposes described in this Policy, including security, service operation, and applicable legal obligations. When an account is deleted, the service attempts to invalidate sessions, removes primary account database records, and records storage-cleanup obligations. The B2 deletion processor is enabled in the current production configuration; this does not mean that every object, backup, or provider log is removed immediately or that deletion has been independently confirmed for every item. The separate Supabase physical-storage cleanup processor is currently disabled. After a successful server response, the browser attempts to clear cached LRCLIB lyrics and offline data for that account, but this can fail and only affects the browser used for deletion. Offline copies on other devices are not reached. Shared artwork caches may retain normalized names and result URLs without an account ID; their cleanup period is not verified. Provider backups and logs are outside this account-deletion flow, and their retention periods have not been confirmed.")}
         </p>
       </section>
 
@@ -113,14 +130,14 @@ export default function PrivacyPolicyContent() {
           <a href="mailto:privacy@vervfy.com">privacy@vervfy.com</a>.
         </p>
         <p>
-          {t("We may ask for information reasonably needed to verify that you control the account. The operator should confirm the controller's legal identity, applicable processing bases, and request procedures with Brazilian privacy counsel. You can also clear browser storage in your browser settings.")}
+          {t("We may ask for information reasonably needed to verify your identity or that you control the account. We review requests and respond within applicable legal deadlines. If a request cannot be fully fulfilled, we will explain the reason where required by law. You can also clear browser storage in your browser settings.")}
         </p>
       </section>
 
       <section className="credits-source">
         <h2>{t("Changes to this policy")}</h2>
         <p>
-          {t("This notice describes the current implementation and may change as the project develops. Material changes should be reflected here with an updated date.")}
+          {t("We may update this Policy when the service, our data practices, or applicable legal requirements change. We will update the revision date and provide additional notice when required by law. Where separate consent is legally required, continued use of Vervfy does not replace that consent.")}
         </p>
       </section>
     </LegalDocument>
