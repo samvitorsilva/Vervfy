@@ -131,9 +131,13 @@ class AccountDeletionRuntime:
         stop = resource["stop"]
         worker = resource["worker"]
         poll_seconds = resource["poll_seconds"]
+        first_successful_poll = True
         while not stop.is_set():
             try:
                 processed = worker.run_once()
+                if first_successful_poll:
+                    log.info("Supabase storage cleanup worker database poll succeeded")
+                    first_successful_poll = False
                 if processed:
                     log.info("Supabase storage cleanup worker processed an item")
             except Exception as exc:
