@@ -274,6 +274,35 @@ def test_cleanup_database_url_reports_safe_configuration_check(monkeypatch):
     assert checks == ["dedicated_database_url_missing"]
 
 
+@pytest.mark.parametrize(
+    ("tls_options", "expected_check"),
+    [
+        ("sslmode=require", "tls_sslmode"),
+        ("sslmode=verify-full&sslrootcert=/wrong/ca.pem", "tls_ca_path_mismatch"),
+        ("sslmode=verify-full&gssencmode=require", "tls_gssencmode"),
+    ],
+)
+def test_cleanup_database_url_reports_exact_tls_failure(
+    monkeypatch, tmp_path, tls_options, expected_check
+):
+    from scripts.storage_cleanup_worker import _cleanup_database_url
+
+    ca_path = tmp_path / "test-ca.pem"
+    ca_path.write_text("test CA bundle")
+    worker_url = (
+        "postgresql://storage_cleanup_worker:cleanup-secret@"
+        "db.llxmskxxchpmeavorusj.supabase.co:5432/postgres?"
+        + tls_options
+    )
+    _set_database_urls(monkeypatch, worker_url, ca_path)
+    checks = []
+
+    with pytest.raises(RuntimeError):
+        _cleanup_database_url(diagnostic=checks.append)
+
+    assert checks == [expected_check]
+
+
 def test_cleanup_database_url_requires_its_own_environment_variable(monkeypatch):
     from scripts.storage_cleanup_worker import _cleanup_database_url
 
