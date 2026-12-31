@@ -656,6 +656,7 @@ class ProductionAuthorizationTests(unittest.TestCase):
                 "0058_storage_cleanup_api_permissions",
                 "0060_b2_deletion_item_scoped_claims",
                 "0061_b2_deletion_held_item_replay",
+                "0062_b2_deletion_all_accounts",
             ),
         )
         with tempfile.TemporaryDirectory(prefix="vervfy-history-test-") as directory:
@@ -914,6 +915,32 @@ class ProductionAuthorizationTests(unittest.TestCase):
             args.authorize_production_migration,
             ACCOUNT_DELETION_REPLAY_TARGET_REVISION,
         )
+
+    def test_0062_all_account_claims_are_authorized_after_0061(self):
+        target = production_runner.ACCOUNT_DELETION_SCOPE_TARGET_REVISION
+        self.assertEqual(
+            production_runner.ACCOUNT_DELETION_SCOPE_START_REVISION,
+            "0061_b2_deletion_held_item_replay",
+        )
+        self.assertEqual(target, "0062_b2_deletion_all_accounts")
+        with tempfile.TemporaryDirectory(prefix="vervfy-history-test-") as directory:
+            root = Path(directory)
+            copy_migration_snapshot(production_runner.ROOT, root, target)
+            with patch.object(production_runner, "ROOT", root):
+                validate_migration_chain(target)
+
+        args = production_runner._parser().parse_args(
+            [
+                "upgrade",
+                "--confirm-project-ref",
+                PRODUCTION_PROJECT_REF,
+                "--authorize-production-migration",
+                target,
+                "--authorization-expires-at",
+                "2099-01-01T00:00:00Z",
+            ]
+        )
+        self.assertEqual(args.authorize_production_migration, target)
 
     def test_authorization_accepts_only_the_exact_approved_target_revisions(self):
         check_args = production_runner._parser().parse_args(
@@ -1872,3 +1899,69 @@ class B2DeletionClaimsPreflightTests(unittest.TestCase):
             "0060_b2_deletion_item_scoped_claims",
             require_gate_closed=False,
         )
+
+    def test_0062_requires_exact_0061_source_revision_and_closed_gate(self):
+        connection = MagicMock()
+        connection.execute.return_value.scalar_one.return_value = True
+        with patch.object(
+            production_runner,
+            "_verify_b2_deletion_claim_function_security",
+        ) as verify:
+            production_runner._check_b2_deletion_claims_preflight(
+                connection,
+                production_runner.ACCOUNT_DELETION_SCOPE_TARGET_REVISION,
+            )
+        verify.assert_called_once_with(
+            connection,
+            "0061_b2_deletion_held_item_replay",
+            require_gate_closed=True,
+        )
+
+    def test_0062_postflight_requires_all_owners_except_protected_maintainer(self):
+        protected_owner = production_runner.PROTECTED_B2_DELETION_OWNER
+        held_owner = production_runner.HELD_B2_DELETION_OWNER
+        definition = (
+            "WHERE r.status IN ('pending','processing','held') "
+            f"AND r.owner NOT IN ('{protected_owner}','{held_owner}')"
+        )
+
+        def successful_postflight_connection(claim_definition):
+            connection = MagicMock()
+            claim_result = MagicMock()
+            claim_result.scalar_one.return_value = claim_definition
+            guard_result = MagicMock()
+            guard_result.one_or_none.return_value = (
+                "vervfy_b2_deletion_owner",
+                True,
+                ["search_path=pg_catalog, pg_temp"],
+                False,
+                False,
+                False,
+                False,
+                True,
+                f"IF OLD.id='{protected_owner}' THEN RAISE EXCEPTION",
+            )
+            connection.execute.side_effect = [claim_result, guard_result]
+            return connection
+
+        connection = successful_postflight_connection(definition)
+        with patch.object(
+            production_runner,
+            "_verify_b2_deletion_claim_function_security",
+        ):
+            production_runner._verify_b2_deletion_claims_postflight(
+                connection,
+                production_runner.ACCOUNT_DELETION_SCOPE_TARGET_REVISION,
+            )
+
+        connection = successful_postflight_connection(
+            "WHERE r.status IN ('pending','processing','held')"
+        )
+        with patch.object(
+            production_runner,
+            "_verify_b2_deletion_claim_function_security",
+        ), self.assertRaises(MigrationBlocked):
+            production_runner._verify_b2_deletion_claims_postflight(
+                connection,
+                production_runner.ACCOUNT_DELETION_SCOPE_TARGET_REVISION,
+            )
