@@ -5,7 +5,7 @@ import LegalDocument from "@/components/legal-document";
 import { useLanguage } from "@/lib/i18n";
 
 export default function TermsContent() {
-  const { t } = useLanguage();
+  const { language, t } = useLanguage();
 
   return (
     <LegalDocument title="Terms and Conditions">
@@ -16,7 +16,7 @@ export default function TermsContent() {
           <a href="mailto:privacy@vervfy.com">privacy@vervfy.com</a>.
         </p>
         <p>
-          <Link href="/privacy">{t("Privacy Policy")}</Link>{" "}
+          <Link href={privacyHref}>{t("Privacy Policy")}</Link>{" "}
           {t("explains what information Vervfy handles, how to make a privacy request, and how account deletion works.")}
         </p>
       </section>
