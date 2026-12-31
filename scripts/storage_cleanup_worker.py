@@ -146,11 +146,14 @@ def build_worker(env=None):
         connect_args={"application_name": "vervfy-storage-cleanup-worker", "connect_timeout": 5},
         hide_parameters=True,
     )
+    stage = "database_connection"
     try:
         with engine.connect() as connection:
+            stage = "database_identity"
             identity = connection.execute(text("""
                 SELECT session_user,current_user,current_database()
             """)).one()
+            stage = "cleanup_gate"
             enabled = connection.execute(text("""
                 SELECT vervfy_storage.cleanup_enabled(
                     :namespace_id,:environment,:endpoint,:bucket
@@ -161,6 +164,7 @@ def build_worker(env=None):
                 "endpoint": binding.endpoint,
                 "bucket": binding.bucket,
             }).scalar_one()
+            stage = "storage_permissions"
             api_access = connection.execute(text("""
                 SELECT
                     pg_catalog.has_schema_privilege(
@@ -392,6 +396,7 @@ def preflight_configuration(env=None):
                 + (",".join(safe_checks) if safe_checks else "unknown")
             )
 
+        stage = "auth_adapter_setup"
         storage = SupabaseStorageDeletionAdapter(
             binding,
             api_key=api_key,
@@ -399,6 +404,7 @@ def preflight_configuration(env=None):
             auth_password=auth_password,
             auth_user_id=auth_user_id,
         )
+        stage = "auth_token_validation"
         storage.token_provider.get_access_token()
         return {
             "database_identity_verified": True,
@@ -407,6 +413,14 @@ def preflight_configuration(env=None):
             "auth_identity_verified": True,
             "read_only": True,
         }
+    except Exception as exc:
+        if type(exc) is RuntimeError and str(exc).startswith(
+            "Supabase Storage permission checks failed: "
+        ):
+            raise
+        raise RuntimeError(
+            f"Supabase cleanup preflight stage failed: {stage} ({type(exc).__name__})"
+        ) from None
     finally:
         engine.dispose()
 
