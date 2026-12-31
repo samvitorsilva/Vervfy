@@ -262,6 +262,18 @@ def test_cleanup_database_url_rejects_wrong_role_or_database(monkeypatch, worker
         _cleanup_database_url()
 
 
+
+def test_cleanup_database_url_reports_safe_configuration_check(monkeypatch):
+    from scripts.storage_cleanup_worker import _cleanup_database_url
+
+    monkeypatch.delenv("VERVFY_STORAGE_CLEANUP_DATABASE_URL", raising=False)
+    checks = []
+    with pytest.raises(RuntimeError, match="VERVFY_STORAGE_CLEANUP_DATABASE_URL"):
+        _cleanup_database_url(diagnostic=checks.append)
+
+    assert checks == ["dedicated_database_url_missing"]
+
+
 def test_cleanup_database_url_requires_its_own_environment_variable(monkeypatch):
     from scripts.storage_cleanup_worker import _cleanup_database_url
 
