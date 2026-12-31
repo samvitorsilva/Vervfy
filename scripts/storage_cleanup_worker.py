@@ -371,8 +371,26 @@ def preflight_configuration(env=None):
             raise RuntimeError("Storage cleanup database identity is not verified")
         if enabled is not False:
             raise RuntimeError("Read-only preflight requires the managed Storage cleanup gate to be OFF")
-        if not all(api_access.values()):
-            raise RuntimeError("Supabase Storage API role, table grants, RLS, or scoped policies are incomplete")
+        failed_checks = sorted(
+            name for name, passed in api_access.items() if passed is not True
+        )
+        if failed_checks:
+            allowed_checks = {
+                "authenticated_storage_usage",
+                "authenticated_objects_select",
+                "authenticated_objects_delete",
+                "rls_enabled",
+                "scoped_select_policy",
+                "scoped_delete_policy",
+                "scoped_restrictive_policy",
+                "authenticated_helper_execute",
+                "auth_hook_execute",
+            }
+            safe_checks = [name for name in failed_checks if name in allowed_checks]
+            raise RuntimeError(
+                "Supabase Storage permission checks failed: "
+                + (",".join(safe_checks) if safe_checks else "unknown")
+            )
 
         storage = SupabaseStorageDeletionAdapter(
             binding,
