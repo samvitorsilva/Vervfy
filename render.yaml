@@ -57,6 +57,27 @@ services:
       - key: SUPABASE_BUCKET
         value: songs
 
+      # Supabase Storage cleanup is configured only in the Render dashboard.
+      # Keep credentials and safety flags dashboard-managed during Blueprint sync.
+      - key: VERVFY_STORAGE_CLEANUP_DATABASE_URL
+        sync: false
+      - key: VERVFY_STORAGE_CLEANUP_POOLER_HOST
+        sync: false
+      - key: VERVFY_STORAGE_CLEANUP_CA_FILE
+        sync: false
+      - key: VERVFY_STORAGE_CLEANUP_PROJECT_API_KEY
+        sync: false
+      - key: VERVFY_STORAGE_CLEANUP_AUTH_USER_ID
+        sync: false
+      - key: VERVFY_STORAGE_CLEANUP_AUTH_EMAIL
+        sync: false
+      - key: VERVFY_STORAGE_CLEANUP_AUTH_PASSWORD
+        sync: false
+      - key: VERVFY_STORAGE_CLEANUP_PREFLIGHT
+        sync: false
+      - key: VERVFY_PHYSICAL_STORAGE_CLEANUP
+        sync: false
+
       - key: REDIS_URL
         fromService:
           type: keyvalue
