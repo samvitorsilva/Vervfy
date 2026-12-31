@@ -406,6 +406,10 @@ def test_read_only_preflight_verifies_prerequisites_without_claiming_jobs(monkey
             if "cleanup_enabled" in query:
                 return SimpleNamespace(scalar_one=lambda: False)
             if "pg_catalog.has_schema_privilege" in query:
+                assert "JOIN pg_catalog.pg_namespace n" in query
+                assert "c.oid, 'SELECT'" in query
+                assert "c.oid, 'DELETE'" in query
+                assert "'storage.objects'::regclass" not in query
                 values = {
                     "authenticated_storage_usage": True,
                     "authenticated_objects_select": True,
