@@ -433,3 +433,41 @@ def test_read_only_preflight_refuses_when_database_gate_is_enabled(monkeypatch):
         with pytest.raises(RuntimeError, match="gate to be OFF"):
             module.preflight_configuration()
     assert engine.disposed is True
+
+
+def test_preflight_logs_blocked_pg_variable_name_without_its_value(monkeypatch, caplog):
+    from scripts import storage_cleanup_worker as module
+
+    secret_value = "do-not-log-this-postgres-host"
+    monkeypatch.setenv("VERVFY_PHYSICAL_STORAGE_CLEANUP", "0")
+    monkeypatch.setenv("VERVFY_ENVIRONMENT", "production")
+    monkeypatch.setenv("VERVFY_STORAGE_CLEANUP_PROJECT_API_KEY", "sb_publishable_test")
+    monkeypatch.setenv("VERVFY_STORAGE_CLEANUP_AUTH_EMAIL", "cleanup@example.invalid")
+    monkeypatch.setenv("VERVFY_STORAGE_CLEANUP_AUTH_PASSWORD", "not-a-real-password")
+    monkeypatch.setenv(
+        "VERVFY_STORAGE_CLEANUP_AUTH_USER_ID",
+        "94c0c975-9420-4ca7-b91f-1629b2e3ac03",
+    )
+    monkeypatch.setenv("PGHOST", secret_value)
+
+    with pytest.raises(RuntimeError, match="database_configuration"):
+        module.preflight_configuration()
+
+    assert "PGHOST" in caplog.text
+    assert secret_value not in caplog.text
+    assert "VERVFY_STORAGE_CLEANUP_DATABASE_URL" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "PGHOST", "PGHOSTADDR", "PGPORT", "PGDATABASE", "PGUSER",
+        "PGPASSWORD", "PGOPTIONS", "PGSERVICE", "PGSERVICEFILE",
+        "PGSSLMODE", "PGSSLROOTCERT", "PGSSLCERT", "PGSSLKEY",
+        "PGSSLCRL", "PGSSLCRLDIR", "PGTARGETSESSIONATTRS",
+    ],
+)
+def test_blocked_pg_environment_diagnostic_returns_names_only(name):
+    from scripts.storage_cleanup_worker import _blocked_pg_environment_names
+
+    assert _blocked_pg_environment_names({name: "private-value"}) == (name,)
