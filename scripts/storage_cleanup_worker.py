@@ -50,7 +50,12 @@ def _blocked_pg_environment_names(env=None):
 
 
 def _cleanup_database_url(env=None, diagnostic=None):
-    """Require a dedicated direct-login role and explicit certificate verification."""
+    """Require a dedicated production login and verified TLS on an approved route.
+
+    Render's outbound network is IPv4-only. Supabase direct database endpoints
+    are IPv6-only on projects without the IPv4 add-on, so production may use
+    the explicitly allowlisted shared session-pooler host on port 5432.
+    """
     values = os.environ if env is None else env
 
     def fail(check, message):
@@ -74,18 +79,31 @@ def _cleanup_database_url(env=None, diagnostic=None):
     if worker_url.drivername == "postgresql":
         worker_url = worker_url.set(drivername="postgresql+psycopg")
     expected_host = f"db.{PRODUCTION_PROJECT_REF}.supabase.co"
+    configured_pooler_host = values.get(
+        "VERVFY_STORAGE_CLEANUP_POOLER_HOST", ""
+    ).strip().lower()
+    direct_login = (
+        worker_url.host == expected_host
+        and worker_url.username == "storage_cleanup_worker"
+    )
+    session_pooler_login = (
+        bool(configured_pooler_host)
+        and configured_pooler_host.endswith(".pooler.supabase.com")
+        and configured_pooler_host != ".pooler.supabase.com"
+        and worker_url.host == configured_pooler_host
+        and worker_url.username == f"storage_cleanup_worker.{PRODUCTION_PROJECT_REF}"
+    )
     if (
         values.get("VERVFY_ENVIRONMENT", "").strip() != "production"
         or worker_url.drivername != "postgresql+psycopg"
-        or worker_url.username != "storage_cleanup_worker"
-        or worker_url.host != expected_host
+        or not (direct_login or session_pooler_login)
         or worker_url.port != 5432
         or worker_url.database != "postgres"
         or not worker_url.password
     ):
         fail(
             "database_url_identity",
-            "Storage cleanup database must use the dedicated direct production login",
+            "Storage cleanup database must use the dedicated direct or allowlisted session-pooler production login",
         )
 
     ca_path = Path(values.get("VERVFY_STORAGE_CLEANUP_CA_FILE", "").strip())
