@@ -42,7 +42,19 @@ secret.
    - `VERVFY_STORAGE_CLEANUP_AUTH_USER_ID`
    - `VERVFY_STORAGE_CLEANUP_PROJECT_API_KEY` (or use the existing
      `SUPABASE_PUBLISHABLE_KEY` / legacy `SUPABASE_ANON_KEY`)
-10. Keep `VERVFY_PHYSICAL_STORAGE_CLEANUP=0` until a disposable-account
+10. Render outbound database connections are IPv4-only. Supabase direct
+    database endpoints are IPv6-only unless the project has the IPv4 add-on.
+    Use the Supabase **shared Session pooler** connection (port 5432), not
+    transaction mode. Set `VERVFY_STORAGE_CLEANUP_POOLER_HOST` to the exact
+    pooler hostname shown in Supabase's Connect dialog, and configure
+    `VERVFY_STORAGE_CLEANUP_DATABASE_URL` with the dedicated role username
+    `storage_cleanup_worker.<PROJECT_REF>`, that exact host, port 5432,
+    database `postgres`, and query options
+    `sslmode=verify-full&sslrootcert=/etc/secrets/supabase-root.crt`.
+    Keep the CA path identical to `VERVFY_STORAGE_CLEANUP_CA_FILE`.
+    The application validates the exact configured pooler host and role;
+    it does not accept an arbitrary `.pooler.supabase.com` host.
+11. Keep `VERVFY_PHYSICAL_STORAGE_CLEANUP=0` until a disposable-account
     end-to-end test confirms provider deletion and absence verification.
 
 The Auth hook adds `user_role=storage_cleanup_worker` only for an enabled
