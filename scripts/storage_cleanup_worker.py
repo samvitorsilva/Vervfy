@@ -101,12 +101,12 @@ def _cleanup_database_url(env=None, diagnostic=None):
     query = dict(worker_url.query)
     if set(query) - {"sslmode", "sslrootcert", "gssencmode", "connect_timeout"}:
         fail("database_url_options", "Storage cleanup database URL has unsupported options")
-    if (
-        query.get("sslmode") != "verify-full"
-        or query.get("sslrootcert") != str(ca_path)
-        or query.get("gssencmode", "disable") != "disable"
-    ):
-        fail("tls_verification_options", "Storage cleanup database TLS verification is incomplete")
+    if query.get("sslmode") != "verify-full":
+        fail("tls_sslmode", "Storage cleanup database TLS mode must be verify-full")
+    if query.get("sslrootcert") != str(ca_path):
+        fail("tls_ca_path_mismatch", "Storage cleanup database CA path does not match the configured certificate")
+    if query.get("gssencmode", "disable") != "disable":
+        fail("tls_gssencmode", "Storage cleanup database GSS encryption must be disabled")
     query.update(
         sslmode="verify-full",
         sslrootcert=str(ca_path),
