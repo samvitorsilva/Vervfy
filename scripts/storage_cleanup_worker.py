@@ -293,11 +293,14 @@ def preflight_configuration(env=None):
         connect_args={"application_name": "vervfy-storage-cleanup-preflight", "connect_timeout": 5},
         hide_parameters=True,
     )
+    stage = "database_connection"
     try:
         with engine.connect() as connection:
+            stage = "database_identity"
             identity = connection.execute(text("""
                 SELECT session_user,current_user,current_database()
             """)).one()
+            stage = "cleanup_gate"
             enabled = connection.execute(text("""
                 SELECT vervfy_storage.cleanup_enabled(
                     :namespace_id,:environment,:endpoint,:bucket
@@ -308,6 +311,7 @@ def preflight_configuration(env=None):
                 "endpoint": binding.endpoint,
                 "bucket": binding.bucket,
             }).scalar_one()
+            stage = "storage_permissions"
             api_access = connection.execute(text("""
                 SELECT
                     pg_catalog.has_schema_privilege(
