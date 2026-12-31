@@ -1,4 +1,5 @@
 import threading
+import time
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -31,10 +32,17 @@ class B2Worker:
 class SupabaseWorker:
     def __init__(self):
         self.calls = 0
+        self.first_poll = threading.Event()
 
     def run_once(self):
         self.calls += 1
+        self.first_poll.set()
         return False
+
+
+def _enable_supabase(monkeypatch):
+    monkeypatch.setenv("VERVFY_B2_DELETION_WORKER_ENABLED", "0")
+    monkeypatch.setenv("VERVFY_PHYSICAL_STORAGE_CLEANUP", "1")
 
 
 def test_runtime_starts_with_all_processors_disabled(monkeypatch):
@@ -96,12 +104,46 @@ def test_runtime_stops_and_disposes_both_workers(monkeypatch):
     ):
         runtime = AccountDeletionRuntime()
         runtime.start()
+        assert supabase_worker.first_poll.wait(timeout=1)
         runtime.stop()
 
     assert b2_worker.stopped.is_set()
     assert b2_engine.disposed and b2_client.closed
     assert supabase_engine.disposed
-    assert supabase_worker.calls >= 0
+    assert supabase_worker.calls >= 1
+
+
+def test_supabase_runtime_recovers_from_poll_failure(monkeypatch, caplog):
+    _enable_supabase(monkeypatch)
+    supabase_engine = Resource()
+    second_poll = threading.Event()
+
+    class RecoveringWorker:
+        def __init__(self):
+            self.calls = 0
+
+        def run_once(self):
+            self.calls += 1
+            if self.calls == 1:
+                raise RuntimeError("synthetic poll failure")
+            second_poll.set()
+            return False
+
+    worker = RecoveringWorker()
+    with patch(
+        "scripts.storage_cleanup_worker.build_worker",
+        return_value=(worker, supabase_engine, 0.01),
+    ):
+        runtime = AccountDeletionRuntime()
+        with caplog.at_level("INFO", logger="vervfy.account_deletion_runtime"):
+            runtime.start()
+            assert second_poll.wait(timeout=1)
+            runtime.stop()
+
+    assert worker.calls >= 2
+    assert supabase_engine.disposed
+    assert "Supabase storage cleanup iteration failed (RuntimeError)" in caplog.text
+    assert "Supabase storage cleanup worker database poll succeeded" in caplog.text
 
 
 def test_runtime_requires_successful_preflight_before_starting_enabled_worker(monkeypatch):
