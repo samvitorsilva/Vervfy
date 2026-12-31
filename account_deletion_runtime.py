@@ -31,7 +31,39 @@ class AccountDeletionRuntime:
         preflight = os.environ.get("VERVFY_B2_DELETION_DB_PREFLIGHT", "0").strip()
         if preflight not in {"0", "1"}:
             raise RuntimeError("VERVFY_B2_DELETION_DB_PREFLIGHT must be exactly 0 or 1")
+        storage_preflight = os.environ.get("VERVFY_STORAGE_CLEANUP_PREFLIGHT", "0").strip()
+        if storage_preflight not in {"0", "1"}:
+            raise RuntimeError("VERVFY_STORAGE_CLEANUP_PREFLIGHT must be exactly 0 or 1")
         try:
+            if storage_preflight == "1":
+                print(
+                    "Supabase cleanup read-only preflight: starting; deletion flag must remain 0",
+                    flush=True,
+                )
+                try:
+                    from scripts.storage_cleanup_worker import preflight_configuration
+
+                    result = preflight_configuration()
+                except Exception as exc:  # noqa: BLE001 - never log credentials or connection details
+                    log.warning(
+                        "Supabase cleanup read-only preflight FAILED (%s)",
+                        type(exc).__name__,
+                    )
+                    print(
+                        f"Supabase cleanup read-only preflight: FAILED ({type(exc).__name__})",
+                        flush=True,
+                    )
+                else:
+                    log.info("Supabase cleanup read-only preflight passed")
+                    print(
+                        "Supabase cleanup read-only preflight: VERIFIED database identity, gate OFF, Storage policies, and Auth identity",
+                        flush=True,
+                    )
+            else:
+                print(
+                    "Supabase cleanup read-only preflight: skipped (flag is 0)",
+                    flush=True,
+                )
             if preflight == "1":
                 print("B2 deletion startup preflight: starting (database identity and B2 authorization only)", flush=True)
                 from b2_deletion_worker import check_database_connection, check_b2_credentials
