@@ -49,6 +49,23 @@ class AccountDeletionRuntime:
                         "Supabase cleanup read-only preflight FAILED (%s)",
                         type(exc).__name__,
                     )
+                    stage_prefix = "Supabase cleanup preflight stage failed: "
+                    if type(exc) is RuntimeError and str(exc).startswith(stage_prefix):
+                        detail = str(exc)[len(stage_prefix):]
+                        allowed_stages = {
+                            "database_connection",
+                            "database_identity",
+                            "cleanup_gate",
+                            "storage_permissions",
+                            "auth_adapter_setup",
+                            "auth_token_validation",
+                        }
+                        stage, separator, error_type = detail.partition(" (")
+                        if separator and stage in allowed_stages and error_type.endswith(")"):
+                            safe_type = error_type[:-1]
+                            if safe_type in {"RuntimeError", "OperationalError", "InterfaceError", "TimeoutError", "HTTPError", "APIError", "ValueError"}:
+                                log.warning("Supabase cleanup preflight failed stage: %s (%s)", stage, safe_type)
+                                print(f"Supabase cleanup preflight failed stage: {stage} ({safe_type})", flush=True)
                     safe_prefix = "Supabase Storage permission checks failed: "
                     if (
                         type(exc) is RuntimeError
