@@ -49,6 +49,35 @@ class AccountDeletionRuntime:
                         "Supabase cleanup read-only preflight FAILED (%s)",
                         type(exc).__name__,
                     )
+                    safe_prefix = "Supabase Storage permission checks failed: "
+                    if (
+                        type(exc) is RuntimeError
+                        and str(exc).startswith(safe_prefix)
+                    ):
+                        safe_checks = str(exc)[len(safe_prefix):]
+                        allowed = {
+                            "authenticated_storage_usage",
+                            "authenticated_objects_select",
+                            "authenticated_objects_delete",
+                            "rls_enabled",
+                            "scoped_select_policy",
+                            "scoped_delete_policy",
+                            "scoped_restrictive_policy",
+                            "authenticated_helper_execute",
+                            "auth_hook_execute",
+                            "unknown",
+                        }
+                        names = safe_checks.split(",")
+                        if names and all(name in allowed for name in names):
+                            log.warning(
+                                "Supabase cleanup preflight failed checks: %s",
+                                ",".join(names),
+                            )
+                            print(
+                                "Supabase cleanup preflight failed checks: "
+                                + ",".join(names),
+                                flush=True,
+                            )
                     print(
                         f"Supabase cleanup read-only preflight: FAILED ({type(exc).__name__})",
                         flush=True,
