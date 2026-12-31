@@ -274,6 +274,58 @@ def test_cleanup_database_url_reports_safe_configuration_check(monkeypatch):
     assert checks == ["dedicated_database_url_missing"]
 
 
+def test_cleanup_database_url_accepts_allowlisted_session_pooler(monkeypatch, tmp_path):
+    from scripts.storage_cleanup_worker import _cleanup_database_url
+
+    ca_path = tmp_path / "test-ca.pem"
+    ca_path.write_text("test CA bundle")
+    pooler_host = "aws-0-us-east-005.pooler.supabase.com"
+    worker_url = (
+        "postgresql://storage_cleanup_worker.llxmskxxchpmeavorusj:cleanup-secret@"
+        + pooler_host
+        + ":5432/postgres?sslmode=verify-full&sslrootcert="
+        + str(ca_path)
+    )
+    _set_database_urls(monkeypatch, worker_url, ca_path)
+    monkeypatch.setenv("VERVFY_STORAGE_CLEANUP_POOLER_HOST", pooler_host)
+
+    url = _cleanup_database_url()
+
+    assert url.username == "storage_cleanup_worker.llxmskxxchpmeavorusj"
+    assert url.host == pooler_host
+    assert url.port == 5432
+    assert url.query["sslmode"] == "verify-full"
+    assert url.query["sslrootcert"] == str(ca_path.resolve())
+
+
+@pytest.mark.parametrize(
+    ("pooler_host", "username"),
+    [
+        ("other-0-us-east-005.pooler.supabase.com", "storage_cleanup_worker.llxmskxxchpmeavorusj"),
+        ("aws-0-us-east-005.pooler.supabase.com", "storage_cleanup_worker"),
+    ],
+)
+def test_cleanup_database_url_rejects_unapproved_pooler_identity(
+    monkeypatch, tmp_path, pooler_host, username
+):
+    from scripts.storage_cleanup_worker import _cleanup_database_url
+
+    ca_path = tmp_path / "test-ca.pem"
+    ca_path.write_text("test CA bundle")
+    worker_url = (
+        f"postgresql://{username}:cleanup-secret@{pooler_host}:5432/postgres?"
+        f"sslmode=verify-full&sslrootcert={ca_path}"
+    )
+    _set_database_urls(monkeypatch, worker_url, ca_path)
+    monkeypatch.setenv(
+        "VERVFY_STORAGE_CLEANUP_POOLER_HOST",
+        "aws-0-us-east-005.pooler.supabase.com",
+    )
+
+    with pytest.raises(RuntimeError, match="dedicated direct or allowlisted session-pooler"):
+        _cleanup_database_url()
+
+
 def test_cleanup_database_url_accepts_equivalent_resolved_ca_path(monkeypatch, tmp_path):
     from scripts.storage_cleanup_worker import _cleanup_database_url
 
