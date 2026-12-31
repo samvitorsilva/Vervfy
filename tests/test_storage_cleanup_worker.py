@@ -274,6 +274,26 @@ def test_cleanup_database_url_reports_safe_configuration_check(monkeypatch):
     assert checks == ["dedicated_database_url_missing"]
 
 
+def test_cleanup_database_url_accepts_equivalent_resolved_ca_path(monkeypatch, tmp_path):
+    from scripts.storage_cleanup_worker import _cleanup_database_url
+
+    ca_path = tmp_path / "test-ca.pem"
+    ca_path.write_text("test CA bundle")
+    alias_path = tmp_path / "alias-ca.pem"
+    alias_path.symlink_to(ca_path)
+    worker_url = (
+        "postgresql://storage_cleanup_worker:cleanup-secret@"
+        "db.llxmskxxchpmeavorusj.supabase.co:5432/postgres?"
+        "sslmode=verify-full&sslrootcert="
+        + str(alias_path)
+    )
+    _set_database_urls(monkeypatch, worker_url, ca_path)
+
+    url = _cleanup_database_url()
+
+    assert url.query["sslrootcert"] == str(ca_path.resolve())
+
+
 @pytest.mark.parametrize(
     ("tls_options", "expected_check"),
     [
