@@ -253,6 +253,15 @@ def build_worker(env=None):
         raise
 
 
+def _preflight_stage(stage, operation):
+    try:
+        return operation()
+    except Exception as exc:
+        raise RuntimeError(
+            f"Supabase cleanup preflight stage failed: {stage} ({type(exc).__name__})"
+        ) from None
+
+
 def preflight_configuration(env=None):
     """Verify Supabase cleanup prerequisites without claiming or deleting jobs.
 
@@ -285,14 +294,14 @@ def preflight_configuration(env=None):
 
     from storage_lifecycle import configured_binding, SupabaseStorageDeletionAdapter
 
-    database_url = _cleanup_database_url(values)
-    binding = configured_binding()
-    engine = create_engine(
+    database_url = _preflight_stage("database_configuration", lambda: _cleanup_database_url(values))
+    binding = _preflight_stage("storage_binding", configured_binding)
+    engine = _preflight_stage("database_engine", lambda: create_engine(
         database_url,
         poolclass=NullPool,
         connect_args={"application_name": "vervfy-storage-cleanup-preflight", "connect_timeout": 5},
         hide_parameters=True,
-    )
+    ))
     stage = "database_connection"
     try:
         with engine.connect() as connection:
