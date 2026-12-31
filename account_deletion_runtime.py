@@ -53,6 +53,9 @@ class AccountDeletionRuntime:
                     if type(exc) is RuntimeError and str(exc).startswith(stage_prefix):
                         detail = str(exc)[len(stage_prefix):]
                         allowed_stages = {
+                            "database_configuration",
+                            "storage_binding",
+                            "database_engine",
                             "database_connection",
                             "database_identity",
                             "cleanup_gate",
