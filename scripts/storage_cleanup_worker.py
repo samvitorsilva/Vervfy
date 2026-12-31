@@ -103,7 +103,15 @@ def _cleanup_database_url(env=None, diagnostic=None):
         fail("database_url_options", "Storage cleanup database URL has unsupported options")
     if query.get("sslmode") != "verify-full":
         fail("tls_sslmode", "Storage cleanup database TLS mode must be verify-full")
-    if query.get("sslrootcert") != str(ca_path):
+    url_ca_value = query.get("sslrootcert", "")
+    url_ca_path = Path(url_ca_value)
+    if not url_ca_path.is_absolute():
+        fail("tls_ca_path_mismatch", "Storage cleanup database CA path must be absolute")
+    try:
+        url_ca_path = url_ca_path.resolve(strict=True)
+    except OSError:
+        fail("tls_ca_path_mismatch", "Storage cleanup database CA path is unavailable")
+    if url_ca_path != ca_path:
         fail("tls_ca_path_mismatch", "Storage cleanup database CA path does not match the configured certificate")
     if query.get("gssencmode", "disable") != "disable":
         fail("tls_gssencmode", "Storage cleanup database GSS encryption must be disabled")
