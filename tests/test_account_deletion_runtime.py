@@ -189,3 +189,46 @@ def test_runtime_does_not_start_worker_when_enabled_preflight_fails(monkeypatch)
             runtime.start()
     build.assert_not_called()
     assert runtime._threads == []
+
+
+def test_runtime_runs_supabase_read_only_preflight_without_starting_worker(monkeypatch, caplog):
+    monkeypatch.setenv("VERVFY_B2_DELETION_WORKER_ENABLED", "0")
+    monkeypatch.setenv("VERVFY_PHYSICAL_STORAGE_CLEANUP", "0")
+    monkeypatch.setenv("VERVFY_STORAGE_CLEANUP_PREFLIGHT", "1")
+
+    calls = []
+    with patch(
+        "scripts.storage_cleanup_worker.preflight_configuration",
+        side_effect=lambda: calls.append("preflight") or {
+            "read_only": True,
+            "cleanup_gate_off": True,
+        },
+    ):
+        runtime = AccountDeletionRuntime()
+        with caplog.at_level("INFO", logger="vervfy.account_deletion_runtime"):
+            runtime.start()
+            runtime.stop()
+
+    assert calls == ["preflight"]
+    assert runtime._workers == []
+    assert runtime._threads == []
+    assert "Supabase cleanup read-only preflight passed" in caplog.text
+
+
+def test_runtime_logs_supabase_preflight_failure_without_enabling_cleanup(monkeypatch, caplog):
+    monkeypatch.setenv("VERVFY_B2_DELETION_WORKER_ENABLED", "0")
+    monkeypatch.setenv("VERVFY_PHYSICAL_STORAGE_CLEANUP", "0")
+    monkeypatch.setenv("VERVFY_STORAGE_CLEANUP_PREFLIGHT", "1")
+
+    with patch(
+        "scripts.storage_cleanup_worker.preflight_configuration",
+        side_effect=RuntimeError("synthetic preflight failure"),
+    ):
+        runtime = AccountDeletionRuntime()
+        with caplog.at_level("WARNING", logger="vervfy.account_deletion_runtime"):
+            runtime.start()
+            runtime.stop()
+
+    assert runtime._workers == []
+    assert runtime._threads == []
+    assert "Supabase cleanup read-only preflight FAILED (RuntimeError)" in caplog.text
