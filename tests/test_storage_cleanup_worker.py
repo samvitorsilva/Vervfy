@@ -277,3 +277,159 @@ def test_cleanup_database_url_requires_its_own_environment_variable(monkeypatch)
 
     with pytest.raises(RuntimeError, match="VERVFY_STORAGE_CLEANUP_DATABASE_URL"):
         _cleanup_database_url()
+
+
+
+def test_read_only_preflight_verifies_prerequisites_without_claiming_jobs(monkeypatch):
+    from scripts import storage_cleanup_worker as module
+
+    class Connection:
+        def execute(self, statement, params=None):
+            query = str(statement)
+            if "SELECT session_user" in query:
+                return SimpleNamespace(one=lambda: (
+                    "storage_cleanup_worker", "storage_cleanup_worker", "postgres"
+                ))
+            if "cleanup_enabled" in query:
+                return SimpleNamespace(scalar_one=lambda: False)
+            if "pg_catalog.has_schema_privilege" in query:
+                values = {
+                    "authenticated_storage_usage": True,
+                    "authenticated_objects_select": True,
+                    "authenticated_objects_delete": True,
+                    "rls_enabled": True,
+                    "scoped_select_policy": True,
+                    "scoped_delete_policy": True,
+                    "scoped_restrictive_policy": True,
+                    "authenticated_helper_execute": True,
+                    "auth_hook_execute": True,
+                }
+                return SimpleNamespace(
+                    mappings=lambda: SimpleNamespace(one=lambda: values)
+                )
+            raise AssertionError(f"Unexpected preflight SQL: {query}")
+
+    class Engine:
+        disposed = False
+
+        def connect(self):
+            class Context:
+                def __enter__(self):
+                    return Connection()
+
+                def __exit__(self, *args):
+                    return False
+            return Context()
+
+        def dispose(self):
+            self.disposed = True
+
+    engine = Engine()
+    token_calls = []
+    monkeypatch.setenv("VERVFY_PHYSICAL_STORAGE_CLEANUP", "0")
+    monkeypatch.setenv("VERVFY_ENVIRONMENT", "production")
+    monkeypatch.setenv("VERVFY_STORAGE_CLEANUP_PROJECT_API_KEY", "sb_publishable_test")
+    monkeypatch.setenv("VERVFY_STORAGE_CLEANUP_AUTH_EMAIL", "cleanup@example.invalid")
+    monkeypatch.setenv("VERVFY_STORAGE_CLEANUP_AUTH_PASSWORD", "not-a-real-password")
+    monkeypatch.setenv(
+        "VERVFY_STORAGE_CLEANUP_AUTH_USER_ID",
+        "94c0c975-9420-4ca7-b91f-1629b2e3ac03",
+    )
+    binding = SimpleNamespace(
+        namespace_id=NAMESPACE,
+        environment="production",
+        endpoint="https://project.supabase.co",
+        bucket="songs",
+    )
+    adapter = SimpleNamespace(
+        token_provider=SimpleNamespace(
+            get_access_token=lambda: token_calls.append("validated")
+        )
+    )
+
+    with (
+        patch.object(module, "_cleanup_database_url", return_value="postgresql://unused"),
+        patch("storage_lifecycle.configured_binding", return_value=binding),
+        patch.object(module, "create_engine", return_value=engine),
+        patch(
+            "storage_lifecycle.SupabaseStorageDeletionAdapter",
+            return_value=adapter,
+        ),
+    ):
+        result = module.preflight_configuration()
+
+    assert result == {
+        "database_identity_verified": True,
+        "cleanup_gate_off": True,
+        "storage_permissions_verified": True,
+        "auth_identity_verified": True,
+        "read_only": True,
+    }
+    assert token_calls == ["validated"]
+    assert engine.disposed is True
+
+
+def test_read_only_preflight_refuses_when_cleanup_flag_is_enabled(monkeypatch):
+    from scripts import storage_cleanup_worker as module
+
+    monkeypatch.setenv("VERVFY_PHYSICAL_STORAGE_CLEANUP", "1")
+    monkeypatch.setenv("VERVFY_ENVIRONMENT", "production")
+    with patch.object(module, "create_engine") as create_engine:
+        with pytest.raises(RuntimeError, match="flag 0"):
+            module.preflight_configuration()
+    create_engine.assert_not_called()
+
+
+def test_read_only_preflight_refuses_when_database_gate_is_enabled(monkeypatch):
+    from scripts import storage_cleanup_worker as module
+
+    class Connection:
+        def execute(self, statement, params=None):
+            query = str(statement)
+            if "SELECT session_user" in query:
+                return SimpleNamespace(one=lambda: (
+                    "storage_cleanup_worker", "storage_cleanup_worker", "postgres"
+                ))
+            if "cleanup_enabled" in query:
+                return SimpleNamespace(scalar_one=lambda: True)
+            raise AssertionError("ACL query must not run after enabled gate")
+
+    class Engine:
+        disposed = False
+
+        def connect(self):
+            class Context:
+                def __enter__(self):
+                    return Connection()
+
+                def __exit__(self, *args):
+                    return False
+            return Context()
+
+        def dispose(self):
+            self.disposed = True
+
+    engine = Engine()
+    monkeypatch.setenv("VERVFY_PHYSICAL_STORAGE_CLEANUP", "0")
+    monkeypatch.setenv("VERVFY_ENVIRONMENT", "production")
+    monkeypatch.setenv("VERVFY_STORAGE_CLEANUP_PROJECT_API_KEY", "sb_publishable_test")
+    monkeypatch.setenv("VERVFY_STORAGE_CLEANUP_AUTH_EMAIL", "cleanup@example.invalid")
+    monkeypatch.setenv("VERVFY_STORAGE_CLEANUP_AUTH_PASSWORD", "not-a-real-password")
+    monkeypatch.setenv(
+        "VERVFY_STORAGE_CLEANUP_AUTH_USER_ID",
+        "94c0c975-9420-4ca7-b91f-1629b2e3ac03",
+    )
+    binding = SimpleNamespace(
+        namespace_id=NAMESPACE,
+        environment="production",
+        endpoint="https://project.supabase.co",
+        bucket="songs",
+    )
+    with (
+        patch.object(module, "_cleanup_database_url", return_value="postgresql://unused"),
+        patch("storage_lifecycle.configured_binding", return_value=binding),
+        patch.object(module, "create_engine", return_value=engine),
+    ):
+        with pytest.raises(RuntimeError, match="gate to be OFF"):
+            module.preflight_configuration()
+    assert engine.disposed is True
