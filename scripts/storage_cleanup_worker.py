@@ -32,17 +32,31 @@ FAILURE_CODES = {
 }
 
 
+_BLOCKED_PG_ENVIRONMENT_NAMES = (
+    "PGHOST", "PGHOSTADDR", "PGPORT", "PGDATABASE", "PGUSER",
+    "PGPASSWORD", "PGOPTIONS", "PGSERVICE", "PGSERVICEFILE",
+    "PGSSLMODE", "PGSSLROOTCERT", "PGSSLCERT", "PGSSLKEY",
+    "PGSSLCRL", "PGSSLCRLDIR", "PGTARGETSESSIONATTRS",
+)
+
+
+def _blocked_pg_environment_names(env=None):
+    """Return names only; never expose inherited PostgreSQL environment values."""
+    values = os.environ if env is None else env
+    return tuple(
+        name for name in _BLOCKED_PG_ENVIRONMENT_NAMES
+        if values.get(name, "").strip()
+    )
+
+
 def _cleanup_database_url(env=None):
     """Require a dedicated direct-login role and explicit certificate verification."""
     values = os.environ if env is None else env
-    for name in (
-        "PGHOST", "PGHOSTADDR", "PGPORT", "PGDATABASE", "PGUSER",
-        "PGPASSWORD", "PGOPTIONS", "PGSERVICE", "PGSERVICEFILE",
-        "PGSSLMODE", "PGSSLROOTCERT", "PGSSLCERT", "PGSSLKEY",
-        "PGSSLCRL", "PGSSLCRLDIR", "PGTARGETSESSIONATTRS",
-    ):
-        if values.get(name, "").strip():
-            raise RuntimeError(f"Unset {name}; use the dedicated cleanup database URL")
+    blocked_names = _blocked_pg_environment_names(values)
+    if blocked_names:
+        raise RuntimeError(
+            f"Unset {blocked_names[0]}; use the dedicated cleanup database URL"
+        )
     raw_url = values.get("VERVFY_STORAGE_CLEANUP_DATABASE_URL", "").strip()
     if not raw_url:
         raise RuntimeError("VERVFY_STORAGE_CLEANUP_DATABASE_URL is required")
@@ -294,6 +308,12 @@ def preflight_configuration(env=None):
 
     from storage_lifecycle import configured_binding, SupabaseStorageDeletionAdapter
 
+    blocked_pg_names = _blocked_pg_environment_names(values)
+    if blocked_pg_names:
+        log.warning(
+            "Supabase cleanup preflight blocked by PostgreSQL environment variable names: %s",
+            ",".join(blocked_pg_names),
+        )
     database_url = _preflight_stage("database_configuration", lambda: _cleanup_database_url(values))
     binding = _preflight_stage("storage_binding", configured_binding)
     engine = _preflight_stage("database_engine", lambda: create_engine(
