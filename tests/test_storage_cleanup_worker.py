@@ -1,4 +1,8 @@
+import os
+import subprocess
+import sys
 import uuid
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -11,6 +15,21 @@ NAMESPACE = uuid.UUID("12345678-1234-4234-8234-123456789abc")
 OBJECT = uuid.UUID("abcdefab-cdef-4abc-8def-abcdefabcdef")
 TOKEN = uuid.UUID("aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee")
 PATH = f"v2/{NAMESPACE}/nate/audio/{OBJECT}.mp3"
+
+
+def test_storage_lifecycle_import_does_not_require_application_database_url():
+    env = os.environ.copy()
+    env.pop("DATABASE_URL", None)
+    result = subprocess.run(
+        [sys.executable, "-c", "import storage_lifecycle"],
+        cwd=Path(__file__).resolve().parents[1],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
 
 
 class Result:

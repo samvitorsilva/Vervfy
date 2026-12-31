@@ -29,7 +29,6 @@ from sqlalchemy.exc import SQLAlchemyError
 
 import audio_security
 import audio_store
-from db import tenant_session
 from storage_adapters import (
     LOCAL_NAMESPACE_ENVIRONMENT,
     LOCAL_STORAGE_BUCKET,
@@ -57,6 +56,12 @@ TRANSFER_RETRY_MAX_SECONDS = 2
 LOCK_TIMEOUT_MS = 1000
 STATEMENT_TIMEOUT_MS = 5000
 IDLE_TRANSACTION_TIMEOUT_MS = 70000
+
+
+def tenant_session(user_id: str):
+    from db import tenant_session as open_tenant_session
+
+    return open_tenant_session(user_id)
 
 
 class StorageWritersPaused(audio_store.StorageError):
