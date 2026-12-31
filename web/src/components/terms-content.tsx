@@ -6,6 +6,7 @@ import { useLanguage } from "@/lib/i18n";
 
 export default function TermsContent() {
   const { language, t } = useLanguage();
+  const privacyHref = language === "en" ? "/privacy" : language === "pt-BR" ? "/pt/privacy" : `/${language}/privacy`;
 
   return (
     <LegalDocument title="Terms and Conditions">
