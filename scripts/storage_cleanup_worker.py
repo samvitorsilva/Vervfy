@@ -49,21 +49,27 @@ def _blocked_pg_environment_names(env=None):
     )
 
 
-def _cleanup_database_url(env=None):
+def _cleanup_database_url(env=None, diagnostic=None):
     """Require a dedicated direct-login role and explicit certificate verification."""
     values = os.environ if env is None else env
+
+    def fail(check, message):
+        if diagnostic is not None:
+            diagnostic(check)
+        raise RuntimeError(message)
     blocked_names = _blocked_pg_environment_names(values)
     if blocked_names:
-        raise RuntimeError(
-            f"Unset {blocked_names[0]}; use the dedicated cleanup database URL"
+        fail(
+            "blocked_postgres_environment",
+            f"Unset {blocked_names[0]}; use the dedicated cleanup database URL",
         )
     raw_url = values.get("VERVFY_STORAGE_CLEANUP_DATABASE_URL", "").strip()
     if not raw_url:
-        raise RuntimeError("VERVFY_STORAGE_CLEANUP_DATABASE_URL is required")
+        fail("dedicated_database_url_missing", "VERVFY_STORAGE_CLEANUP_DATABASE_URL is required")
     try:
         worker_url = make_url(raw_url)
     except (ArgumentError, TypeError, ValueError):
-        raise RuntimeError("Storage cleanup database configuration is invalid") from None
+        fail("database_url_parse", "Storage cleanup database configuration is invalid")
 
     if worker_url.drivername == "postgresql":
         worker_url = worker_url.set(drivername="postgresql+psycopg")
@@ -77,29 +83,30 @@ def _cleanup_database_url(env=None):
         or worker_url.database != "postgres"
         or not worker_url.password
     ):
-        raise RuntimeError(
-            "Storage cleanup database must use the dedicated direct production login"
+        fail(
+            "database_url_identity",
+            "Storage cleanup database must use the dedicated direct production login",
         )
 
     ca_path = Path(values.get("VERVFY_STORAGE_CLEANUP_CA_FILE", "").strip())
     if not ca_path.is_absolute():
-        raise RuntimeError("Storage cleanup CA file must be an absolute path")
+        fail("ca_path_not_absolute", "Storage cleanup CA file must be an absolute path")
     try:
         ca_path = ca_path.resolve(strict=True)
     except OSError:
-        raise RuntimeError("Storage cleanup CA file is unavailable") from None
+        fail("ca_file_unavailable", "Storage cleanup CA file is unavailable")
     if not ca_path.is_file() or not os.access(ca_path, os.R_OK):
-        raise RuntimeError("Storage cleanup CA file is not readable")
+        fail("ca_file_not_readable", "Storage cleanup CA file is not readable")
 
     query = dict(worker_url.query)
     if set(query) - {"sslmode", "sslrootcert", "gssencmode", "connect_timeout"}:
-        raise RuntimeError("Storage cleanup database URL has unsupported options")
+        fail("database_url_options", "Storage cleanup database URL has unsupported options")
     if (
         query.get("sslmode") != "verify-full"
         or query.get("sslrootcert") != str(ca_path)
         or query.get("gssencmode", "disable") != "disable"
     ):
-        raise RuntimeError("Storage cleanup database TLS verification is incomplete")
+        fail("tls_verification_options", "Storage cleanup database TLS verification is incomplete")
     query.update(
         sslmode="verify-full",
         sslrootcert=str(ca_path),
@@ -314,7 +321,15 @@ def preflight_configuration(env=None):
             "Supabase cleanup preflight blocked by PostgreSQL environment variable names: %s",
             ",".join(blocked_pg_names),
         )
-    database_url = _preflight_stage("database_configuration", lambda: _cleanup_database_url(values))
+    database_url = _preflight_stage(
+        "database_configuration",
+        lambda: _cleanup_database_url(
+            values,
+            diagnostic=lambda check: log.warning(
+                "Supabase cleanup database configuration check failed: %s", check
+            ),
+        ),
+    )
     binding = _preflight_stage("storage_binding", configured_binding)
     engine = _preflight_stage("database_engine", lambda: create_engine(
         database_url,
