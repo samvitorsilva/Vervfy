@@ -218,10 +218,10 @@ def build_worker(env=None):
                         'authenticated','storage','USAGE'
                     ) AS authenticated_storage_usage,
                     pg_catalog.has_table_privilege(
-                        'authenticated','storage.objects','SELECT'
+                        'authenticated', c.oid, 'SELECT'
                     ) AS authenticated_objects_select,
                     pg_catalog.has_table_privilege(
-                        'authenticated','storage.objects','DELETE'
+                        'authenticated', c.oid, 'DELETE'
                     ) AS authenticated_objects_delete,
                     c.relrowsecurity AS rls_enabled,
                     EXISTS (
@@ -273,7 +273,8 @@ def build_worker(env=None):
                         'EXECUTE'
                     ) AS auth_hook_execute
                 FROM pg_catalog.pg_class c
-                WHERE c.oid='storage.objects'::regclass
+                JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                WHERE n.nspname = 'storage' AND c.relname = 'objects'
             """)).mappings().one()
         if tuple(identity) != ("storage_cleanup_worker", "storage_cleanup_worker", "postgres"):
             raise RuntimeError("Storage cleanup database identity is not verified")
@@ -388,10 +389,10 @@ def preflight_configuration(env=None):
                         'authenticated','storage','USAGE'
                     ) AS authenticated_storage_usage,
                     pg_catalog.has_table_privilege(
-                        'authenticated','storage.objects','SELECT'
+                        'authenticated', c.oid, 'SELECT'
                     ) AS authenticated_objects_select,
                     pg_catalog.has_table_privilege(
-                        'authenticated','storage.objects','DELETE'
+                        'authenticated', c.oid, 'DELETE'
                     ) AS authenticated_objects_delete,
                     c.relrowsecurity AS rls_enabled,
                     EXISTS (
@@ -443,7 +444,8 @@ def preflight_configuration(env=None):
                         'EXECUTE'
                     ) AS auth_hook_execute
                 FROM pg_catalog.pg_class c
-                WHERE c.oid='storage.objects'::regclass
+                JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                WHERE n.nspname = 'storage' AND c.relname = 'objects'
             """)).mappings().one()
         if tuple(identity) != ("storage_cleanup_worker", "storage_cleanup_worker", "postgres"):
             raise RuntimeError("Storage cleanup database identity is not verified")
