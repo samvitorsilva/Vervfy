@@ -412,16 +412,23 @@ def test_cleanup_database_url_requires_its_own_environment_variable(monkeypatch)
 
 
 
-def test_read_only_preflight_verifies_prerequisites_without_claiming_jobs(monkeypatch):
+@pytest.mark.parametrize(
+    ("identity", "identity_mismatch"),
+    [
+        (("storage_cleanup_worker", "storage_cleanup_worker", "postgres"), False),
+        (("unexpected_role", "storage_cleanup_worker", "postgres"), True),
+    ],
+)
+def test_read_only_preflight_verifies_prerequisites_without_claiming_jobs(
+    monkeypatch, caplog, identity, identity_mismatch
+):
     from scripts import storage_cleanup_worker as module
 
     class Connection:
         def execute(self, statement, params=None):
             query = str(statement)
             if "SELECT session_user" in query:
-                return SimpleNamespace(one=lambda: (
-                    "storage_cleanup_worker", "storage_cleanup_worker", "postgres"
-                ))
+                return SimpleNamespace(one=lambda: identity)
             if "cleanup_enabled" in query:
                 return SimpleNamespace(scalar_one=lambda: False)
             if "pg_catalog.has_schema_privilege" in query:
@@ -488,8 +495,20 @@ def test_read_only_preflight_verifies_prerequisites_without_claiming_jobs(monkey
             return_value=adapter,
         ),
     ):
-        result = module.preflight_configuration()
+        if identity_mismatch:
+            with caplog.at_level("ERROR", logger="vervfy.storage_cleanup_worker"):
+                with pytest.raises(RuntimeError, match="database_identity"):
+                    module.preflight_configuration()
+            assert (
+                "stage=database_identity exception=RuntimeError"
+                in caplog.text
+            )
+        else:
+            result = module.preflight_configuration()
 
+    if identity_mismatch:
+        assert engine.disposed is True
+        return
     assert result == {
         "database_identity_verified": True,
         "cleanup_gate_off": True,
@@ -588,6 +607,58 @@ def test_preflight_logs_blocked_pg_variable_name_without_its_value(monkeypatch, 
     assert "PGHOST" in caplog.text
     assert secret_value not in caplog.text
     assert "VERVFY_STORAGE_CLEANUP_DATABASE_URL" not in caplog.text
+
+
+def test_read_only_preflight_logs_early_failure_stage_without_values(monkeypatch, caplog):
+    from scripts import storage_cleanup_worker as module
+
+    with caplog.at_level("ERROR", logger="vervfy.storage_cleanup_worker"):
+        with pytest.raises(RuntimeError, match="environment_configuration"):
+            module.preflight_configuration(
+                {
+                    "VERVFY_PHYSICAL_STORAGE_CLEANUP": "0",
+                    "VERVFY_ENVIRONMENT": "staging",
+                }
+            )
+
+    assert "stage=environment_configuration" in caplog.text
+    assert "exception=RuntimeError" in caplog.text
+    assert "sqlstate=unavailable" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("state_attribute", "state"),
+    [("sqlstate", "42501"), ("pgcode", "42601")],
+)
+def test_preflight_stage_logs_unallowlisted_dbapi_error_safely(
+    caplog, state_attribute, state
+):
+    from sqlalchemy.exc import ProgrammingError
+
+    from scripts import storage_cleanup_worker as module
+
+    class DriverError(Exception):
+        pass
+
+    driver_error = DriverError("dsn-and-password-sentinel")
+    setattr(driver_error, state_attribute, state)
+    error = ProgrammingError("SELECT private_setting", {}, driver_error)
+
+    def fail():
+        raise error
+
+    with caplog.at_level("ERROR", logger="vervfy.storage_cleanup_worker"):
+        with pytest.raises(
+            RuntimeError,
+            match=r"storage_permissions \(ProgrammingError\)",
+        ):
+            module._preflight_stage("storage_permissions", fail)
+
+    assert "stage=storage_permissions" in caplog.text
+    assert "exception=ProgrammingError" in caplog.text
+    assert f"sqlstate={state}" in caplog.text
+    assert "dsn-and-password-sentinel" not in caplog.text
+    assert "private_setting" not in caplog.text
 
 
 @pytest.mark.parametrize(

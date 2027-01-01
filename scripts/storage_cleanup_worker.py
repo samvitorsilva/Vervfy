@@ -304,9 +304,35 @@ def _preflight_stage(stage, operation):
     try:
         return operation()
     except Exception as exc:
+        _log_preflight_failure(stage, exc)
         raise RuntimeError(
             f"Supabase cleanup preflight stage failed: {stage} ({type(exc).__name__})"
         ) from None
+
+
+def _log_preflight_failure(stage, exc):
+    original = getattr(exc, "orig", None)
+    diagnostic = getattr(original, "diag", None)
+    sqlstate = (
+        getattr(exc, "sqlstate", None)
+        or getattr(exc, "pgcode", None)
+        or getattr(original, "sqlstate", None)
+        or getattr(original, "pgcode", None)
+        or getattr(diagnostic, "sqlstate", None)
+    )
+    if (
+        not isinstance(sqlstate, str)
+        or len(sqlstate) != 5
+        or not sqlstate.isascii()
+        or not sqlstate.isalnum()
+    ):
+        sqlstate = "unavailable"
+    log.error(
+        "Supabase cleanup preflight failed: stage=%s exception=%s sqlstate=%s",
+        stage,
+        type(exc).__name__,
+        sqlstate,
+    )
 
 
 def preflight_configuration(env=None):
@@ -479,6 +505,7 @@ def preflight_configuration(env=None):
                 FROM pg_catalog.pg_class c
                 WHERE c.oid='storage.objects'::regclass
             """)).mappings().one()
+        stage = "database_identity"
         if tuple(identity) != ("storage_cleanup_worker", "storage_cleanup_worker", "postgres"):
             raise RuntimeError("Storage cleanup database identity is not verified")
         if enabled is not False:
@@ -522,6 +549,7 @@ def preflight_configuration(env=None):
             "read_only": True,
         }
     except Exception as exc:
+        _log_preflight_failure(stage, exc)
         if type(exc) is RuntimeError and str(exc).startswith(
             "Supabase Storage permission checks failed: "
         ):
@@ -530,7 +558,11 @@ def preflight_configuration(env=None):
             f"Supabase cleanup preflight stage failed: {stage} ({type(exc).__name__})"
         ) from None
     finally:
-        engine.dispose()
+        try:
+            engine.dispose()
+        except Exception as exc:
+            _log_preflight_failure("resource_cleanup", exc)
+            raise
 
 
 class CleanupStorageFailure(RuntimeError):

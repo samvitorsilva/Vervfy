@@ -1,3 +1,4 @@
+import os
 import threading
 import time
 from types import SimpleNamespace
@@ -232,3 +233,154 @@ def test_runtime_logs_supabase_preflight_failure_without_enabling_cleanup(monkey
     assert runtime._workers == []
     assert runtime._threads == []
     assert "Supabase cleanup read-only preflight FAILED (RuntimeError)" in caplog.text
+
+
+def test_runtime_logs_stage_for_preflight_exception_type_outside_allowlist(
+    monkeypatch, caplog
+):
+    monkeypatch.setenv("VERVFY_B2_DELETION_WORKER_ENABLED", "0")
+    monkeypatch.setenv("VERVFY_PHYSICAL_STORAGE_CLEANUP", "0")
+    monkeypatch.setenv("VERVFY_STORAGE_CLEANUP_PREFLIGHT", "1")
+    failure = RuntimeError(
+        "Supabase cleanup preflight stage failed: "
+        "storage_permissions (ProgrammingError)"
+    )
+
+    with patch(
+        "scripts.storage_cleanup_worker.preflight_configuration",
+        side_effect=failure,
+    ):
+        runtime = AccountDeletionRuntime()
+        with caplog.at_level("WARNING", logger="vervfy.account_deletion_runtime"):
+            runtime.start()
+            runtime.stop()
+
+    assert "stage: storage_permissions (ProgrammingError)" in caplog.text
+    assert "preflight_unclassified" not in caplog.text
+
+
+def test_runtime_logs_invalid_supabase_preflight_flag_without_value(
+    monkeypatch, caplog, capsys
+):
+    secret_value = "invalid-preflight-flag-secret-sentinel"
+    monkeypatch.setenv("VERVFY_B2_DELETION_WORKER_ENABLED", "0")
+    monkeypatch.setenv("VERVFY_PHYSICAL_STORAGE_CLEANUP", "0")
+    monkeypatch.setenv("VERVFY_STORAGE_CLEANUP_PREFLIGHT", secret_value)
+
+    runtime = AccountDeletionRuntime()
+    with caplog.at_level("WARNING", logger="vervfy.account_deletion_runtime"):
+        with pytest.raises(
+            RuntimeError,
+            match="VERVFY_STORAGE_CLEANUP_PREFLIGHT must be exactly 0 or 1",
+        ):
+            runtime.start()
+
+    assert (
+        "storage_preflight_configuration (RuntimeError)" in caplog.text
+    )
+    assert secret_value not in caplog.text
+    assert secret_value not in capsys.readouterr().out
+    assert runtime._threads == []
+
+
+def test_real_supabase_preflight_failure_logs_through_runtime_without_secrets(
+    monkeypatch, caplog, capsys
+):
+    from sqlalchemy.exc import ProgrammingError
+
+    from scripts import storage_cleanup_worker as worker_module
+
+    class DriverError(Exception):
+        sqlstate = "42501"
+
+    class Connection:
+        def execute(self, _statement, _params=None):
+            raise ProgrammingError(
+                "query-secret-sentinel",
+                {},
+                DriverError("dbapi-password-secret-sentinel"),
+            )
+
+    class ConnectionContext:
+        def __enter__(self):
+            return Connection()
+
+        def __exit__(self, _exc_type, _exc, _traceback):
+            return False
+
+    class Engine:
+        disposed = False
+
+        def connect(self):
+            return ConnectionContext()
+
+        def dispose(self):
+            self.disposed = True
+
+    engine = Engine()
+    monkeypatch.setenv("VERVFY_B2_DELETION_WORKER_ENABLED", "0")
+    monkeypatch.setenv("VERVFY_PHYSICAL_STORAGE_CLEANUP", "0")
+    monkeypatch.setenv("VERVFY_STORAGE_CLEANUP_PREFLIGHT", "1")
+    monkeypatch.setenv("VERVFY_ENVIRONMENT", "production")
+    monkeypatch.setenv(
+        "VERVFY_STORAGE_CLEANUP_PROJECT_API_KEY",
+        "publishable-key-secret-sentinel",
+    )
+    monkeypatch.setenv(
+        "VERVFY_STORAGE_CLEANUP_AUTH_EMAIL", "cleanup@example.invalid"
+    )
+    monkeypatch.setenv(
+        "VERVFY_STORAGE_CLEANUP_AUTH_PASSWORD",
+        "auth-password-secret-sentinel",
+    )
+    monkeypatch.setenv(
+        "VERVFY_STORAGE_CLEANUP_AUTH_USER_ID",
+        "94c0c975-9420-4ca7-b91f-1629b2e3ac03",
+    )
+    binding = SimpleNamespace(
+        namespace_id="12345678-1234-4234-8234-123456789abc",
+        environment="production",
+        endpoint="https://project.supabase.co",
+        bucket="songs",
+    )
+
+    with (
+        patch.object(
+            worker_module,
+            "_cleanup_database_url",
+            return_value="database-url-secret-sentinel",
+        ),
+        patch("storage_lifecycle.configured_binding", return_value=binding),
+        patch.object(worker_module, "create_engine", return_value=engine),
+    ):
+        runtime = AccountDeletionRuntime()
+        with (
+            caplog.at_level(
+                "ERROR", logger="vervfy.storage_cleanup_worker"
+            ),
+            caplog.at_level(
+                "WARNING", logger="vervfy.account_deletion_runtime"
+            ),
+        ):
+            runtime.start()
+            runtime.stop()
+
+    assert (
+        "stage=database_identity exception=ProgrammingError sqlstate=42501"
+        in caplog.text
+    )
+    assert "stage: database_identity (ProgrammingError)" in caplog.text
+    assert engine.disposed is True
+    assert runtime._workers == []
+    assert runtime._threads == []
+    assert os.environ["VERVFY_PHYSICAL_STORAGE_CLEANUP"] == "0"
+    captured = capsys.readouterr()
+    for secret in (
+        "query-secret-sentinel",
+        "dbapi-password-secret-sentinel",
+        "publishable-key-secret-sentinel",
+        "auth-password-secret-sentinel",
+        "database-url-secret-sentinel",
+    ):
+        assert secret not in caplog.text
+        assert secret not in captured.out

@@ -31,9 +31,26 @@ class AccountDeletionRuntime:
         preflight = os.environ.get("VERVFY_B2_DELETION_DB_PREFLIGHT", "0").strip()
         if preflight not in {"0", "1"}:
             raise RuntimeError("VERVFY_B2_DELETION_DB_PREFLIGHT must be exactly 0 or 1")
-        storage_preflight = os.environ.get("VERVFY_STORAGE_CLEANUP_PREFLIGHT", "0").strip()
-        if storage_preflight not in {"0", "1"}:
-            raise RuntimeError("VERVFY_STORAGE_CLEANUP_PREFLIGHT must be exactly 0 or 1")
+        try:
+            storage_preflight = os.environ.get(
+                "VERVFY_STORAGE_CLEANUP_PREFLIGHT", "0"
+            ).strip()
+            if storage_preflight not in {"0", "1"}:
+                raise RuntimeError(
+                    "VERVFY_STORAGE_CLEANUP_PREFLIGHT must be exactly 0 or 1"
+                )
+        except Exception as exc:
+            log.warning(
+                "Supabase cleanup preflight failed stage: "
+                "storage_preflight_configuration (%s)",
+                type(exc).__name__,
+            )
+            print(
+                "Supabase cleanup preflight failed stage: "
+                f"storage_preflight_configuration ({type(exc).__name__})",
+                flush=True,
+            )
+            raise
         try:
             if storage_preflight == "1":
                 print(
@@ -55,6 +72,7 @@ class AccountDeletionRuntime:
                         "Supabase cleanup read-only preflight FAILED (%s)",
                         type(exc).__name__,
                     )
+                    stage_reported = False
                     stage_prefix = "Supabase cleanup preflight stage failed: "
                     if type(exc) is RuntimeError and str(exc).startswith(stage_prefix):
                         detail = str(exc)[len(stage_prefix):]
@@ -76,18 +94,30 @@ class AccountDeletionRuntime:
                             "storage_permissions",
                             "auth_adapter_setup",
                             "auth_token_validation",
+                            "resource_cleanup",
                         }
                         stage, separator, error_type = detail.partition(" (")
                         if separator and stage in allowed_stages and error_type.endswith(")"):
                             safe_type = error_type[:-1]
-                            if safe_type in {"RuntimeError", "OperationalError", "InterfaceError", "TimeoutError", "HTTPError", "APIError", "ValueError"}:
+                            if safe_type.isascii() and safe_type.isidentifier():
                                 log.warning("Supabase cleanup preflight failed stage: %s (%s)", stage, safe_type)
                                 print(f"Supabase cleanup preflight failed stage: {stage} ({safe_type})", flush=True)
+                                stage_reported = True
                     safe_prefix = "Supabase Storage permission checks failed: "
                     if (
                         type(exc) is RuntimeError
                         and str(exc).startswith(safe_prefix)
                     ):
+                        log.warning(
+                            "Supabase cleanup preflight failed stage: "
+                            "storage_permissions (RuntimeError)"
+                        )
+                        print(
+                            "Supabase cleanup preflight failed stage: "
+                            "storage_permissions (RuntimeError)",
+                            flush=True,
+                        )
+                        stage_reported = True
                         safe_checks = str(exc)[len(safe_prefix):]
                         allowed = {
                             "authenticated_storage_usage",
@@ -112,6 +142,17 @@ class AccountDeletionRuntime:
                                 + ",".join(names),
                                 flush=True,
                             )
+                    if not stage_reported:
+                        log.warning(
+                            "Supabase cleanup preflight failed stage: "
+                            "preflight_unclassified (%s)",
+                            type(exc).__name__,
+                        )
+                        print(
+                            "Supabase cleanup preflight failed stage: "
+                            f"preflight_unclassified ({type(exc).__name__})",
+                            flush=True,
+                        )
                     print(
                         f"Supabase cleanup read-only preflight: FAILED ({type(exc).__name__})",
                         flush=True,
