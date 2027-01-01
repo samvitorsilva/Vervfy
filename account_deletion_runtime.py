@@ -91,7 +91,7 @@ class AccountDeletionRuntime:
                             "database_connection",
                             "database_identity",
                             "cleanup_gate",
-                            "storage_permissions",
+                            "worker_permissions",
                             "auth_adapter_setup",
                             "auth_token_validation",
                             "resource_cleanup",
@@ -103,45 +103,6 @@ class AccountDeletionRuntime:
                                 log.warning("Supabase cleanup preflight failed stage: %s (%s)", stage, safe_type)
                                 print(f"Supabase cleanup preflight failed stage: {stage} ({safe_type})", flush=True)
                                 stage_reported = True
-                    safe_prefix = "Supabase Storage permission checks failed: "
-                    if (
-                        type(exc) is RuntimeError
-                        and str(exc).startswith(safe_prefix)
-                    ):
-                        log.warning(
-                            "Supabase cleanup preflight failed stage: "
-                            "storage_permissions (RuntimeError)"
-                        )
-                        print(
-                            "Supabase cleanup preflight failed stage: "
-                            "storage_permissions (RuntimeError)",
-                            flush=True,
-                        )
-                        stage_reported = True
-                        safe_checks = str(exc)[len(safe_prefix):]
-                        allowed = {
-                            "authenticated_storage_usage",
-                            "authenticated_objects_select",
-                            "authenticated_objects_delete",
-                            "rls_enabled",
-                            "scoped_select_policy",
-                            "scoped_delete_policy",
-                            "scoped_restrictive_policy",
-                            "authenticated_helper_execute",
-                            "auth_hook_execute",
-                            "unknown",
-                        }
-                        names = safe_checks.split(",")
-                        if names and all(name in allowed for name in names):
-                            log.warning(
-                                "Supabase cleanup preflight failed checks: %s",
-                                ",".join(names),
-                            )
-                            print(
-                                "Supabase cleanup preflight failed checks: "
-                                + ",".join(names),
-                                flush=True,
-                            )
                     if not stage_reported:
                         log.warning(
                             "Supabase cleanup preflight failed stage: "
@@ -160,7 +121,7 @@ class AccountDeletionRuntime:
                 else:
                     log.info("Supabase cleanup read-only preflight passed")
                     print(
-                        "Supabase cleanup read-only preflight: VERIFIED database identity, gate OFF, Storage policies, and Auth identity",
+                        "Supabase cleanup read-only preflight: VERIFIED database identity, gate OFF, worker permissions, and Auth identity",
                         flush=True,
                     )
             else:

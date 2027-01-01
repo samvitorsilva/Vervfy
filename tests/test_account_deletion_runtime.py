@@ -243,7 +243,7 @@ def test_runtime_logs_stage_for_preflight_exception_type_outside_allowlist(
     monkeypatch.setenv("VERVFY_STORAGE_CLEANUP_PREFLIGHT", "1")
     failure = RuntimeError(
         "Supabase cleanup preflight stage failed: "
-        "storage_permissions (ProgrammingError)"
+        "worker_permissions (ProgrammingError)"
     )
 
     with patch(
@@ -255,7 +255,7 @@ def test_runtime_logs_stage_for_preflight_exception_type_outside_allowlist(
             runtime.start()
             runtime.stop()
 
-    assert "stage: storage_permissions (ProgrammingError)" in caplog.text
+    assert "stage: worker_permissions (ProgrammingError)" in caplog.text
     assert "preflight_unclassified" not in caplog.text
 
 
@@ -338,9 +338,9 @@ def test_real_supabase_preflight_failure_logs_through_runtime_without_secrets(
         "94c0c975-9420-4ca7-b91f-1629b2e3ac03",
     )
     binding = SimpleNamespace(
-        namespace_id="12345678-1234-4234-8234-123456789abc",
+        namespace_id=worker_module.PRODUCTION_STORAGE_NAMESPACE_ID,
         environment="production",
-        endpoint="https://project.supabase.co",
+        endpoint=f"https://{worker_module.PRODUCTION_PROJECT_REF}.supabase.co",
         bucket="songs",
     )
 

@@ -31,6 +31,35 @@ FAILURE_CODES = {
     "storage_unknown",
 }
 
+PRODUCTION_STORAGE_NAMESPACE_ID = uuid.UUID("31daf7cc-8563-411f-94c7-944d607d1ef1")
+
+_WORKER_PERMISSIONS_SQL = """
+    SELECT
+        pg_catalog.has_schema_privilege(
+            current_user,'vervfy_storage','USAGE'
+        )
+        AND pg_catalog.has_function_privilege(
+            current_user,
+            'vervfy_storage.claim_next_cleanup()',
+            'EXECUTE'
+        )
+        AND pg_catalog.has_function_privilege(
+            current_user,
+            'vervfy_storage.cleanup_enabled(uuid,text,text,text)',
+            'EXECUTE'
+        )
+        AND pg_catalog.has_function_privilege(
+            current_user,
+            'vervfy_storage.complete_cleanup(uuid,uuid)',
+            'EXECUTE'
+        )
+        AND pg_catalog.has_function_privilege(
+            current_user,
+            'vervfy_storage.retry_cleanup(uuid,uuid,text)',
+            'EXECUTE'
+        )
+"""
+
 
 _BLOCKED_PG_ENVIRONMENT_NAMES = (
     "PGHOST", "PGHOSTADDR", "PGPORT", "PGDATABASE", "PGUSER",
@@ -142,6 +171,17 @@ def _cleanup_database_url(env=None, diagnostic=None):
     return worker_url.set(query=query)
 
 
+def _validate_production_binding(binding):
+    if (
+        binding.namespace_id != PRODUCTION_STORAGE_NAMESPACE_ID
+        or binding.environment != "production"
+        or binding.endpoint != f"https://{PRODUCTION_PROJECT_REF}.supabase.co"
+        or binding.bucket != "songs"
+    ):
+        raise RuntimeError("Storage cleanup binding is not the approved production namespace")
+    return binding
+
+
 def build_worker(env=None):
     """Build isolated resources only after the explicit production opt-in."""
     values = os.environ if env is None else env
@@ -186,7 +226,7 @@ def build_worker(env=None):
     from storage_lifecycle import configured_binding, SupabaseStorageDeletionAdapter
 
     database_url = _cleanup_database_url(values)
-    binding = configured_binding()
+    binding = _validate_production_binding(configured_binding())
     engine = create_engine(
         database_url,
         poolclass=NullPool,
@@ -200,6 +240,12 @@ def build_worker(env=None):
             identity = connection.execute(text("""
                 SELECT session_user,current_user,current_database()
             """)).one()
+            if tuple(identity) != (
+                "storage_cleanup_worker",
+                "storage_cleanup_worker",
+                "postgres",
+            ):
+                raise RuntimeError("Storage cleanup database identity is not verified")
             stage = "cleanup_gate"
             enabled = connection.execute(text("""
                 SELECT vervfy_storage.cleanup_enabled(
@@ -211,78 +257,14 @@ def build_worker(env=None):
                 "endpoint": binding.endpoint,
                 "bucket": binding.bucket,
             }).scalar_one()
-            stage = "storage_permissions"
-            api_access = connection.execute(text("""
-                SELECT
-                    pg_catalog.has_schema_privilege(
-                        'authenticated','storage','USAGE'
-                    ) AS authenticated_storage_usage,
-                    pg_catalog.has_table_privilege(
-                        'authenticated','storage.objects','SELECT'
-                    ) AS authenticated_objects_select,
-                    pg_catalog.has_table_privilege(
-                        'authenticated','storage.objects','DELETE'
-                    ) AS authenticated_objects_delete,
-                    c.relrowsecurity AS rls_enabled,
-                    EXISTS (
-                        SELECT 1
-                        FROM pg_catalog.pg_policies p
-                        WHERE p.schemaname='storage'
-                          AND p.tablename='objects'
-                          AND p.policyname='storage_cleanup_worker_select_managed'
-                          AND p.cmd='SELECT'
-                          AND p.roles::text[] @> ARRAY['authenticated']::text[]
-                          AND p.qual ILIKE '%vervfy_storage_cleanup_object_delete_allowed%'
-                          AND p.qual ILIKE '%allow_any_operation%'
-                          AND p.qual ILIKE '%delete_many%'
-                          AND p.qual ILIKE '%get_authenticated_info%'
-                    ) AS scoped_select_policy,
-                    EXISTS (
-                        SELECT 1
-                        FROM pg_catalog.pg_policies p
-                        WHERE p.schemaname='storage'
-                          AND p.tablename='objects'
-                          AND p.policyname='storage_cleanup_worker_delete_managed'
-                          AND p.cmd='DELETE'
-                          AND p.roles::text[] @> ARRAY['authenticated']::text[]
-                          AND p.qual ILIKE '%vervfy_storage_cleanup_object_delete_allowed%'
-                          AND p.qual ILIKE '%allow_only_operation%'
-                          AND p.qual ILIKE '%delete_many%'
-                    ) AS scoped_delete_policy,
-                    EXISTS (
-                        SELECT 1
-                        FROM pg_catalog.pg_policies p
-                        WHERE p.schemaname='storage'
-                          AND p.tablename='objects'
-                          AND p.policyname='storage_cleanup_identity_restrict_all'
-                          AND p.cmd='ALL'
-                          AND p.permissive='RESTRICTIVE'
-                          AND p.roles::text[] @> ARRAY['authenticated']::text[]
-                          AND p.qual ILIKE '%vervfy_storage_cleanup_object_delete_allowed%'
-                          AND p.qual ILIKE '%user_role%'
-                          AND p.with_check ILIKE '%user_role%'
-                    ) AS scoped_restrictive_policy,
-                    pg_catalog.has_function_privilege(
-                        'authenticated',
-                        'public.vervfy_storage_cleanup_object_delete_allowed(text,text)',
-                        'EXECUTE'
-                    ) AS authenticated_helper_execute,
-                    pg_catalog.has_function_privilege(
-                        'supabase_auth_admin',
-                        'public.vervfy_storage_cleanup_access_token_hook(jsonb)',
-                        'EXECUTE'
-                    ) AS auth_hook_execute
-                FROM pg_catalog.pg_class c
-                WHERE c.oid='storage.objects'::regclass
-            """)).mappings().one()
-        if tuple(identity) != ("storage_cleanup_worker", "storage_cleanup_worker", "postgres"):
-            raise RuntimeError("Storage cleanup database identity is not verified")
-        if enabled is not True:
-            raise RuntimeError("Managed Storage cleanup gate must be installed and enabled")
-        if not all(api_access.values()):
-            raise RuntimeError(
-                "Supabase Storage API role, table grants, RLS, or scoped SELECT/DELETE policies are incomplete"
-            )
+            if enabled is not True:
+                raise RuntimeError("Managed Storage cleanup gate must be installed and enabled")
+            stage = "worker_permissions"
+            worker_permissions = connection.execute(
+                text(_WORKER_PERMISSIONS_SQL)
+            ).scalar_one()
+            if worker_permissions is not True:
+                raise RuntimeError("Required cleanup worker database permissions are missing")
         sessions = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
         storage = SupabaseStorageDeletionAdapter(
             binding,
@@ -339,8 +321,8 @@ def preflight_configuration(env=None):
     """Verify Supabase cleanup prerequisites without claiming or deleting jobs.
 
     This preflight is only permitted while the physical-cleanup flag and the
-    database cleanup gate are both OFF. It performs database metadata reads
-    and an Auth token validation, then closes all resources.
+    database cleanup gate are both OFF. It checks worker-owned database
+    permissions and validates an Auth token, then closes all resources.
     """
     values = os.environ if env is None else env
 
@@ -416,7 +398,10 @@ def preflight_configuration(env=None):
             ),
         ),
     )
-    binding = _preflight_stage("storage_binding", configured_binding)
+    binding = _preflight_stage(
+        "storage_binding",
+        lambda: _validate_production_binding(configured_binding()),
+    )
     engine = _preflight_stage("database_engine", lambda: create_engine(
         database_url,
         poolclass=NullPool,
@@ -430,6 +415,12 @@ def preflight_configuration(env=None):
             identity = connection.execute(text("""
                 SELECT session_user,current_user,current_database()
             """)).one()
+            if tuple(identity) != (
+                "storage_cleanup_worker",
+                "storage_cleanup_worker",
+                "postgres",
+            ):
+                raise RuntimeError("Storage cleanup database identity is not verified")
             stage = "cleanup_gate"
             enabled = connection.execute(text("""
                 SELECT vervfy_storage.cleanup_enabled(
@@ -441,95 +432,14 @@ def preflight_configuration(env=None):
                 "endpoint": binding.endpoint,
                 "bucket": binding.bucket,
             }).scalar_one()
-            stage = "storage_permissions"
-            api_access = connection.execute(text("""
-                SELECT
-                    pg_catalog.has_schema_privilege(
-                        'authenticated','storage','USAGE'
-                    ) AS authenticated_storage_usage,
-                    pg_catalog.has_table_privilege(
-                        'authenticated','storage.objects','SELECT'
-                    ) AS authenticated_objects_select,
-                    pg_catalog.has_table_privilege(
-                        'authenticated','storage.objects','DELETE'
-                    ) AS authenticated_objects_delete,
-                    c.relrowsecurity AS rls_enabled,
-                    EXISTS (
-                        SELECT 1
-                        FROM pg_catalog.pg_policies p
-                        WHERE p.schemaname='storage'
-                          AND p.tablename='objects'
-                          AND p.policyname='storage_cleanup_worker_select_managed'
-                          AND p.cmd='SELECT'
-                          AND p.roles::text[] @> ARRAY['authenticated']::text[]
-                          AND p.qual ILIKE '%vervfy_storage_cleanup_object_delete_allowed%'
-                          AND p.qual ILIKE '%allow_any_operation%'
-                          AND p.qual ILIKE '%delete_many%'
-                          AND p.qual ILIKE '%get_authenticated_info%'
-                    ) AS scoped_select_policy,
-                    EXISTS (
-                        SELECT 1
-                        FROM pg_catalog.pg_policies p
-                        WHERE p.schemaname='storage'
-                          AND p.tablename='objects'
-                          AND p.policyname='storage_cleanup_worker_delete_managed'
-                          AND p.cmd='DELETE'
-                          AND p.roles::text[] @> ARRAY['authenticated']::text[]
-                          AND p.qual ILIKE '%vervfy_storage_cleanup_object_delete_allowed%'
-                          AND p.qual ILIKE '%allow_only_operation%'
-                          AND p.qual ILIKE '%delete_many%'
-                    ) AS scoped_delete_policy,
-                    EXISTS (
-                        SELECT 1
-                        FROM pg_catalog.pg_policies p
-                        WHERE p.schemaname='storage'
-                          AND p.tablename='objects'
-                          AND p.policyname='storage_cleanup_identity_restrict_all'
-                          AND p.cmd='ALL'
-                          AND p.permissive='RESTRICTIVE'
-                          AND p.roles::text[] @> ARRAY['authenticated']::text[]
-                          AND p.qual ILIKE '%vervfy_storage_cleanup_object_delete_allowed%'
-                          AND p.qual ILIKE '%user_role%'
-                          AND p.with_check ILIKE '%user_role%'
-                    ) AS scoped_restrictive_policy,
-                    pg_catalog.has_function_privilege(
-                        'authenticated',
-                        'public.vervfy_storage_cleanup_object_delete_allowed(text,text)',
-                        'EXECUTE'
-                    ) AS authenticated_helper_execute,
-                    pg_catalog.has_function_privilege(
-                        'supabase_auth_admin',
-                        'public.vervfy_storage_cleanup_access_token_hook(jsonb)',
-                        'EXECUTE'
-                    ) AS auth_hook_execute
-                FROM pg_catalog.pg_class c
-                WHERE c.oid='storage.objects'::regclass
-            """)).mappings().one()
-        stage = "database_identity"
-        if tuple(identity) != ("storage_cleanup_worker", "storage_cleanup_worker", "postgres"):
-            raise RuntimeError("Storage cleanup database identity is not verified")
-        if enabled is not False:
-            raise RuntimeError("Read-only preflight requires the managed Storage cleanup gate to be OFF")
-        failed_checks = sorted(
-            name for name, passed in api_access.items() if passed is not True
-        )
-        if failed_checks:
-            allowed_checks = {
-                "authenticated_storage_usage",
-                "authenticated_objects_select",
-                "authenticated_objects_delete",
-                "rls_enabled",
-                "scoped_select_policy",
-                "scoped_delete_policy",
-                "scoped_restrictive_policy",
-                "authenticated_helper_execute",
-                "auth_hook_execute",
-            }
-            safe_checks = [name for name in failed_checks if name in allowed_checks]
-            raise RuntimeError(
-                "Supabase Storage permission checks failed: "
-                + (",".join(safe_checks) if safe_checks else "unknown")
-            )
+            if enabled is not False:
+                raise RuntimeError("Read-only preflight requires the managed Storage cleanup gate to be OFF")
+            stage = "worker_permissions"
+            worker_permissions = connection.execute(
+                text(_WORKER_PERMISSIONS_SQL)
+            ).scalar_one()
+            if worker_permissions is not True:
+                raise RuntimeError("Required cleanup worker database permissions are missing")
 
         stage = "auth_adapter_setup"
         storage = SupabaseStorageDeletionAdapter(
@@ -544,16 +454,12 @@ def preflight_configuration(env=None):
         return {
             "database_identity_verified": True,
             "cleanup_gate_off": True,
-            "storage_permissions_verified": True,
+            "worker_permissions_verified": True,
             "auth_identity_verified": True,
             "read_only": True,
         }
     except Exception as exc:
         _log_preflight_failure(stage, exc)
-        if type(exc) is RuntimeError and str(exc).startswith(
-            "Supabase Storage permission checks failed: "
-        ):
-            raise
         raise RuntimeError(
             f"Supabase cleanup preflight stage failed: {stage} ({type(exc).__name__})"
         ) from None

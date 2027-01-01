@@ -276,9 +276,14 @@ def test_cleanup_database_url_rejects_wrong_role_or_database(monkeypatch, worker
     ca_path = tmp_path / "test-ca.pem"
     ca_path.write_text("test CA bundle")
     _set_database_urls(monkeypatch, worker_url, ca_path)
+    checks = []
 
-    with pytest.raises(RuntimeError, match="dedicated direct production login"):
-        _cleanup_database_url()
+    with pytest.raises(
+        RuntimeError,
+        match="dedicated direct or allowlisted session-pooler production login",
+    ):
+        _cleanup_database_url(diagnostic=checks.append)
+    assert checks == ["database_url_identity"]
 
 
 
@@ -380,6 +385,10 @@ def test_cleanup_database_url_reports_exact_tls_failure(
 
     ca_path = tmp_path / "test-ca.pem"
     ca_path.write_text("test CA bundle")
+    if expected_check == "tls_gssencmode":
+        tls_options = (
+            f"sslmode=verify-full&sslrootcert={ca_path}&gssencmode=require"
+        )
     worker_url = (
         "postgresql://storage_cleanup_worker:cleanup-secret@"
         "db.llxmskxxchpmeavorusj.supabase.co:5432/postgres?"
@@ -413,14 +422,27 @@ def test_cleanup_database_url_requires_its_own_environment_variable(monkeypatch)
 
 
 @pytest.mark.parametrize(
-    ("identity", "identity_mismatch"),
+    ("identity", "worker_permissions", "expected_failure"),
     [
-        (("storage_cleanup_worker", "storage_cleanup_worker", "postgres"), False),
-        (("unexpected_role", "storage_cleanup_worker", "postgres"), True),
+        (
+            ("storage_cleanup_worker", "storage_cleanup_worker", "postgres"),
+            True,
+            None,
+        ),
+        (
+            ("unexpected_role", "storage_cleanup_worker", "postgres"),
+            True,
+            "database_identity",
+        ),
+        (
+            ("storage_cleanup_worker", "storage_cleanup_worker", "postgres"),
+            False,
+            "worker_permissions",
+        ),
     ],
 )
 def test_read_only_preflight_verifies_prerequisites_without_claiming_jobs(
-    monkeypatch, caplog, identity, identity_mismatch
+    monkeypatch, caplog, identity, worker_permissions, expected_failure
 ):
     from scripts import storage_cleanup_worker as module
 
@@ -429,23 +451,10 @@ def test_read_only_preflight_verifies_prerequisites_without_claiming_jobs(
             query = str(statement)
             if "SELECT session_user" in query:
                 return SimpleNamespace(one=lambda: identity)
+            if "vervfy_storage.claim_next_cleanup" in query:
+                return SimpleNamespace(scalar_one=lambda: worker_permissions)
             if "cleanup_enabled" in query:
                 return SimpleNamespace(scalar_one=lambda: False)
-            if "pg_catalog.has_schema_privilege" in query:
-                values = {
-                    "authenticated_storage_usage": True,
-                    "authenticated_objects_select": True,
-                    "authenticated_objects_delete": True,
-                    "rls_enabled": True,
-                    "scoped_select_policy": True,
-                    "scoped_delete_policy": True,
-                    "scoped_restrictive_policy": True,
-                    "authenticated_helper_execute": True,
-                    "auth_hook_execute": True,
-                }
-                return SimpleNamespace(
-                    mappings=lambda: SimpleNamespace(one=lambda: values)
-                )
             raise AssertionError(f"Unexpected preflight SQL: {query}")
 
     class Engine:
@@ -475,9 +484,9 @@ def test_read_only_preflight_verifies_prerequisites_without_claiming_jobs(
         "94c0c975-9420-4ca7-b91f-1629b2e3ac03",
     )
     binding = SimpleNamespace(
-        namespace_id=NAMESPACE,
+        namespace_id=module.PRODUCTION_STORAGE_NAMESPACE_ID,
         environment="production",
-        endpoint="https://project.supabase.co",
+        endpoint=f"https://{module.PRODUCTION_PROJECT_REF}.supabase.co",
         bucket="songs",
     )
     adapter = SimpleNamespace(
@@ -495,24 +504,25 @@ def test_read_only_preflight_verifies_prerequisites_without_claiming_jobs(
             return_value=adapter,
         ),
     ):
-        if identity_mismatch:
+        if expected_failure:
             with caplog.at_level("ERROR", logger="vervfy.storage_cleanup_worker"):
-                with pytest.raises(RuntimeError, match="database_identity"):
+                with pytest.raises(RuntimeError, match=expected_failure):
                     module.preflight_configuration()
             assert (
-                "stage=database_identity exception=RuntimeError"
+                f"stage={expected_failure} exception=RuntimeError"
                 in caplog.text
             )
         else:
             result = module.preflight_configuration()
 
-    if identity_mismatch:
+    if expected_failure:
         assert engine.disposed is True
+        assert token_calls == []
         return
     assert result == {
         "database_identity_verified": True,
         "cleanup_gate_off": True,
-        "storage_permissions_verified": True,
+        "worker_permissions_verified": True,
         "auth_identity_verified": True,
         "read_only": True,
     }
@@ -526,7 +536,7 @@ def test_read_only_preflight_refuses_when_cleanup_flag_is_enabled(monkeypatch):
     monkeypatch.setenv("VERVFY_PHYSICAL_STORAGE_CLEANUP", "1")
     monkeypatch.setenv("VERVFY_ENVIRONMENT", "production")
     with patch.object(module, "create_engine") as create_engine:
-        with pytest.raises(RuntimeError, match="flag 0"):
+        with pytest.raises(RuntimeError, match="safety_configuration"):
             module.preflight_configuration()
     create_engine.assert_not_called()
 
@@ -571,9 +581,9 @@ def test_read_only_preflight_refuses_when_database_gate_is_enabled(monkeypatch):
         "94c0c975-9420-4ca7-b91f-1629b2e3ac03",
     )
     binding = SimpleNamespace(
-        namespace_id=NAMESPACE,
+        namespace_id=module.PRODUCTION_STORAGE_NAMESPACE_ID,
         environment="production",
-        endpoint="https://project.supabase.co",
+        endpoint=f"https://{module.PRODUCTION_PROJECT_REF}.supabase.co",
         bucket="songs",
     )
     with (
@@ -581,9 +591,117 @@ def test_read_only_preflight_refuses_when_database_gate_is_enabled(monkeypatch):
         patch("storage_lifecycle.configured_binding", return_value=binding),
         patch.object(module, "create_engine", return_value=engine),
     ):
-        with pytest.raises(RuntimeError, match="gate to be OFF"):
+        with pytest.raises(RuntimeError, match="cleanup_gate"):
             module.preflight_configuration()
     assert engine.disposed is True
+
+
+def test_read_only_preflight_rejects_invalid_production_binding(monkeypatch):
+    from scripts import storage_cleanup_worker as module
+
+    monkeypatch.setenv("VERVFY_PHYSICAL_STORAGE_CLEANUP", "0")
+    monkeypatch.setenv("VERVFY_ENVIRONMENT", "production")
+    monkeypatch.setenv("VERVFY_STORAGE_CLEANUP_PROJECT_API_KEY", "sb_publishable_test")
+    monkeypatch.setenv("VERVFY_STORAGE_CLEANUP_AUTH_EMAIL", "cleanup@example.invalid")
+    monkeypatch.setenv("VERVFY_STORAGE_CLEANUP_AUTH_PASSWORD", "not-a-real-password")
+    monkeypatch.setenv(
+        "VERVFY_STORAGE_CLEANUP_AUTH_USER_ID",
+        "94c0c975-9420-4ca7-b91f-1629b2e3ac03",
+    )
+    invalid_binding = SimpleNamespace(
+        namespace_id=module.PRODUCTION_STORAGE_NAMESPACE_ID,
+        environment="production",
+        endpoint="https://wrong-project.supabase.co",
+        bucket="songs",
+    )
+    with (
+        patch.object(module, "_cleanup_database_url", return_value="unused"),
+        patch("storage_lifecycle.configured_binding", return_value=invalid_binding),
+        patch.object(module, "create_engine") as create_engine,
+    ):
+        with pytest.raises(RuntimeError, match="storage_binding"):
+            module.preflight_configuration()
+    create_engine.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("gate_enabled", "worker_permissions", "expected_error", "query_count"),
+    [
+        (True, False, "worker database permissions", 3),
+        (False, True, "gate must be installed and enabled", 2),
+    ],
+)
+def test_worker_startup_checks_only_its_own_database_permissions(
+    monkeypatch, gate_enabled, worker_permissions, expected_error, query_count
+):
+    from scripts import storage_cleanup_worker as module
+
+    class Connection:
+        def __init__(self):
+            self.queries = []
+
+        def execute(self, statement, params=None):
+            query = str(statement)
+            self.queries.append(query)
+            if "SELECT session_user" in query:
+                return SimpleNamespace(one=lambda: (
+                    "storage_cleanup_worker",
+                    "storage_cleanup_worker",
+                    "postgres",
+                ))
+            if "vervfy_storage.claim_next_cleanup" in query:
+                return SimpleNamespace(scalar_one=lambda: worker_permissions)
+            if "cleanup_enabled" in query:
+                return SimpleNamespace(scalar_one=lambda: gate_enabled)
+            raise AssertionError(f"Unexpected startup SQL: {query}")
+
+    connection = Connection()
+
+    class Engine:
+        disposed = False
+
+        def connect(self):
+            class Context:
+                def __enter__(self):
+                    return connection
+
+                def __exit__(self, *args):
+                    return False
+            return Context()
+
+        def dispose(self):
+            self.disposed = True
+
+    engine = Engine()
+    monkeypatch.setenv("VERVFY_PHYSICAL_STORAGE_CLEANUP", "1")
+    monkeypatch.setenv("VERVFY_ENVIRONMENT", "production")
+    monkeypatch.setenv("VERVFY_STORAGE_CLEANUP_PROJECT_API_KEY", "sb_publishable_test")
+    monkeypatch.setenv("VERVFY_STORAGE_CLEANUP_AUTH_EMAIL", "cleanup@example.invalid")
+    monkeypatch.setenv("VERVFY_STORAGE_CLEANUP_AUTH_PASSWORD", "not-a-real-password")
+    monkeypatch.setenv(
+        "VERVFY_STORAGE_CLEANUP_AUTH_USER_ID",
+        "94c0c975-9420-4ca7-b91f-1629b2e3ac03",
+    )
+    binding = SimpleNamespace(
+        namespace_id=module.PRODUCTION_STORAGE_NAMESPACE_ID,
+        environment="production",
+        endpoint=f"https://{module.PRODUCTION_PROJECT_REF}.supabase.co",
+        bucket="songs",
+    )
+    with (
+        patch.object(module, "_cleanup_database_url", return_value="unused"),
+        patch("storage_lifecycle.configured_binding", return_value=binding),
+        patch.object(module, "create_engine", return_value=engine),
+    ):
+        with pytest.raises(RuntimeError, match=expected_error):
+            module.build_worker()
+
+    assert engine.disposed
+    assert len(connection.queries) == query_count
+    assert all(
+        "storage.objects" not in query and "pg_policies" not in query
+        for query in connection.queries
+    )
 
 
 def test_preflight_logs_blocked_pg_variable_name_without_its_value(monkeypatch, caplog):
@@ -650,11 +768,11 @@ def test_preflight_stage_logs_unallowlisted_dbapi_error_safely(
     with caplog.at_level("ERROR", logger="vervfy.storage_cleanup_worker"):
         with pytest.raises(
             RuntimeError,
-            match=r"storage_permissions \(ProgrammingError\)",
+            match=r"worker_permissions \(ProgrammingError\)",
         ):
-            module._preflight_stage("storage_permissions", fail)
+            module._preflight_stage("worker_permissions", fail)
 
-    assert "stage=storage_permissions" in caplog.text
+    assert "stage=worker_permissions" in caplog.text
     assert "exception=ProgrammingError" in caplog.text
     assert f"sqlstate={state}" in caplog.text
     assert "dsn-and-password-sentinel" not in caplog.text
