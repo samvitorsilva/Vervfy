@@ -58,6 +58,8 @@ class AccountDeletionRuntime:
                             "project_api_key_configuration",
                             "auth_identity_configuration",
                             "auth_account_configuration",
+                            "storage_module_setup",
+                            "database_environment_configuration",
                             "database_configuration",
                             "storage_binding",
                             "database_engine",
