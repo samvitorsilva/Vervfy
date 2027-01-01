@@ -362,9 +362,22 @@ def preflight_configuration(env=None):
         ),
     )
 
-    from storage_lifecycle import configured_binding, SupabaseStorageDeletionAdapter
+    configured_binding, SupabaseStorageDeletionAdapter = _preflight_stage(
+        "storage_module_setup",
+        lambda: __import__(
+            "storage_lifecycle",
+            fromlist=["configured_binding", "SupabaseStorageDeletionAdapter"],
+        ).__dict__.values(),
+    )
+    configured_binding, SupabaseStorageDeletionAdapter = (
+        __import__("storage_lifecycle", fromlist=["configured_binding", "SupabaseStorageDeletionAdapter"]).configured_binding,
+        __import__("storage_lifecycle", fromlist=["configured_binding", "SupabaseStorageDeletionAdapter"]).SupabaseStorageDeletionAdapter,
+    )
 
-    blocked_pg_names = _blocked_pg_environment_names(values)
+    blocked_pg_names = _preflight_stage(
+        "database_environment_configuration",
+        lambda: _blocked_pg_environment_names(values),
+    )
     if blocked_pg_names:
         log.warning(
             "Supabase cleanup preflight blocked by PostgreSQL environment variable names: %s",
