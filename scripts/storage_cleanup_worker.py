@@ -317,27 +317,50 @@ def preflight_configuration(env=None):
     and an Auth token validation, then closes all resources.
     """
     values = os.environ if env is None else env
-    if values.get("VERVFY_PHYSICAL_STORAGE_CLEANUP", "0").strip() != "0":
-        raise RuntimeError("Read-only preflight requires physical cleanup flag 0")
-    if values.get("VERVFY_ENVIRONMENT", "").strip() != "production":
-        raise RuntimeError("Physical storage cleanup is production-only")
+
+    def require(condition, message):
+        if not condition:
+            raise RuntimeError(message)
+
+    _preflight_stage(
+        "safety_configuration",
+        lambda: require(
+            values.get("VERVFY_PHYSICAL_STORAGE_CLEANUP", "0").strip() == "0",
+            "Read-only preflight requires physical cleanup flag 0",
+        ),
+    )
+    _preflight_stage(
+        "environment_configuration",
+        lambda: require(
+            values.get("VERVFY_ENVIRONMENT", "").strip() == "production",
+            "Physical storage cleanup is production-only",
+        ),
+    )
 
     api_key = values.get("VERVFY_STORAGE_CLEANUP_PROJECT_API_KEY", "").strip()
-    if (
-        not api_key
-        or api_key.startswith("sb_secret_")
-        or api_key == values.get("SUPABASE_SERVICE_KEY", "").strip()
-        or api_key == values.get("SUPABASE_SECRET_KEY", "").strip()
-    ):
-        raise RuntimeError("A non-privileged Supabase project API key is required")
+    _preflight_stage(
+        "project_api_key_configuration",
+        lambda: require(
+            bool(api_key)
+            and not api_key.startswith("sb_secret_")
+            and api_key != values.get("SUPABASE_SERVICE_KEY", "").strip()
+            and api_key != values.get("SUPABASE_SECRET_KEY", "").strip(),
+            "A non-privileged Supabase project API key is required",
+        ),
+    )
     auth_email = values.get("VERVFY_STORAGE_CLEANUP_AUTH_EMAIL", "").strip()
     auth_password = values.get("VERVFY_STORAGE_CLEANUP_AUTH_PASSWORD", "")
-    try:
-        auth_user_id = str(uuid.UUID(values.get("VERVFY_STORAGE_CLEANUP_AUTH_USER_ID", "").strip()))
-    except (TypeError, ValueError, AttributeError):
-        raise RuntimeError("The cleanup Auth user ID must be a UUID") from None
-    if not auth_email or not auth_password:
-        raise RuntimeError("A dedicated Supabase cleanup Auth account is required")
+    auth_user_id = _preflight_stage(
+        "auth_identity_configuration",
+        lambda: str(uuid.UUID(values.get("VERVFY_STORAGE_CLEANUP_AUTH_USER_ID", "").strip())),
+    )
+    _preflight_stage(
+        "auth_account_configuration",
+        lambda: require(
+            bool(auth_email and auth_password),
+            "A dedicated Supabase cleanup Auth account is required",
+        ),
+    )
 
     from storage_lifecycle import configured_binding, SupabaseStorageDeletionAdapter
 
