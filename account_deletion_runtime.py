@@ -41,7 +41,13 @@ class AccountDeletionRuntime:
                     flush=True,
                 )
                 try:
-                    from scripts.storage_cleanup_worker import preflight_configuration
+                    try:
+                        from scripts.storage_cleanup_worker import preflight_configuration
+                    except Exception as import_exc:  # noqa: BLE001 - avoid leaking configuration
+                        raise RuntimeError(
+                            "Supabase cleanup preflight stage failed: "
+                            + "storage_worker_module_import (" + type(import_exc).__name__ + ")"
+                        ) from None
 
                     result = preflight_configuration()
                 except Exception as exc:  # noqa: BLE001 - never log credentials or connection details
@@ -53,6 +59,7 @@ class AccountDeletionRuntime:
                     if type(exc) is RuntimeError and str(exc).startswith(stage_prefix):
                         detail = str(exc)[len(stage_prefix):]
                         allowed_stages = {
+                            "storage_worker_module_import",
                             "safety_configuration",
                             "environment_configuration",
                             "project_api_key_configuration",
