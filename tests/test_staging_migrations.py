@@ -26,7 +26,7 @@ from alembic import command
 
 ROOT = Path(__file__).resolve().parents[1]
 HEAD = "0053_upload_job_worker"
-CHAIN_HEAD = "0067_auditable_account_cleanup_holds"
+CHAIN_HEAD = "0068_rls_setting_initplans"
 POSTGRES_TEST_PORT = 55432
 PRE_ACCOUNT_MIGRATION_HEAD = "0020_playlist_last_played"
 ACCOUNT_TABLES = {
@@ -56,7 +56,7 @@ class MigrationChainTests(unittest.TestCase):
         script = ScriptDirectory.from_config(Config(str(ROOT / "alembic.ini")))
         self.assertEqual(script.get_heads(), [CHAIN_HEAD])
         chain = list(script.walk_revisions())
-        self.assertEqual(len(chain), 67)
+        self.assertEqual(len(chain), 68)
         for newer, older in itertools.pairwise(chain):
             self.assertEqual(newer.down_revision, older.revision)
         self.assertIsNone(chain[-1].down_revision)
@@ -296,6 +296,7 @@ class MigrationChainTests(unittest.TestCase):
             "0051_supabase_upload_reconciliation.py",
             "0057_b2_account_deletion_outbox.py",
             "0058_storage_cleanup_api_permissions.py",
+            "0068_rls_setting_initplans.py",
         ):
             with self.assertRaisesRegex(RuntimeError, "forward-only"):
                 migration(name).downgrade()
