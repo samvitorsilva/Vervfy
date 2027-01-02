@@ -280,10 +280,27 @@ class AccountDeletionRuntime:
             for thread in self._threads:
                 if thread.is_alive():
                     thread.join(timeout=15)
+            # A start() failure can leave later thread objects unstarted.
+            # They must not be joined by a subsequent stop() call.
+            self._threads = [
+                thread for thread in self._threads if thread.ident is not None
+            ]
             if all(not thread.is_alive() for thread in self._threads):
                 self._dispose(self._workers)
-            self._workers = []
-            self._threads = []
+                self._workers = []
+                self._threads = []
+            else:
+                # A partially started runtime still owns live worker resources.
+                # Mark it started so stop() can retry joining before disposal.
+                self._started = True
+                alive = [
+                    thread.name for thread in self._threads if thread.is_alive()
+                ]
+                log.error(
+                    "Account-deletion startup rollback exceeded shutdown "
+                    "deadline; resources retained while workers remain active: %s",
+                    ",".join(alive),
+                )
             raise
         self._started = True
         if not resources:
@@ -301,12 +318,15 @@ class AccountDeletionRuntime:
             thread.join(timeout=15)
         alive = [thread.name for thread in self._threads if thread.is_alive()]
         if alive:
-            # Never dispose a resource that a still-running worker may be using.
+            # Keep references so a later stop() can retry the join. Never dispose
+            # resources while any worker thread may still be using them.
             log.error(
-                "Account-deletion workers exceeded shutdown deadline; resources retained until process exit"
+                "Account-deletion workers exceeded shutdown deadline; "
+                "resources retained while workers remain active: %s",
+                ",".join(alive),
             )
-        else:
-            self._dispose(self._workers)
+            return
+        self._dispose(self._workers)
         self._workers = []
         self._threads = []
         self._started = False
