@@ -1717,6 +1717,18 @@ class B2DeletionAllAccountsMigrationTests(unittest.TestCase):
                 ) VALUES (:request,:owner,'processing')
             """), {"request": request_id, "owner": owner})
             connection.execute(sa.text("""
+                INSERT INTO vervfy_b2.objects(
+                    id,owner,size,digest,state,version,content_type
+                ) VALUES (
+                    :object,:owner,1024,:digest,'ready',
+                    'expired-lease-version','audio/mpeg'
+                )
+            """), {
+                "object": object_id,
+                "owner": owner,
+                "digest": digest,
+            })
+            connection.execute(sa.text("""
                 INSERT INTO vervfy_b2.account_deletion_items(
                     request_id,object_id,object_key,provider_version_id,size,
                     digest,content_type,source_state,status,attempt_count,
