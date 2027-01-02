@@ -280,6 +280,11 @@ class AccountDeletionRuntime:
             for thread in self._threads:
                 if thread.is_alive():
                     thread.join(timeout=15)
+            # A start() failure can leave later thread objects unstarted.
+            # They must not be joined by a subsequent stop() call.
+            self._threads = [
+                thread for thread in self._threads if thread.ident is not None
+            ]
             if all(not thread.is_alive() for thread in self._threads):
                 self._dispose(self._workers)
                 self._workers = []
