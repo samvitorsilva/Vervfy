@@ -277,8 +277,8 @@ class AccountDeletionRuntime:
         try:
             for thread in self._threads:
                 thread.start()
-            if thread.name == "vervfy-supabase-deletion":
-                print("Supabase cleanup processor thread start returned", flush=True)
+                if thread.name == "vervfy-supabase-deletion":
+                    print("Supabase cleanup processor thread start returned", flush=True)
         except BaseException:
             for resource in self._workers:
                 resource["stop"].set()
