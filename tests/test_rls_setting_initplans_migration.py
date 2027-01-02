@@ -5,7 +5,6 @@ from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
-import sqlalchemy as sa
 
 
 ROOT = Path(__file__).resolve().parents[1]
