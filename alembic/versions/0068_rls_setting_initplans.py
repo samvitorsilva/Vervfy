@@ -284,8 +284,4 @@ def upgrade():
 
 
 def downgrade():
-    bind = op.get_bind()
-    if bind.dialect.name != "postgresql":
-        raise RuntimeError("0068 requires PostgreSQL")
-    for statement in DOWNGRADE:
-        op.execute(statement)
+    raise RuntimeError("0068 is forward-only; downgrade is intentionally refused")
