@@ -4,6 +4,8 @@ Only rewrites current_setting() evaluation in existing policy expressions.
 Policy names, roles, commands, predicates, and write checks remain unchanged.
 """
 
+import re
+
 import sqlalchemy as sa
 from alembic import op
 
@@ -203,10 +205,54 @@ def _preflight(bind):
         raise RuntimeError(
             f"0068 expected exactly {len(POLICIES)} reviewed policies; found {len(rows)}"
         )
+    def compact(value):
+        return re.sub(r"\\s+", "", value or "")
+
+    user_expr = "current_setting('app.current_user_id'::text, true)"
+    simple = "((user_id)::text = " + user_expr + ")"
+    expected = {
+        (schema, table, policy): (simple, simple)
+        for schema, table, policy in POLICIES
+        if table not in ("auth_sessions", "users", "playlist_tracks", "objects")
+    }
+    expected[("public", "users", "users_tenant_access")] = (
+        "((id)::text = " + user_expr + ")",
+        "((id)::text = " + user_expr + ")",
+    )
+    session_user = "current_setting('app.current_user_id'::text, true)"
+    session_id = "current_setting('app.current_session_id'::text, true)"
+    expected[("public", "auth_sessions", "auth_sessions_tenant_delete")] = (
+        "(((user_id)::text = " + session_user + ") OR ((id)::text = " + session_id + "))",
+        None,
+    )
+    expected[("public", "auth_sessions", "auth_sessions_tenant_insert")] = (
+        None,
+        "((user_id)::text = " + session_user + ")",
+    )
+    expected[("public", "auth_sessions", "auth_sessions_tenant_read")] = (
+        "(((user_id)::text = " + session_user + ") AND ((id)::text = " + session_id + "))",
+        None,
+    )
+    playlist_expr = (
+        "(EXISTS ( SELECT 1\\n   FROM playlists\\n  WHERE "
+        "(((playlists.id)::text = (playlist_tracks.playlist_id)::text) AND "
+        "((playlists.user_id)::text = " + user_expr + "))))"
+    )
+    expected[("public", "playlist_tracks", "playlist_tracks_tenant_isolation")] = (
+        playlist_expr,
+        playlist_expr,
+    )
+    expected[("vervfy_storage", "objects", "storage_tenant_read")] = (
+        "((tenant_id)::text = " + user_expr + ")",
+        None,
+    )
     for row in rows:
-        if "current_setting" not in (row.qual or "") + (row.with_check or ""):
+        key = (row.schemaname, row.tablename, row.policyname)
+        if key not in expected or tuple(map(compact, (row.qual, row.with_check))) != tuple(
+            map(compact, expected[key])
+        ):
             raise RuntimeError(
-                f"0068 policy no longer has its reviewed setting expression: "
+                f"0068 policy differs from its reviewed definition: "
                 f"{row.schemaname}.{row.tablename}.{row.policyname}"
             )
     owner_mismatch = bind.execute(sa.text("""
