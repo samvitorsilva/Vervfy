@@ -229,11 +229,14 @@ class AccountDeletionRuntime:
         worker = resource["worker"]
         poll_seconds = resource["poll_seconds"]
         first_successful_poll = True
+        print("Supabase cleanup processor thread entered", flush=True)
         while not stop.is_set():
             try:
+                print("Supabase cleanup processor starting run_once", flush=True)
                 processed = worker.run_once()
                 if first_successful_poll:
                     log.info("Supabase storage cleanup worker database poll succeeded")
+                    print("Supabase cleanup processor first poll succeeded", flush=True)
                     first_successful_poll = False
                 if processed:
                     log.info("Supabase storage cleanup worker processed an item")
@@ -274,6 +277,8 @@ class AccountDeletionRuntime:
         try:
             for thread in self._threads:
                 thread.start()
+                if thread.name == "vervfy-supabase-deletion":
+                    print("Supabase cleanup processor thread start returned", flush=True)
         except BaseException:
             for resource in self._workers:
                 resource["stop"].set()
