@@ -206,7 +206,7 @@ def _preflight(bind):
             f"0068 expected exactly {len(POLICIES)} reviewed policies; found {len(rows)}"
         )
     def compact(value):
-        return re.sub(r"\\s+", "", value or "")
+        return re.sub(r"\s+", "", value or "")
 
     user_expr = "current_setting('app.current_user_id'::text, true)"
     simple = "((user_id)::text = " + user_expr + ")"
@@ -234,7 +234,7 @@ def _preflight(bind):
         None,
     )
     playlist_expr = (
-        "(EXISTS ( SELECT 1\\n   FROM playlists\\n  WHERE "
+        "(EXISTS ( SELECT 1 FROM playlists WHERE "
         "(((playlists.id)::text = (playlist_tracks.playlist_id)::text) AND "
         "((playlists.user_id)::text = " + user_expr + "))))"
     )
