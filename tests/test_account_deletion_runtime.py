@@ -439,3 +439,79 @@ def test_runtime_retains_tracking_until_timed_out_worker_stops(monkeypatch, capl
     assert runtime._started is False
     assert engine.disposed
     assert client.closed
+
+
+def test_runtime_retains_tracking_when_thread_start_rollback_times_out(monkeypatch, caplog):
+    monkeypatch.setenv("VERVFY_B2_DELETION_WORKER_ENABLED", "1")
+    monkeypatch.setenv("VERVFY_PHYSICAL_STORAGE_CLEANUP", "1")
+    release_worker = threading.Event()
+    worker_started = threading.Event()
+    b2_engine, b2_client = Resource(), Resource()
+    storage_engine = Resource()
+
+    class SlowWorker:
+        def run_forever(self, _poll_seconds, _stop_event):
+            worker_started.set()
+            release_worker.wait(timeout=5)
+
+    class StorageWorker:
+        def run_once(self):
+            return False
+
+    with (
+        patch(
+            "b2_deletion_worker.build_worker",
+            return_value=(
+                SlowWorker(),
+                b2_engine,
+                b2_client,
+                SimpleNamespace(poll_seconds=1),
+            ),
+        ),
+        patch(
+            "scripts.storage_cleanup_worker.build_worker",
+            return_value=(StorageWorker(), storage_engine, 1),
+        ),
+    ):
+        runtime = AccountDeletionRuntime()
+        original_start = threading.Thread.start
+        original_join = threading.Thread.join
+        start_calls = 0
+
+        def fail_second_start(target):
+            nonlocal start_calls
+            start_calls += 1
+            if start_calls == 2:
+                raise RuntimeError("simulated thread start failure")
+            return original_start(target)
+
+        def immediate_join(target, timeout=None):
+            return original_join(target, timeout=0)
+
+        with (
+            patch.object(threading.Thread, "start", fail_second_start),
+            patch.object(threading.Thread, "join", immediate_join),
+            caplog.at_level("ERROR", logger="vervfy.account_deletion_runtime"),
+            pytest.raises(RuntimeError, match="simulated thread start failure"),
+        ):
+            runtime.start()
+
+        thread = runtime._threads[0]
+        assert worker_started.wait(timeout=1)
+        assert thread.is_alive()
+        assert runtime._started is True
+        assert runtime._workers[0]["engine"] is b2_engine
+        assert not b2_engine.disposed
+        assert not b2_client.closed
+        assert "startup rollback exceeded shutdown deadline" in caplog.text
+
+        release_worker.set()
+        original_join(thread, timeout=1)
+        runtime.stop()
+
+    assert runtime._threads == []
+    assert runtime._workers == []
+    assert runtime._started is False
+    assert b2_engine.disposed
+    assert b2_client.closed
+    assert storage_engine.disposed
