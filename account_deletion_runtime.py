@@ -301,12 +301,15 @@ class AccountDeletionRuntime:
             thread.join(timeout=15)
         alive = [thread.name for thread in self._threads if thread.is_alive()]
         if alive:
-            # Never dispose a resource that a still-running worker may be using.
+            # Keep references so a later stop() can retry the join. Never dispose
+            # resources while any worker thread may still be using them.
             log.error(
-                "Account-deletion workers exceeded shutdown deadline; resources retained until process exit"
+                "Account-deletion workers exceeded shutdown deadline; "
+                "resources retained while workers remain active: %s",
+                ",".join(alive),
             )
-        else:
-            self._dispose(self._workers)
+            return
+        self._dispose(self._workers)
         self._workers = []
         self._threads = []
         self._started = False
