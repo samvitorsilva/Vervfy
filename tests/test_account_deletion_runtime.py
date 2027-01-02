@@ -384,3 +384,58 @@ def test_real_supabase_preflight_failure_logs_through_runtime_without_secrets(
     ):
         assert secret not in caplog.text
         assert secret not in captured.out
+
+
+
+def test_runtime_retains_tracking_until_timed_out_worker_stops(monkeypatch, caplog):
+    monkeypatch.setenv("VERVFY_B2_DELETION_WORKER_ENABLED", "1")
+    monkeypatch.setenv("VERVFY_PHYSICAL_STORAGE_CLEANUP", "0")
+    release_worker = threading.Event()
+    worker_started = threading.Event()
+    engine, client = Resource(), Resource()
+
+    class SlowWorker:
+        def run_forever(self, _poll_seconds, stop_event):
+            worker_started.set()
+            release_worker.wait(timeout=5)
+
+    worker = SlowWorker()
+    config = SimpleNamespace(poll_seconds=1)
+    with patch(
+        "b2_deletion_worker.build_worker",
+        return_value=(worker, engine, client, config),
+    ):
+        runtime = AccountDeletionRuntime()
+        runtime.start()
+        assert worker_started.wait(timeout=1)
+        thread = runtime._threads[0]
+
+        original_join = threading.Thread.join
+
+        def immediate_join(target, timeout=None):
+            return original_join(target, timeout=0)
+
+        with (
+            patch.object(threading.Thread, "join", immediate_join),
+            caplog.at_level("ERROR", logger="vervfy.account_deletion_runtime"),
+        ):
+            runtime.stop()
+
+        assert thread.is_alive()
+        assert runtime._started is True
+        assert runtime._threads == [thread]
+        assert runtime._workers[0]["engine"] is engine
+        assert not engine.disposed
+        assert not client.closed
+        assert "resources retained while workers remain active" in caplog.text
+
+        release_worker.set()
+        original_join(thread, timeout=1)
+        assert not thread.is_alive()
+        runtime.stop()
+
+    assert runtime._threads == []
+    assert runtime._workers == []
+    assert runtime._started is False
+    assert engine.disposed
+    assert client.closed
