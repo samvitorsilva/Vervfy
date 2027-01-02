@@ -625,10 +625,18 @@ class CleanupWorker:
         # Refresh/validate the provider identity before leasing work. A token
         # refresh must never consume the short database cleanup lease.
         prepare = getattr(self.storage, "prepare", None)
+        log.info("Supabase cleanup worker cycle started")
         if callable(prepare):
+            log.info("Supabase cleanup worker Auth preparation started")
             prepare()
+            log.info("Supabase cleanup worker Auth preparation completed")
 
+        log.info("Supabase cleanup worker database claim started")
         claim = self._claim()
+        log.info(
+            "Supabase cleanup worker database claim completed (claimed=%s)",
+            claim is not None,
+        )
         if claim is None:
             return False
 
