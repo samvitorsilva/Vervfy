@@ -74,7 +74,7 @@ The runner rejects
 First perform the final read-only runner check:
 
 ```sh
-python scripts/production_migration.py check \
+python -m scripts.production_migration check \
   --confirm-project-ref "$VERVFY_PRODUCTION_PROJECT_REF"
 ```
 
@@ -136,7 +136,7 @@ Set `MIGRATION_AUTHORIZATION_EXPIRY` to a real UTC RFC3339 timestamp ending in
 `Z`, in the future and no more than 15 minutes ahead. Immediately run **once**:
 
 ```sh
-python scripts/production_migration.py upgrade \
+python -m scripts.production_migration upgrade \
   --confirm-project-ref "$VERVFY_PRODUCTION_PROJECT_REF" \
   --authorize-production-migration 0046_account_rls_remediation \
   --authorization-expires-at "$MIGRATION_AUTHORIZATION_EXPIRY"

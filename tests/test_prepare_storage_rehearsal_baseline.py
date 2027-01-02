@@ -14,8 +14,20 @@ from unittest.mock import Mock
 import pytest
 import sqlalchemy as sa
 
+from migration_snapshot import copy_migration_snapshot
 from scripts import prepare_storage_rehearsal_baseline as prep
 from storage_inventory import plan_digest
+
+
+@pytest.fixture(autouse=True)
+def reviewed_migration_history(tmp_path, monkeypatch):
+    source = prep.rehearsal.production.ROOT
+    root = tmp_path / "supported-history"
+    copy_migration_snapshot(
+        source, root, "0062_b2_deletion_all_accounts"
+    )
+    shutil.copyfile(source / "alembic/env.py", root / "alembic/env.py")
+    monkeypatch.setattr(prep.rehearsal.production, "ROOT", root)
 
 
 @pytest.fixture

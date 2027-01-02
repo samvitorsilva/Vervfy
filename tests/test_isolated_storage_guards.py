@@ -58,7 +58,8 @@ def test_synthetic_absence_and_ambiguous_failure():
     assert storage.absent("synthetic")
 
 
-def test_entrypoint_remains_disabled():
+def test_entrypoint_remains_disabled(monkeypatch):
+    monkeypatch.setattr("sys.argv", ["storage_cleanup_worker"])
     with pytest.raises(RuntimeError, match="disabled"):
         main()
 

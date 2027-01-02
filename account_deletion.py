@@ -18,6 +18,16 @@ from db import (
     tenant_session,
 )
 
+OWNER_A_ACCOUNT_ID = "9db0e131461940ec9d3fc22654e13346"
+
+
+def ensure_account_deletion_allowed(user_id: str) -> None:
+    if user_id == OWNER_A_ACCOUNT_ID:
+        raise HTTPException(
+            status_code=403,
+            detail="This account is protected from deletion",
+        )
+
 
 def delete_account_records(
     user_id: str,
@@ -26,6 +36,7 @@ def delete_account_records(
     lifecycle=storage_lifecycle,
 ) -> None:
     """Delete account-owned rows and let database triggers queue storage cleanup."""
+    ensure_account_deletion_allowed(user_id)
     with session_factory(user_id) as session:
         lifecycle.bound_transaction(session)
         owner_id = session.scalar(

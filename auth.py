@@ -28,7 +28,6 @@ from db import (
     SessionLocal,
     TrackListen,
     TrackRecord,
-    UploadJob,
     User,
 )
 
@@ -516,27 +515,10 @@ class UserStore:
             return (row.photo_data, row.photo_mime) if row else (None, None)
 
     def delete_user(self, user_id: str) -> None:
-        """Remove account-owned database rows; object storage is handled separately."""
-        with tenant_session(user_id) as session:
-            playlist_ids = select(Playlist.id).where(Playlist.user_id == user_id)
-            session.query(PlaylistTrack).filter(PlaylistTrack.playlist_id.in_(playlist_ids)).delete(
-                synchronize_session=False
-            )
-            session.query(Favorite).filter(Favorite.user_id == user_id).delete(synchronize_session=False)
-            session.query(TrackListen).filter(TrackListen.user_id == user_id).delete(
-                synchronize_session=False
-            )
-            session.query(ArtistPhoto).filter(ArtistPhoto.user_id == user_id).delete(
-                synchronize_session=False
-            )
-            session.query(UploadJob).filter(UploadJob.user_id == user_id).delete(
-                synchronize_session=False
-            )
-            session.query(TrackRecord).filter(TrackRecord.user_id == user_id).delete(synchronize_session=False)
-            session.query(Playlist).filter(Playlist.user_id == user_id).delete(synchronize_session=False)
-            session.query(ProviderIdentity).filter_by(user_id=user_id).delete(synchronize_session=False)
-            session.query(User).filter(User.id == user_id).delete(synchronize_session=False)
-            session.commit()
+        """Delete through the shared transaction so storage obligations are retained."""
+        from account_deletion import delete_account_records
+
+        delete_account_records(user_id, session_factory=tenant_session)
 
     def count(self) -> int:
         with SessionLocal() as session:

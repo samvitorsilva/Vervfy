@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import tempfile
 import unittest
 import uuid
 from contextlib import contextmanager
@@ -16,6 +17,7 @@ from alembic.config import Config
 from sqlalchemy.orm import Session
 
 from alembic import command
+from migration_snapshot import copy_migration_snapshot
 from scripts import b2_transfer_migration as runner
 
 
@@ -29,9 +31,23 @@ class B2TransferMigrationGuards(unittest.TestCase):
         self.assertNotIn("legacy != total_egress", source)
 
     def test_exact_source_and_guarded_upgrade_requirements(self):
-        runner.validate_chain()
-        with self.assertRaisesRegex(runner.core.MigrationBlocked, "Pause writes"):
-            runner.run(object(), operation="upgrade")
+        with self.assertRaisesRegex(
+            runner.core.MigrationBlocked, "Local history must end at reviewed 0042"
+        ):
+            runner.validate_chain()
+        with tempfile.TemporaryDirectory(
+            prefix="vervfy-b2-transfer-history-test-"
+        ) as directory:
+            root = Path(directory)
+            copy_migration_snapshot(
+                runner.core.ROOT, root, "0062_b2_deletion_all_accounts"
+            )
+            with patch.object(runner.core, "ROOT", root):
+                runner.validate_chain()
+                with self.assertRaisesRegex(
+                    runner.core.MigrationBlocked, "Pause writes"
+                ):
+                    runner.run(object(), operation="upgrade")
 
     def test_0041_keeps_auth_sessions_present(self):
         # 0041 raises storage quotas and adds recording claims; it does not

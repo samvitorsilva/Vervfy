@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import concurrent.futures
 import os
+import shutil
 import sys
+import tempfile
 import threading
 import unittest
 import uuid
@@ -15,6 +17,7 @@ from unittest.mock import patch
 import sqlalchemy as sa
 from sqlalchemy.exc import DBAPIError
 
+from migration_snapshot import copy_migration_snapshot
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
@@ -29,7 +32,19 @@ from storage_namespace import NamespaceBinding, initialize_namespace
 
 class B2MigrationGuards(unittest.TestCase):
     def test_migration_chain_is_exact_and_forward_only(self):
-        runner.validate_b2_migration_chain()
+        with self.assertRaisesRegex(
+            runner.B2MigrationBlocked, "reviewed 0040 revision"
+        ):
+            runner.validate_b2_migration_chain()
+        with tempfile.TemporaryDirectory(
+            prefix="vervfy-b2-runner-history-test-"
+        ) as directory:
+            root = Path(directory)
+            copy_migration_snapshot(
+                core.ROOT, root, "0062_b2_deletion_all_accounts"
+            )
+            with patch.object(core, "ROOT", root):
+                runner.validate_b2_migration_chain()
         self.assertEqual(runner.B2_START_REVISION, "0039_b2_artwork_mappings")
         self.assertEqual(runner.B2_TARGET_REVISION, "0040_atomic_artwork_tombstones")
         self.assertEqual(
@@ -69,6 +84,14 @@ class B2ProductionMigrationPostgresTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         fixtures.StagingPostgresTests.setUpClass.__func__(cls)
+        history_root = cls.root / "supported-history"
+        copy_migration_snapshot(
+            core.ROOT, history_root, "0062_b2_deletion_all_accounts"
+        )
+        shutil.copyfile(core.ROOT / "alembic/env.py", history_root / "alembic/env.py")
+        root_patch = patch.object(core, "ROOT", history_root)
+        root_patch.start()
+        cls.addClassCleanup(root_patch.stop)
         cls.migration_owner = sa.create_engine(cls.url.set(username="migration_owner"))
         cls.addClassCleanup(cls.migration_owner.dispose)
         # Production provisioning grants postgres on the cache tables. The

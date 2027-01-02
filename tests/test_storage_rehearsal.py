@@ -2,6 +2,7 @@
 
 import hashlib
 import os
+import shutil
 import socket
 import subprocess
 import unittest
@@ -16,6 +17,7 @@ import test_staging_migrations as fixtures
 from sqlalchemy.exc import DBAPIError
 
 from alembic import command
+from migration_snapshot import copy_migration_snapshot
 from scripts import storage_rehearsal as work
 from storage_inventory import plan_digest, snapshot
 
@@ -50,6 +52,19 @@ class PopulatedRehearsalTests(unittest.TestCase):
 
         with patch.object(command, "upgrade", baseline):
             fixtures.StagingPostgresTests.setUpClass.__func__(cls)
+        with unittest.TestCase().assertRaisesRegex(
+            work.production.MigrationBlocked, "reviewed linear chain"
+        ):
+            work.production.validate_migration_chain()
+        source = work.production.ROOT
+        history_root = cls.root / "supported-history"
+        copy_migration_snapshot(
+            source, history_root, "0062_b2_deletion_all_accounts"
+        )
+        shutil.copyfile(source / "alembic/env.py", history_root / "alembic/env.py")
+        root_patch = patch.object(work.production, "ROOT", history_root)
+        root_patch.start()
+        cls.addClassCleanup(root_patch.stop)
         cert, key = cls.root / "rehearsal.crt", cls.root / "rehearsal.key"
         subprocess.run(
             [

@@ -57,7 +57,10 @@ import storage_lifecycle
 from account_deletion_runtime import AccountDeletionRuntime
 import upload_queue
 import connect_gateway
-from account_deletion import delete_account_records as _delete_account_records
+from account_deletion import (
+    delete_account_records as _delete_account_records,
+    ensure_account_deletion_allowed,
+)
 from b2_routes import account_enabled as b2_account_enabled
 from b2_routes import build_router as build_b2_router
 from b2_routes import issue_track_lease as issue_b2_track_lease
@@ -4115,6 +4118,7 @@ def delete_account(
         verify_account_action(
             request, user, "account_delete", payload.current_password
         )
+    ensure_account_deletion_allowed(user["id"])
     try:
         user_store.bump_session_version(user["id"])
         session_store.revoke_user(user["id"])

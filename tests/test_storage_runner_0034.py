@@ -1,6 +1,7 @@
 """Real runner guards over verified TLS against disposable local PostgreSQL."""
 
 import socket
+import shutil
 import subprocess
 import unittest
 from datetime import UTC, datetime, timedelta
@@ -9,6 +10,7 @@ from uuid import uuid4
 
 import sqlalchemy as sa
 import test_staging_migrations as fixtures
+from migration_snapshot import copy_migration_snapshot
 
 from alembic import command
 from scripts import storage_production_migration as runner
@@ -33,6 +35,15 @@ class Runner0034Tests(unittest.TestCase):
 
         with patch.object(command, "upgrade", baseline):
             fixtures.StagingPostgresTests.setUpClass.__func__(cls)
+        source = runner.ROOT
+        history_root = cls.root / "supported-history"
+        copy_migration_snapshot(
+            source, history_root, "0062_b2_deletion_all_accounts"
+        )
+        shutil.copyfile(source / "alembic/env.py", history_root / "alembic/env.py")
+        root_patch = patch.object(runner, "ROOT", history_root)
+        root_patch.start()
+        cls.addClassCleanup(root_patch.stop)
         # The TLS runner fixture authenticates as test_admin. Provision it in
         # this disposable cluster before switching from the Unix socket.
         with cls.engine.begin() as connection:

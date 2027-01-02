@@ -10,11 +10,23 @@ import httpx
 import pytest
 import sqlalchemy as sa
 
+from migration_snapshot import copy_migration_snapshot
 from scripts import prepare_storage_rehearsal_baseline as preparation
 from scripts import storage_rehearsal as rehearsal
 from scripts import storage_rehearsal_provision as provision
 from scripts import upload_storage_rehearsal_fixtures as uploader
 from storage_inventory import plan_digest
+
+
+@pytest.fixture(autouse=True)
+def reviewed_migration_history(tmp_path, monkeypatch):
+    source = rehearsal.production.ROOT
+    root = tmp_path / "supported-history"
+    copy_migration_snapshot(
+        source, root, "0062_b2_deletion_all_accounts"
+    )
+    shutil.copyfile(source / "alembic/env.py", root / "alembic/env.py")
+    monkeypatch.setattr(rehearsal.production, "ROOT", root)
 
 
 @pytest.fixture

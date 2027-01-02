@@ -9,13 +9,18 @@ import sqlalchemy as sa
 from fastapi import HTTPException
 from sqlalchemy.orm import Session, sessionmaker
 
+import account_transactions
 import passkey_schema
+import passkeys
 import server
 from db import Base, User
 
 
 @pytest.fixture
 def passkey_db(monkeypatch):
+    monkeypatch.setattr(server, "account_transactions", account_transactions)
+    monkeypatch.setattr(server, "passkey_schema", passkey_schema)
+    monkeypatch.setattr(server, "passkeys", passkeys)
     engine = sa.create_engine("sqlite://")
     Base.metadata.create_all(engine)
     passkey_schema.metadata.create_all(engine)
@@ -67,7 +72,7 @@ def passkey_db(monkeypatch):
                 created_at=now,
             )
         )
-        binding = server.passkeys.Binding(user_id, session_id, 1, "email_change")
+        binding = passkeys.Binding(user_id, session_id, 1, "email_change")
         digest = server._passkey_action_digest(
             user_id, "email_change", "new@example.com"
         )

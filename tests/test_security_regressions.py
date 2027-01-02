@@ -19,6 +19,10 @@ from starlette.responses import Response
 
 import audio_store
 import server
+from account_deletion import (
+    OWNER_A_ACCOUNT_ID,
+    delete_account_records as delete_account_records_shared,
+)
 from auth import SessionStore
 from db import (
     ArtistPhoto,
@@ -224,6 +228,58 @@ class SessionStoreTests(unittest.TestCase):
 
         self.assertEqual(result, {"ok": True, "storage_cleanup": "pending"})
         delete_many.assert_not_called()
+
+    def test_owner_a_account_deletion_is_denied_before_side_effects(self) -> None:
+        request = SimpleNamespace(
+            session={"sid": "owner-a-session"},
+            app=SimpleNamespace(state=SimpleNamespace(is_first_account=False)),
+        )
+        with (
+            patch.object(server, "verify_account_action"),
+            patch.object(server.user_store, "bump_session_version") as bump,
+            patch.object(server.session_store, "revoke_user") as revoke,
+            patch.object(
+                server, "fence_user_b2_playback_cache_for_deletion"
+            ) as fence,
+            patch.object(server, "delete_account_records") as delete,
+            self.assertRaises(HTTPException) as raised,
+        ):
+            server.delete_account(
+                server.AccountDeletionRequest(
+                    current_password="test-password",
+                    confirmation="DELETE",
+                ),
+                request,
+                {"id": OWNER_A_ACCOUNT_ID, "password_hash": "hash"},
+            )
+
+        self.assertEqual(raised.exception.status_code, 403)
+        bump.assert_not_called()
+        revoke.assert_not_called()
+        fence.assert_not_called()
+        delete.assert_not_called()
+        self.assertEqual(request.session, {"sid": "owner-a-session"})
+
+    def test_owner_a_shared_deletion_rejects_before_opening_a_transaction(self) -> None:
+        session_factory = MagicMock()
+        with self.assertRaises(HTTPException) as raised:
+            delete_account_records_shared(
+                OWNER_A_ACCOUNT_ID,
+                session_factory=session_factory,
+            )
+
+        self.assertEqual(raised.exception.status_code, 403)
+        session_factory.assert_not_called()
+
+    def test_owner_a_user_store_deletion_rejects_before_opening_a_transaction(self) -> None:
+        with (
+            patch.object(server.auth, "tenant_session") as tenant_session,
+            self.assertRaises(HTTPException) as raised,
+        ):
+            server.auth.UserStore().delete_user(OWNER_A_ACCOUNT_ID)
+
+        self.assertEqual(raised.exception.status_code, 403)
+        tenant_session.assert_not_called()
 
     def test_account_deletion_removes_account_rows_without_relying_on_cascades(self) -> None:
         user_id = "delete-integration-user"

@@ -1,8 +1,11 @@
 """Guards for the 0043 to 0044 B2 inventory migration."""
 
+import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
+from migration_snapshot import copy_migration_snapshot
 from scripts import b2_multi_account_inventory_migration as runner
 from storage_internal_acl import ACL_CHECK_REVISIONS
 
@@ -32,9 +35,23 @@ class B2MultiAccountInventoryMigrationTests(unittest.TestCase):
         self.assertNotIn("has_table_privilege(current_user", checker)
 
     def test_exact_source_chain_and_writer_pause_gate(self):
-        runner.validate_chain()
-        with self.assertRaisesRegex(runner.core.MigrationBlocked, "Pause writes"):
-            runner.run(object(), operation="upgrade")
+        with self.assertRaisesRegex(
+            runner.core.MigrationBlocked, "Local history must end at reviewed 0044"
+        ):
+            runner.validate_chain()
+        with tempfile.TemporaryDirectory(
+            prefix="vervfy-b2-inventory-history-test-"
+        ) as directory:
+            root = Path(directory)
+            copy_migration_snapshot(
+                runner.core.ROOT, root, "0062_b2_deletion_all_accounts"
+            )
+            with patch.object(runner.core, "ROOT", root):
+                runner.validate_chain()
+                with self.assertRaisesRegex(
+                    runner.core.MigrationBlocked, "Pause writes"
+                ):
+                    runner.run(object(), operation="upgrade")
 
 
 if __name__ == "__main__":

@@ -1,24 +1,39 @@
 """Only disposable Unix-socket PostgreSQL; no production target is constructed."""
 
 import os
+import tempfile
 import unittest
 from contextlib import contextmanager
 from datetime import UTC, datetime
+from pathlib import Path
 from unittest.mock import patch
 
 import sqlalchemy as sa
 import test_staging_migrations as fixtures
 from sqlalchemy.orm import Session
 
+from migration_snapshot import copy_migration_snapshot
 from scripts import storage_quota_migration as runner
 from scripts.recording_claim_reconciliation import inspect_claims
 
 
 class QuotaMigrationGuards(unittest.TestCase):
     def test_boundary_and_missing_writer_confirmation(self):
-        runner.validate_chain()
-        with self.assertRaisesRegex(runner.core.MigrationBlocked, "Pause writes"):
-            runner.run(object(), upgrade=True)
+        with self.assertRaisesRegex(
+            runner.core.MigrationBlocked, "exact 0040 to 0041 migration boundary"
+        ):
+            runner.validate_chain()
+        with tempfile.TemporaryDirectory(prefix="vervfy-quota-history-test-") as directory:
+            root = Path(directory)
+            copy_migration_snapshot(
+                runner.core.ROOT, root, "0058_storage_cleanup_api_permissions"
+            )
+            with patch.object(runner.core, "ROOT", root):
+                runner.validate_chain()
+                with self.assertRaisesRegex(
+                    runner.core.MigrationBlocked, "Pause writes"
+                ):
+                    runner.run(object(), upgrade=True)
 
 
 class QuotaMigrationPostgresTests(unittest.TestCase):

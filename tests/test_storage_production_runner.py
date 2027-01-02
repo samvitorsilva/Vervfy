@@ -3,6 +3,7 @@
 import importlib.util
 import io
 import os
+import shutil
 import sys
 from contextlib import redirect_stderr
 from datetime import UTC, datetime, timedelta
@@ -13,6 +14,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from sqlalchemy.engine import URL
 
+from migration_snapshot import copy_migration_snapshot
 from storage_internal_acl import (
     EXPOSED_ROLES,
     PRESERVED_GRANT_ROLES,
@@ -34,6 +36,14 @@ SPEC = importlib.util.spec_from_file_location(
 runner = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = runner
 SPEC.loader.exec_module(runner)
+
+
+@pytest.fixture(autouse=True)
+def latest_reviewed_migration_history(tmp_path, monkeypatch):
+    root = tmp_path / "supported-history"
+    copy_migration_snapshot(ROOT, root, "0062_b2_deletion_all_accounts")
+    shutil.copyfile(ROOT / "alembic/env.py", root / "alembic/env.py")
+    monkeypatch.setattr(runner, "ROOT", root)
 
 
 def test_missing_production_environment_is_blocked():
@@ -125,6 +135,13 @@ def test_current_reviewed_migration_chain_reaches_quota_head():
     runner.validate_migration_chain()
     assert runner.TARGET_REVISION == "0034_storage_byte_reservations"
     assert runner.EXPECTED_MIGRATION_COUNT == 34
+
+
+def test_unreviewed_0063_to_0066_tail_is_rejected(monkeypatch):
+    with monkeypatch.context() as patch:
+        patch.setattr(runner, "ROOT", ROOT)
+        with pytest.raises(runner.MigrationBlocked, match="reviewed linear chain"):
+            runner.validate_migration_chain()
 
 
 @pytest.mark.parametrize(

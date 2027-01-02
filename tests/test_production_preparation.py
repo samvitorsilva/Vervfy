@@ -40,6 +40,10 @@ from storage_legacy_registration import (
     apply_registration,
     plan_registration,
 )
+from storage_legacy_ownership import (
+    apply_legacy_ownership,
+    plan_legacy_ownership,
+)
 from storage_namespace import NamespaceBinding
 from storage_stale_audio import (
     charge_stale_audio_tombstones,
@@ -349,6 +353,131 @@ class ProductionPreparationTests(unittest.TestCase):
                 ),
                 0,
             )
+        with self.migrator.begin() as connection:
+            with self.assertRaisesRegex(
+                InventoryBlocked, "DBA-provisioned SELECT\\(user_id\\)"
+            ):
+                plan_legacy_ownership(
+                    connection,
+                    self.binding,
+                    migration_role="migration_owner",
+                )
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql("""
+                GRANT SELECT (user_id)
+                ON public.tracks,public.artist_photos,public.upload_jobs
+                TO vervfy_storage_lifecycle_owner
+            """)
+        with self.migrator.begin() as connection:
+            ownership_plan = plan_legacy_ownership(
+                connection,
+                self.binding,
+                expected_assignment_count=3,
+                migration_role="migration_owner",
+            )
+            self.assertFalse(ownership_plan["snapshot"]["namespace"][-1])
+            assignments = {
+                row["path"]: row["tenant_id"]
+                for row in ownership_plan["assignments"]
+            }
+            self.assertEqual(
+                assignments,
+                {
+                    "legacy/already-registered.wav": "a",
+                    "legacy/covers/a.jpg": "a",
+                    "legacy/photos/b.jpg": "b",
+                },
+                ownership_plan["snapshot"],
+            )
+            unresolved = {
+                row["path"]: row["reason"]
+                for row in ownership_plan["unresolved"]
+            }
+            self.assertEqual(
+                unresolved["legacy/shared.wav"], "ambiguous_references"
+            )
+            self.assertEqual(
+                unresolved["legacy/existing-held.wav"], "unreferenced"
+            )
+            self.assertEqual(
+                unresolved["a/stale-audio-a.mp3"], "unreferenced"
+            )
+            self.assertEqual(
+                unresolved["b/stale-audio-b.wav"], "unreferenced"
+            )
+
+            with connection.begin_nested() as trial:
+                self.assertEqual(
+                    apply_legacy_ownership(
+                        connection,
+                        self.binding,
+                        ownership_plan,
+                        plan_digest(ownership_plan),
+                        migration_role="migration_owner",
+                    ),
+                    3,
+                )
+                with connection.begin_nested():
+                    connection.exec_driver_sql(
+                        "SET LOCAL ROLE vervfy_storage_lifecycle_owner"
+                    )
+                    rows = connection.execute(sa.text("""
+                        SELECT o.path,o.tenant_id,o.state,o.classification,
+                               o.upload_verified,j.state AS cleanup_state,
+                               j.requested_by
+                        FROM vervfy_storage.objects o
+                        LEFT JOIN vervfy_storage.cleanup_jobs j
+                          ON j.object_id=o.id
+                        WHERE o.path LIKE 'legacy/%'
+                           OR o.path LIKE '%stale-audio-%'
+                        ORDER BY o.path COLLATE "C"
+                    """)).mappings().all()
+                    object_count = connection.exec_driver_sql(
+                        "SELECT count(*) FROM vervfy_storage.objects"
+                    ).scalar_one()
+                    cleanup_count = connection.exec_driver_sql(
+                        "SELECT count(*) FROM vervfy_storage.cleanup_jobs"
+                    ).scalar_one()
+                    connection.exec_driver_sql("RESET ROLE")
+                by_path = {row["path"]: dict(row) for row in rows}
+                self.assertEqual(
+                    (by_path["legacy/shared.wav"]["tenant_id"],
+                     by_path["legacy/shared.wav"]["state"]),
+                    (None, "hold"),
+                )
+                self.assertEqual(
+                    (by_path["legacy/existing-held.wav"]["tenant_id"],
+                     by_path["legacy/existing-held.wav"]["cleanup_state"]),
+                    (None, "held"),
+                )
+                for path, owner_id in assignments.items():
+                    row = by_path[path]
+                    self.assertEqual(
+                        (row["tenant_id"], row["state"], row["classification"],
+                         row["upload_verified"]),
+                        (owner_id, "hold", "legacy", False),
+                    )
+                self.assertEqual(
+                    {
+                        path: (row["tenant_id"], row["cleanup_state"])
+                        for path, row in by_path.items()
+                        if "stale-audio-" in path
+                    },
+                    {
+                        "a/stale-audio-a.mp3": (None, "held"),
+                        "b/stale-audio-b.wav": (None, "held"),
+                    },
+                )
+                self.assertEqual(object_count, 13)
+                self.assertEqual(cleanup_count, 3)
+                trial.rollback()
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql("""
+                REVOKE SELECT (user_id)
+                ON public.tracks,public.artist_photos,public.upload_jobs
+                FROM vervfy_storage_lifecycle_owner
+            """)
+
         with self.engine.connect() as connection:
             self.assertEqual(
                 connection.exec_driver_sql(

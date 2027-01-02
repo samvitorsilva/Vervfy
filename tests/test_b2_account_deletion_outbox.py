@@ -12,6 +12,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 import sqlalchemy as sa
+from sqlalchemy import event
+from sqlalchemy.orm import sessionmaker
 from alembic import command
 from alembic.config import Config
 
@@ -543,6 +545,7 @@ class B2AccountDeletionOutboxPostgresTests(unittest.TestCase):
                 """),
                 {"id": audio_and_artwork},
             )
+
         # A previously ready object with unexpected provider state can be
         # held for manual review without losing its immutable identity.
         self.connection.execute(
@@ -578,6 +581,75 @@ class B2AccountDeletionOutboxPostgresTests(unittest.TestCase):
                 """),
                 {"id": uuid.uuid4(), "digest": "b" * 64},
             )
+
+    def test_user_store_delete_preserves_both_provider_cleanup_obligations(self):
+        import auth
+
+        storage_object_id = uuid.uuid4()
+        b2_object_id = uuid.uuid4()
+        self._insert_storage_object(storage_object_id)
+        self._insert_object(b2_object_id)
+        self.transaction.commit()
+
+        sessions = sessionmaker(
+            bind=self.engine, autoflush=False, expire_on_commit=False
+        )
+
+        @event.listens_for(sessions, "after_begin")
+        def set_application_tenant(session, _transaction, connection):
+            connection.exec_driver_sql("SET LOCAL ROLE app_runtime")
+            connection.execute(
+                sa.text(
+                    "SELECT pg_catalog.set_config("
+                    "'app.current_user_id', :owner, true)"
+                ),
+                {"owner": session.info["tenant_id"]},
+            )
+
+        with patch.object(
+            auth,
+            "tenant_session",
+            side_effect=lambda owner: sessions(info={"tenant_id": owner}),
+        ):
+            auth.UserStore().delete_user("a")
+
+        with self.engine.connect() as connection:
+            supabase_state = connection.execute(
+                sa.text("""
+                    SELECT state FROM vervfy_storage.cleanup_jobs
+                    WHERE object_id=:object_id
+                """),
+                {"object_id": storage_object_id},
+            ).scalar_one()
+            b2_item = connection.execute(
+                sa.text("""
+                    SELECT i.status,i.provider_version_id
+                    FROM vervfy_b2.account_deletion_requests r
+                    JOIN vervfy_b2.account_deletion_items i
+                      ON i.request_id=r.id
+                    WHERE r.owner='a' AND i.object_id=:object_id
+                """),
+                {"object_id": b2_object_id},
+            ).one()
+            supabase_gate_enabled = connection.execute(
+                sa.text("""
+                    SELECT enabled FROM vervfy_storage.cleanup_gate
+                    WHERE singleton
+                """)
+            ).scalar_one()
+            b2_gate_enabled = connection.execute(
+                sa.text("""
+                    SELECT enabled FROM vervfy_b2.account_deletion_gate
+                    WHERE singleton
+                """)
+            ).scalar_one()
+
+        self.assertEqual(supabase_state, "pending")
+        self.assertEqual(
+            (b2_item.status, b2_item.provider_version_id), ("pending", "b2-version-1")
+        )
+        self.assertFalse(supabase_gate_enabled)
+        self.assertFalse(b2_gate_enabled)
 
     def test_account_deletion_removes_tenant_recording_claim_metadata(self):
         self.connection.exec_driver_sql("SET LOCAL ROLE app_runtime")

@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import shutil
 import uuid
 from datetime import UTC, datetime, timedelta
 from unittest.mock import Mock
@@ -11,7 +12,19 @@ import pytest
 from sqlalchemy.engine import URL, make_url
 
 from scripts import storage_rehearsal as work
+from migration_snapshot import copy_migration_snapshot
 from storage_inventory import plan_digest
+
+
+@pytest.fixture(autouse=True)
+def reviewed_migration_history(tmp_path, monkeypatch):
+    source = work.production.ROOT
+    root = tmp_path / "supported-history"
+    copy_migration_snapshot(
+        source, root, "0062_b2_deletion_all_accounts"
+    )
+    shutil.copyfile(source / "alembic/env.py", root / "alembic/env.py")
+    monkeypatch.setattr(work.production, "ROOT", root)
 
 
 @pytest.fixture

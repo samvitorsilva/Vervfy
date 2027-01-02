@@ -41,6 +41,18 @@ from scripts.production_migration import (
 )
 
 
+def validate_against_latest_supported_history(target_revision):
+    with tempfile.TemporaryDirectory(prefix="vervfy-history-test-") as directory:
+        root = Path(directory)
+        copy_migration_snapshot(
+            production_runner.ROOT,
+            root,
+            production_runner.ACCOUNT_DELETION_AUDIT_TARGET_REVISION,
+        )
+        with patch.object(production_runner, "ROOT", root):
+            validate_migration_chain(target_revision)
+
+
 class ProductionTargetTests(unittest.TestCase):
     def setUp(self):
         self.ca_dir = tempfile.TemporaryDirectory()
@@ -657,6 +669,11 @@ class ProductionAuthorizationTests(unittest.TestCase):
                 "0060_b2_deletion_item_scoped_claims",
                 "0061_b2_deletion_held_item_replay",
                 "0062_b2_deletion_all_accounts",
+                "0063_upload_finalization_deletion_lock",
+                "0064_protect_owner_a_account_deletion",
+                "0065_protect_maintainer_storage_queue",
+                "0066_terminal_cleanup_recovery",
+                "0067_auditable_account_cleanup_holds",
             ),
         )
         with tempfile.TemporaryDirectory(prefix="vervfy-history-test-") as directory:
@@ -680,8 +697,46 @@ class ProductionAuthorizationTests(unittest.TestCase):
             with patch.object(production_runner, "ROOT", root):
                 validate_migration_chain(UPLOAD_QUEUE_TARGET_REVISION)
 
-    def test_0049_target_remains_pinned_with_phase5_revisions_present(self):
-        validate_migration_chain(UPLOAD_QUEUE_TARGET_REVISION)
+    def test_0049_target_remains_pinned_through_latest_supported_revision(self):
+        validate_against_latest_supported_history(UPLOAD_QUEUE_TARGET_REVISION)
+
+    def test_0063_to_0067_targets_are_authorized_separately(self):
+        targets = production_runner.ACCOUNT_DELETION_FOLLOWUP_TARGETS
+        starts = production_runner.ACCOUNT_DELETION_FOLLOWUP_STARTS
+        for target in targets:
+            with self.subTest(target=target):
+                self.assertIn(target, AUTHORIZATIONS)
+                self.assertIn(starts[target], AUTHORIZATIONS)
+                validate_against_latest_supported_history(target)
+                args = production_runner._parser().parse_args(
+                    [
+                        "upgrade",
+                        "--confirm-project-ref",
+                        PRODUCTION_PROJECT_REF,
+                        "--authorize-production-migration",
+                        target,
+                        "--authorization-expires-at",
+                        "2099-01-01T00:00:00Z",
+                    ]
+                )
+                self.assertEqual(args.authorize_production_migration, target)
+
+    def test_runner_rejects_unknown_revision_tail(self):
+        with (
+            patch("sys.stderr", new_callable=io.StringIO),
+            self.assertRaises(SystemExit),
+        ):
+            production_runner._parser().parse_args(
+                [
+                    "upgrade",
+                    "--confirm-project-ref",
+                    PRODUCTION_PROJECT_REF,
+                    "--authorize-production-migration",
+                    "0067_unreviewed_revision",
+                    "--authorization-expires-at",
+                    "2099-01-01T00:00:00Z",
+                ]
+            )
 
     def test_0051_is_only_authorized_from_exact_0049_source(self):
         self.assertEqual(
@@ -743,7 +798,7 @@ class ProductionAuthorizationTests(unittest.TestCase):
             TRACK_LOOKUP_TARGET_REVISION,
             "0054_b2_track_lookup_requires_live_track",
         )
-        validate_migration_chain(TRACK_LOOKUP_TARGET_REVISION)
+        validate_against_latest_supported_history(TRACK_LOOKUP_TARGET_REVISION)
 
     def test_0055_listening_duration_is_authorized_after_0054(self):
         from scripts.production_migration import LISTENING_DURATION_TARGET_REVISION
@@ -752,7 +807,7 @@ class ProductionAuthorizationTests(unittest.TestCase):
             LISTENING_DURATION_TARGET_REVISION,
             "0055_listening_duration",
         )
-        validate_migration_chain(LISTENING_DURATION_TARGET_REVISION)
+        validate_against_latest_supported_history(LISTENING_DURATION_TARGET_REVISION)
         args = production_runner._parser().parse_args(
             [
                 "upgrade",
@@ -778,7 +833,7 @@ class ProductionAuthorizationTests(unittest.TestCase):
         )
         self.assertIn(ACCOUNT_DELETION_OUTBOX_TARGET_REVISION, production_runner.AUTHORIZATIONS)
         self.assertIn(ACCOUNT_DELETION_TARGET_REVISION, production_runner.AUTHORIZATIONS)
-        validate_migration_chain(CLEANUP_GATE_TARGET_REVISION)
+        validate_against_latest_supported_history(CLEANUP_GATE_TARGET_REVISION)
         args = production_runner._parser().parse_args(
             [
                 "upgrade",
@@ -942,6 +997,31 @@ class ProductionAuthorizationTests(unittest.TestCase):
         )
         self.assertEqual(args.authorize_production_migration, target)
 
+    def test_followup_postflight_accepts_each_reviewed_storage_queue_guard(self):
+        owner_a = production_runner.HELD_B2_DELETION_OWNER
+        maintainer = production_runner.PROTECTED_B2_DELETION_OWNER
+        matcher = production_runner._matches_protected_storage_queue_guard
+        owner_a_guard = f"IF actor='{owner_a}' THEN"
+        both_accounts_guard = (
+            f"IF actor IN ('{maintainer}','{owner_a}') THEN"
+        )
+        self.assertTrue(matcher(
+            owner_a_guard,
+            production_runner.ACCOUNT_DELETION_OWNER_GUARD_TARGET_REVISION,
+        ))
+        self.assertFalse(matcher(
+            both_accounts_guard,
+            production_runner.ACCOUNT_DELETION_OWNER_GUARD_TARGET_REVISION,
+        ))
+        self.assertTrue(matcher(
+            both_accounts_guard,
+            production_runner.ACCOUNT_DELETION_MAINTAINER_GUARD_TARGET_REVISION,
+        ))
+        self.assertFalse(matcher(
+            owner_a_guard,
+            production_runner.ACCOUNT_DELETION_MAINTAINER_GUARD_TARGET_REVISION,
+        ))
+
     def test_authorization_accepts_only_the_exact_approved_target_revisions(self):
         check_args = production_runner._parser().parse_args(
             [
@@ -996,6 +1076,12 @@ class ProductionAuthorizationTests(unittest.TestCase):
             parsed_worker.authorize_production_migration,
             UPLOAD_WORKER_ACCESS_TARGET_REVISION,
         )
+        for target in production_runner.ACCOUNT_DELETION_FOLLOWUP_TARGETS:
+            args[4] = target
+            parsed_followup = production_runner._parser().parse_args(args)
+            self.assertEqual(
+                parsed_followup.authorize_production_migration, target
+            )
 
         for unauthorized in (
             "0045_recording_upload_recovery..0046_account_rls_remediation",

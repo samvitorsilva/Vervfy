@@ -138,6 +138,17 @@ class BatchPostgresTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         fixtures.StagingPostgresTests.setUpClass.__func__(cls)
+        with cls.engine.begin() as connection:
+            connection.exec_driver_sql("DROP ROLE vervfy_prod_migrator")
+            connection.exec_driver_sql(
+                "ALTER ROLE migration_owner RENAME TO vervfy_prod_migrator"
+            )
+            connection.exec_driver_sql(
+                "ALTER ROLE vervfy_prod_migrator LOGIN"
+            )
+        cls.migration_url = cls.url.set(
+            username="vervfy_prod_migrator"
+        ).render_as_string(hide_password=False)
         with patch.dict(
             "os.environ",
             {
@@ -145,8 +156,78 @@ class BatchPostgresTests(unittest.TestCase):
                 "MIGRATION_DATABASE_URL": cls.migration_url,
             },
         ):
+            config = fixtures.Config(str(fixtures.ROOT / "alembic.ini"))
             fixtures.command.upgrade(
-                fixtures.Config(str(fixtures.ROOT / "alembic.ini")), "head"
+                config, "0056_managed_storage_cleanup_gate"
+            )
+            # Provision 0057 roles and DBA prerequisites only after earlier
+            # migrations have finished applying their permission changes.
+            with cls.engine.begin() as connection:
+                connection.exec_driver_sql("""
+                    CREATE ROLE vervfy_b2_deletion_owner NOLOGIN NOINHERIT
+                        NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION
+                """)
+                connection.exec_driver_sql("""
+                    CREATE ROLE b2_deletion_worker LOGIN NOINHERIT
+                        NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION
+                """)
+                connection.exec_driver_sql("""
+                    GRANT vervfy_b2_deletion_owner TO vervfy_prod_migrator
+                        WITH ADMIN FALSE, INHERIT FALSE, SET TRUE
+                """)
+                connection.exec_driver_sql(
+                    "GRANT USAGE ON SCHEMA public TO vervfy_b2_deletion_owner"
+                )
+                # Model the DBA-only prerequisites required by 0057 in this
+                # disposable database; the migration itself still verifies them.
+                connection.exec_driver_sql(
+                    "GRANT CREATE ON SCHEMA vervfy_storage "
+                    "TO vervfy_storage_lifecycle_owner"
+                )
+                connection.exec_driver_sql(
+                    "GRANT DELETE ON vervfy_storage.recording_claims "
+                    "TO vervfy_storage_lifecycle_owner"
+                )
+                connection.exec_driver_sql(
+                    "GRANT USAGE ON SCHEMA vervfy_storage "
+                    "TO vervfy_prod_migrator"
+                )
+                connection.exec_driver_sql(
+                    "GRANT TRIGGER ON TABLE vervfy_storage.objects "
+                    "TO vervfy_prod_migrator"
+                )
+                lifecycle_prerequisites = connection.exec_driver_sql("""
+                    SELECT
+                      has_schema_privilege(
+                        'vervfy_storage_lifecycle_owner',
+                        'vervfy_storage','CREATE'
+                      ),
+                      has_table_privilege(
+                        'vervfy_storage_lifecycle_owner',
+                        'vervfy_storage.recording_claims','DELETE'
+                      ),
+                      has_schema_privilege(
+                        'vervfy_prod_migrator','vervfy_storage','USAGE'
+                      ),
+                      has_table_privilege(
+                        'vervfy_prod_migrator',
+                        'vervfy_storage.objects','TRIGGER'
+                      ),
+                      pg_catalog.pg_has_role(
+                        'vervfy_prod_migrator',
+                        'vervfy_storage_lifecycle_owner','SET'
+                      )
+                """).one()
+                if tuple(lifecycle_prerequisites) != (
+                    True, True, True, True, True
+                ):
+                    raise AssertionError(
+                        "Disposable 0057 lifecycle prerequisites differ from "
+                        "(CREATE, DELETE, USAGE, TRIGGER, SET): "
+                        f"{tuple(lifecycle_prerequisites)!r}"
+                    )
+            fixtures.command.upgrade(
+                config, "0057_b2_account_deletion_outbox"
             )
         app_runtime_url = sa.URL.create(
             "postgresql+psycopg",

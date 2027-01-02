@@ -153,6 +153,11 @@ def test_plan_clients_share_header_policy_without_db_or_provider_access(
         monkeypatch.setenv("SUPABASE_SERVICE_KEY", key)
         monkeypatch.setattr(
             inventory.runner,
+            "validate_migration_chain",
+            lambda: None,
+        )
+        monkeypatch.setattr(
+            inventory.runner,
             "load_target",
             lambda: SimpleNamespace(project_ref="storage-headers-test"),
         )

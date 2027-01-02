@@ -144,6 +144,14 @@ class SchemaTests(unittest.TestCase):
             self.assertIsNotNone(session.get(ProviderIdentity, ('issuer', 'b')))
             self.assertIsNotNone(session.get(User, 'b'))
 
+    def test_user_store_deletion_delegates_to_shared_account_transaction(self):
+        with patch('account_deletion.delete_account_records') as delete_records:
+            auth.UserStore().delete_user('a')
+
+        delete_records.assert_called_once_with(
+            'a', session_factory=auth.tenant_session
+        )
+
     def test_migration_preserves_existing_data_and_guards_downgrade(self):
         path = Path(__file__).resolve().parents[1] / 'alembic/versions/0021_provider_identities.py'
         spec = importlib.util.spec_from_file_location('oauth_migration', path)

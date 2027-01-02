@@ -59,6 +59,51 @@ ACCOUNT_DELETION_REPLAY_START_REVISION = ACCOUNT_DELETION_CLAIMS_TARGET_REVISION
 ACCOUNT_DELETION_REPLAY_TARGET_REVISION = "0061_b2_deletion_held_item_replay"
 ACCOUNT_DELETION_SCOPE_START_REVISION = ACCOUNT_DELETION_REPLAY_TARGET_REVISION
 ACCOUNT_DELETION_SCOPE_TARGET_REVISION = "0062_b2_deletion_all_accounts"
+ACCOUNT_DELETION_UPLOAD_LOCK_START_REVISION = ACCOUNT_DELETION_SCOPE_TARGET_REVISION
+ACCOUNT_DELETION_UPLOAD_LOCK_TARGET_REVISION = (
+    "0063_upload_finalization_deletion_lock"
+)
+ACCOUNT_DELETION_OWNER_GUARD_START_REVISION = (
+    ACCOUNT_DELETION_UPLOAD_LOCK_TARGET_REVISION
+)
+ACCOUNT_DELETION_OWNER_GUARD_TARGET_REVISION = (
+    "0064_protect_owner_a_account_deletion"
+)
+ACCOUNT_DELETION_MAINTAINER_GUARD_START_REVISION = (
+    ACCOUNT_DELETION_OWNER_GUARD_TARGET_REVISION
+)
+ACCOUNT_DELETION_MAINTAINER_GUARD_TARGET_REVISION = (
+    "0065_protect_maintainer_storage_queue"
+)
+ACCOUNT_DELETION_RECOVERY_START_REVISION = (
+    ACCOUNT_DELETION_MAINTAINER_GUARD_TARGET_REVISION
+)
+ACCOUNT_DELETION_RECOVERY_TARGET_REVISION = "0066_terminal_cleanup_recovery"
+ACCOUNT_DELETION_AUDIT_START_REVISION = (
+    ACCOUNT_DELETION_RECOVERY_TARGET_REVISION
+)
+ACCOUNT_DELETION_AUDIT_TARGET_REVISION = (
+    "0067_auditable_account_cleanup_holds"
+)
+ACCOUNT_DELETION_FOLLOWUP_TARGETS = (
+    ACCOUNT_DELETION_UPLOAD_LOCK_TARGET_REVISION,
+    ACCOUNT_DELETION_OWNER_GUARD_TARGET_REVISION,
+    ACCOUNT_DELETION_MAINTAINER_GUARD_TARGET_REVISION,
+    ACCOUNT_DELETION_RECOVERY_TARGET_REVISION,
+    ACCOUNT_DELETION_AUDIT_TARGET_REVISION,
+)
+ACCOUNT_DELETION_FOLLOWUP_STARTS = {
+    ACCOUNT_DELETION_UPLOAD_LOCK_TARGET_REVISION:
+        ACCOUNT_DELETION_UPLOAD_LOCK_START_REVISION,
+    ACCOUNT_DELETION_OWNER_GUARD_TARGET_REVISION:
+        ACCOUNT_DELETION_OWNER_GUARD_START_REVISION,
+    ACCOUNT_DELETION_MAINTAINER_GUARD_TARGET_REVISION:
+        ACCOUNT_DELETION_MAINTAINER_GUARD_START_REVISION,
+    ACCOUNT_DELETION_RECOVERY_TARGET_REVISION:
+        ACCOUNT_DELETION_RECOVERY_START_REVISION,
+    ACCOUNT_DELETION_AUDIT_TARGET_REVISION:
+        ACCOUNT_DELETION_AUDIT_START_REVISION,
+}
 PROTECTED_B2_DELETION_OWNER = "b9bebd0b06e541d6889224e6e9fb88a6"
 WRITER_DRAIN_TARGETS = (
     UPLOAD_QUEUE_TARGET_REVISION,
@@ -81,6 +126,7 @@ AUTHORIZATIONS = (
     ACCOUNT_DELETION_CLAIMS_TARGET_REVISION,
     ACCOUNT_DELETION_REPLAY_TARGET_REVISION,
     ACCOUNT_DELETION_SCOPE_TARGET_REVISION,
+    *ACCOUNT_DELETION_FOLLOWUP_TARGETS,
 )
 AUTHORIZATION = TARGET_REVISION
 AUTHORIZATION_TTL = timedelta(minutes=15)
@@ -101,6 +147,11 @@ EXPECTED_MIGRATION_COUNTS = {
     ACCOUNT_DELETION_CLAIMS_TARGET_REVISION: 60,
     ACCOUNT_DELETION_REPLAY_TARGET_REVISION: 61,
     ACCOUNT_DELETION_SCOPE_TARGET_REVISION: 62,
+    ACCOUNT_DELETION_UPLOAD_LOCK_TARGET_REVISION: 63,
+    ACCOUNT_DELETION_OWNER_GUARD_TARGET_REVISION: 64,
+    ACCOUNT_DELETION_MAINTAINER_GUARD_TARGET_REVISION: 65,
+    ACCOUNT_DELETION_RECOVERY_TARGET_REVISION: 66,
+    ACCOUNT_DELETION_AUDIT_TARGET_REVISION: 67,
 }
 STAGING_PROJECT_REF = "xgqvwqogdtktgfuubzwk"
 PRODUCTION_PROJECT_REF = "llxmskxxchpmeavorusj"
@@ -280,7 +331,7 @@ def validate_migration_chain(target_revision: str = TARGET_REVISION) -> None:
     script = ScriptDirectory.from_config(Config(str(ROOT / "alembic.ini")))
     chain = list(script.walk_revisions())
     repository_head = chain[0].revision if chain else None
-    expected_repository_heads = {
+    expected_repository_head_suffixes = {
         TARGET_REVISION: (
             TARGET_REVISION,
             FOLLOWUP_TARGET_REVISION,
@@ -417,11 +468,21 @@ def validate_migration_chain(target_revision: str = TARGET_REVISION) -> None:
         ACCOUNT_DELETION_SCOPE_TARGET_REVISION: (
             ACCOUNT_DELETION_SCOPE_TARGET_REVISION,
         ),
-    }[target_revision]
+    }
+    latest_deletion_revisions = ACCOUNT_DELETION_FOLLOWUP_TARGETS
+    for supported_target in tuple(expected_repository_head_suffixes):
+        expected_repository_head_suffixes[supported_target] += (
+            latest_deletion_revisions
+        )
+    for index, supported_target in enumerate(latest_deletion_revisions):
+        expected_repository_head_suffixes[supported_target] = (
+            latest_deletion_revisions[index:]
+        )
+    expected_repository_heads = expected_repository_head_suffixes.get(target_revision)
     expected_count = EXPECTED_MIGRATION_COUNTS.get(repository_head)
     if (
         script.get_heads() != [repository_head]
-        or repository_head not in expected_repository_heads
+        or expected_repository_heads is None
         or len(chain) != expected_count
         or not chain
         or chain[0].revision != repository_head
@@ -452,6 +513,7 @@ def validate_migration_chain(target_revision: str = TARGET_REVISION) -> None:
         ACCOUNT_DELETION_CLAIMS_TARGET_REVISION: ACCOUNT_DELETION_CLAIMS_START_REVISION,
         ACCOUNT_DELETION_REPLAY_TARGET_REVISION: ACCOUNT_DELETION_CLAIMS_TARGET_REVISION,
         ACCOUNT_DELETION_SCOPE_TARGET_REVISION: ACCOUNT_DELETION_SCOPE_START_REVISION,
+        **ACCOUNT_DELETION_FOLLOWUP_STARTS,
     }[target_revision]
     if target.down_revision != expected_parent:
         raise MigrationBlocked("Production migration target has an unexpected parent")
@@ -1137,6 +1199,16 @@ def _check_b2_deletion_claims_preflight(
             ACCOUNT_DELETION_REPLAY_START_REVISION,
         ACCOUNT_DELETION_SCOPE_TARGET_REVISION:
             ACCOUNT_DELETION_SCOPE_START_REVISION,
+        ACCOUNT_DELETION_UPLOAD_LOCK_TARGET_REVISION:
+            ACCOUNT_DELETION_UPLOAD_LOCK_START_REVISION,
+        ACCOUNT_DELETION_OWNER_GUARD_TARGET_REVISION:
+            ACCOUNT_DELETION_OWNER_GUARD_START_REVISION,
+        ACCOUNT_DELETION_MAINTAINER_GUARD_TARGET_REVISION:
+            ACCOUNT_DELETION_MAINTAINER_GUARD_START_REVISION,
+        ACCOUNT_DELETION_RECOVERY_TARGET_REVISION:
+            ACCOUNT_DELETION_RECOVERY_START_REVISION,
+        ACCOUNT_DELETION_AUDIT_TARGET_REVISION:
+            ACCOUNT_DELETION_AUDIT_START_REVISION,
     }[target_revision]
     _verify_b2_deletion_claim_function_security(
         connection,
@@ -1144,8 +1216,167 @@ def _check_b2_deletion_claims_preflight(
         require_gate_closed=target_revision in (
             ACCOUNT_DELETION_CLAIMS_TARGET_REVISION,
             ACCOUNT_DELETION_SCOPE_TARGET_REVISION,
+            *ACCOUNT_DELETION_FOLLOWUP_TARGETS,
         ),
     )
+
+
+def _check_account_deletion_followup_preflight(
+    connection: Connection, target_revision: str
+) -> None:
+    """Check each 0063-0067 source boundary and temporary DBA prerequisites."""
+    starts = {
+        ACCOUNT_DELETION_UPLOAD_LOCK_TARGET_REVISION:
+            ACCOUNT_DELETION_UPLOAD_LOCK_START_REVISION,
+        ACCOUNT_DELETION_OWNER_GUARD_TARGET_REVISION:
+            ACCOUNT_DELETION_OWNER_GUARD_START_REVISION,
+        ACCOUNT_DELETION_MAINTAINER_GUARD_TARGET_REVISION:
+            ACCOUNT_DELETION_MAINTAINER_GUARD_START_REVISION,
+        ACCOUNT_DELETION_RECOVERY_TARGET_REVISION:
+            ACCOUNT_DELETION_RECOVERY_START_REVISION,
+        ACCOUNT_DELETION_AUDIT_TARGET_REVISION:
+            ACCOUNT_DELETION_AUDIT_START_REVISION,
+    }
+    revision = connection.execute(
+        text("SELECT version_num FROM public.alembic_version")
+    ).scalars().all()
+    if revision != [starts[target_revision]]:
+        raise MigrationBlocked(
+            f"{target_revision} requires exact source {starts[target_revision]}"
+        )
+
+    role_states = connection.execute(text("""
+        SELECT rolname,rolcanlogin,rolsuper,rolbypassrls,rolcreatedb,
+               rolcreaterole,rolreplication,rolinherit
+          FROM pg_catalog.pg_roles
+         WHERE rolname IN (
+             'vervfy_storage_lifecycle_owner','vervfy_b2_deletion_owner',
+             'storage_cleanup_worker','b2_deletion_worker'
+         )
+         ORDER BY rolname
+    """)).all()
+    by_name = {row.rolname: tuple(row[1:]) for row in role_states}
+    restricted_owner = (False,False,False,False,False,False,False)
+    restricted_worker = (True,False,False,False,False,False,False)
+    if (
+        by_name.get("vervfy_storage_lifecycle_owner") != restricted_owner
+        or by_name.get("vervfy_b2_deletion_owner") != restricted_owner
+        or by_name.get("storage_cleanup_worker") != restricted_worker
+        or by_name.get("b2_deletion_worker") != restricted_worker
+    ):
+        raise MigrationBlocked(
+            "0063-0067 require restricted lifecycle/deletion owners and worker roles"
+        )
+
+    memberships = connection.execute(text("""
+        SELECT pg_catalog.pg_has_role(
+                   current_user,'vervfy_storage_lifecycle_owner','SET'
+               ),
+               pg_catalog.pg_has_role(
+                   current_user,'vervfy_b2_deletion_owner','SET'
+               )
+    """)).one()
+    if tuple(memberships) != (True,True):
+        raise MigrationBlocked(
+            "Migration login must be able to SET ROLE to both cleanup owners"
+        )
+    try:
+        _check_upload_queue_roles(connection)
+    except RuntimeError as exc:
+        raise MigrationBlocked(str(exc)) from exc
+
+    b2_memberships = connection.execute(text("""
+        SELECT parent.rolname,member.rolname,
+               m.admin_option,m.inherit_option,m.set_option
+          FROM pg_catalog.pg_auth_members m
+          JOIN pg_catalog.pg_roles parent ON parent.oid=m.roleid
+          JOIN pg_catalog.pg_roles member ON member.oid=m.member
+         WHERE (parent.rolname IN (
+                    'vervfy_b2_deletion_owner','b2_deletion_worker'
+                )
+             OR member.rolname IN (
+                    'vervfy_b2_deletion_owner','b2_deletion_worker'
+                ))
+           AND member.rolname<>'postgres'
+         ORDER BY parent.rolname,member.rolname
+    """)).all()
+    if [tuple(row) for row in b2_memberships] != [
+        ("vervfy_b2_deletion_owner",PRODUCTION_MIGRATION_ROLE,False,False,True)
+    ]:
+        raise MigrationBlocked(
+            "B2 deletion roles have unexpected production memberships"
+        )
+
+    b2_schema_owner = connection.execute(text("""
+        SELECT pg_catalog.pg_get_userbyid(n.nspowner)=current_user
+          FROM pg_catalog.pg_namespace n
+         WHERE n.nspname='vervfy_b2'
+    """)).scalar_one_or_none()
+    if b2_schema_owner is not True:
+        raise MigrationBlocked(
+            f"{target_revision} requires the migration login to own vervfy_b2"
+        )
+
+    gates = []
+    for role, schema, table in (
+        ("vervfy_storage_lifecycle_owner","vervfy_storage","cleanup_gate"),
+        ("vervfy_b2_deletion_owner","vervfy_b2","account_deletion_gate"),
+    ):
+        connection.exec_driver_sql(f"SET LOCAL ROLE {role}")
+        gate = connection.execute(text(
+            f"SELECT enabled FROM {schema}.{table} WHERE singleton"
+        )).scalar_one_or_none()
+        connection.exec_driver_sql("RESET ROLE")
+        gates.append(gate)
+    if tuple(gates) != (False,False):
+        raise MigrationBlocked(
+            f"{target_revision} requires both physical cleanup gates closed"
+        )
+
+    required_create = [
+        ("vervfy_storage_lifecycle_owner","vervfy_storage"),
+    ]
+    if target_revision in (
+        ACCOUNT_DELETION_RECOVERY_TARGET_REVISION,
+        ACCOUNT_DELETION_AUDIT_TARGET_REVISION,
+    ):
+        required_create.append(("vervfy_b2_deletion_owner","vervfy_b2"))
+    for role, schema in required_create:
+        allowed = connection.execute(text("""
+            SELECT pg_catalog.has_schema_privilege(:role,:schema,'CREATE')
+        """), {"role": role, "schema": schema}).scalar_one()
+        if not allowed:
+            raise MigrationBlocked(
+                f"{target_revision} requires temporary CREATE on {schema} "
+                f"for {role}"
+            )
+
+    if target_revision in (
+        ACCOUNT_DELETION_RECOVERY_TARGET_REVISION,
+        ACCOUNT_DELETION_AUDIT_TARGET_REVISION,
+    ):
+        owner_checks = connection.execute(text("""
+            SELECT pg_catalog.pg_get_userbyid(c.relowner) AS owner
+              FROM pg_catalog.pg_class c
+              JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+             WHERE (n.nspname,c.relname) IN (
+                 ('vervfy_storage','cleanup_jobs'),
+                 ('vervfy_b2','account_deletion_items')
+             )
+            UNION
+            SELECT pg_catalog.pg_get_userbyid(n.nspowner) AS owner
+              FROM pg_catalog.pg_namespace n
+             WHERE n.nspname IN ('vervfy_storage','vervfy_b2')
+        """)).scalars().all()
+        for owner in owner_checks:
+            can_set = connection.execute(text("""
+                SELECT pg_catalog.pg_has_role(current_user,:owner,'SET')
+            """), {"owner": owner}).scalar_one()
+            if not can_set:
+                raise MigrationBlocked(
+                    f"{target_revision} requires temporary SET ROLE access "
+                    f"to owner {owner}"
+                )
 
 
 def _verify_b2_deletion_claims_postflight(
@@ -1157,6 +1388,7 @@ def _verify_b2_deletion_claims_postflight(
         require_gate_closed=target_revision in (
             ACCOUNT_DELETION_CLAIMS_TARGET_REVISION,
             ACCOUNT_DELETION_SCOPE_TARGET_REVISION,
+            *ACCOUNT_DELETION_FOLLOWUP_TARGETS,
         ),
     )
     if target_revision == ACCOUNT_DELETION_REPLAY_TARGET_REVISION:
@@ -1266,6 +1498,345 @@ def _verify_b2_deletion_claims_postflight(
         ):
             raise MigrationBlocked(
                 "B2 protected-maintainer account guard or its least-privilege ACL differs"
+            )
+
+
+def _matches_protected_storage_queue_guard(
+    definition: str, target_revision: str
+) -> bool:
+    if target_revision == ACCOUNT_DELETION_OWNER_GUARD_TARGET_REVISION:
+        expected = f"IFactor='{HELD_B2_DELETION_OWNER}'THEN"
+    else:
+        expected = (
+            f"IFactorIN('{PROTECTED_B2_DELETION_OWNER}',"
+            f"'{HELD_B2_DELETION_OWNER}')THEN"
+        )
+    return expected in "".join(definition.split())
+
+
+def _verify_account_deletion_followup_postflight(
+    connection: Connection, target_revision: str
+) -> None:
+    revision = connection.execute(
+        text("SELECT version_num FROM public.alembic_version")
+    ).scalars().all()
+    if revision != [target_revision]:
+        raise MigrationBlocked(
+            f"{target_revision} postflight found a different Alembic revision"
+        )
+
+    connection.exec_driver_sql("SET LOCAL ROLE vervfy_storage_lifecycle_owner")
+    storage_gate = connection.execute(text("""
+        SELECT enabled FROM vervfy_storage.cleanup_gate WHERE singleton
+    """)).scalar_one_or_none()
+    connection.exec_driver_sql("RESET ROLE")
+    connection.exec_driver_sql("SET LOCAL ROLE vervfy_b2_deletion_owner")
+    b2_gate = connection.execute(text("""
+        SELECT enabled FROM vervfy_b2.account_deletion_gate WHERE singleton
+    """)).scalar_one_or_none()
+    connection.exec_driver_sql("RESET ROLE")
+    if (storage_gate, b2_gate) != (False,False):
+        raise MigrationBlocked(
+            f"{target_revision} postflight requires both deletion gates closed"
+        )
+
+    worker_functions = (
+        (
+            "vervfy_storage.claim_next_cleanup()",
+            "vervfy_storage_lifecycle_owner",
+            "storage_cleanup_worker",
+        ),
+        (
+            "vervfy_b2.mark_account_deletion_deleting(uuid,uuid,uuid)",
+            "vervfy_b2_deletion_owner",
+            "b2_deletion_worker",
+        ),
+    )
+    for signature, owner, worker in worker_functions:
+        acl = connection.execute(text("""
+            SELECT pg_catalog.pg_get_userbyid(p.proowner),
+                   p.prosecdef,p.proconfig,
+                   pg_catalog.has_function_privilege(:worker,p.oid,'EXECUTE'),
+                   pg_catalog.has_function_privilege('app_runtime',p.oid,'EXECUTE'),
+                   EXISTS (
+                       SELECT 1 FROM pg_catalog.aclexplode(
+                           COALESCE(p.proacl,pg_catalog.acldefault('f',p.proowner))
+                       ) a WHERE a.grantee=0 AND a.privilege_type='EXECUTE'
+                   )
+              FROM pg_catalog.pg_proc p
+             WHERE p.oid=pg_catalog.to_regprocedure(:signature)
+        """), {"worker": worker, "signature": signature}).one_or_none()
+        if acl is None or tuple(acl) != (
+            owner,True,["search_path=pg_catalog, pg_temp"],True,False,False
+        ):
+            raise MigrationBlocked(
+                f"{target_revision} worker function ACL differs for {signature}"
+            )
+
+    storage_claim = connection.execute(text("""
+        SELECT pg_catalog.pg_get_functiondef(
+            'vervfy_storage.claim_next_cleanup()'::regprocedure
+        )
+    """)).scalar_one()
+    compact_claim = "".join(storage_claim.split())
+    if (
+        "IFsession_user<>'storage_cleanup_worker'THEN" not in compact_claim
+        or "IFNOTvervfy_storage.cleanup_gate_is_open()THENRETURN;ENDIF;"
+        not in compact_claim
+    ):
+        raise MigrationBlocked(
+            "Supabase cleanup claim worker or closed-gate guard differs"
+        )
+
+    finalizer_definitions = connection.execute(text("""
+        SELECT p.proname,pg_catalog.pg_get_functiondef(p.oid)
+          FROM pg_catalog.pg_proc p
+         WHERE p.oid IN (
+             pg_catalog.to_regprocedure(
+                 'vervfy_storage.advance_upload(uuid,uuid,text)'
+             ),
+             pg_catalog.to_regprocedure(
+                 'vervfy_b2.mark_object_ready(uuid,text)'
+             )
+         )
+    """)).all()
+    finalizers = {
+        name: "".join(definition.split())
+        for name, definition in finalizer_definitions
+    }
+    if (
+        set(finalizers) != {"advance_upload","mark_object_ready"}
+        or "hashtextextended(actor,94855734117977)" not in finalizers["advance_upload"]
+        or "hashtextextended(actor,94855734117977)" not in finalizers["mark_object_ready"]
+        or "vervfy_b2.promote_deleted_upload(actor,p_id,p_version)"
+            not in finalizers["mark_object_ready"]
+        or "vervfy_storage._queue(p_object,actor)"
+            not in finalizers["advance_upload"]
+    ):
+        raise MigrationBlocked(
+            "Upload finalizers do not retain the account-deletion lock/recovery path"
+        )
+
+    promotion_acl = connection.execute(text("""
+        SELECT pg_catalog.pg_get_userbyid(p.proowner),p.prosecdef,p.proconfig,
+               pg_catalog.has_function_privilege(
+                   'vervfy_storage_lifecycle_owner',p.oid,'EXECUTE'
+               ),
+               pg_catalog.has_function_privilege('app_runtime',p.oid,'EXECUTE'),
+               pg_catalog.has_function_privilege('b2_deletion_worker',p.oid,'EXECUTE'),
+               pg_catalog.has_function_privilege('vervfy_prod_migrator',p.oid,'EXECUTE'),
+               EXISTS (
+                   SELECT 1 FROM pg_catalog.aclexplode(
+                       COALESCE(p.proacl,pg_catalog.acldefault('f',p.proowner))
+                   ) a WHERE a.grantee=0 AND a.privilege_type='EXECUTE'
+               )
+          FROM pg_catalog.pg_proc p
+         WHERE p.oid=pg_catalog.to_regprocedure(
+             'vervfy_b2.promote_deleted_upload(text,uuid,text)'
+         )
+    """)).one_or_none()
+    if promotion_acl is None or tuple(promotion_acl) != (
+        "vervfy_b2_deletion_owner",True,["search_path=pg_catalog, pg_temp"],
+        True,False,False,False,False,
+    ):
+        raise MigrationBlocked(
+            "B2 exact-version upload promotion helper ACL differs"
+        )
+
+    if target_revision in (
+        ACCOUNT_DELETION_OWNER_GUARD_TARGET_REVISION,
+        ACCOUNT_DELETION_MAINTAINER_GUARD_TARGET_REVISION,
+        ACCOUNT_DELETION_RECOVERY_TARGET_REVISION,
+        ACCOUNT_DELETION_AUDIT_TARGET_REVISION,
+    ):
+        guard_definitions = connection.execute(text("""
+            SELECT p.proname,pg_catalog.pg_get_functiondef(p.oid)
+              FROM pg_catalog.pg_proc p
+             WHERE p.oid IN (
+                 pg_catalog.to_regprocedure(
+                     'vervfy_storage.queue_account_storage_cleanup(text)'
+                 ),
+                 pg_catalog.to_regprocedure(
+                     'vervfy_b2.enqueue_account_deletion()'
+                 ),
+                 pg_catalog.to_regprocedure(
+                     'vervfy_b2.protect_maintainer_account()'
+                 )
+             )
+        """)).all()
+        guards = {
+            name: "".join(definition.split())
+            for name, definition in guard_definitions
+        }
+        if (
+            not {
+                "queue_account_storage_cleanup",
+                "enqueue_account_deletion",
+                "protect_maintainer_account",
+            }.issubset(guards)
+            or f"IFOLD.id='{HELD_B2_DELETION_OWNER}'THEN"
+                not in guards["enqueue_account_deletion"]
+            or f"IFOLD.idIN('{PROTECTED_B2_DELETION_OWNER}',"
+                f"'{HELD_B2_DELETION_OWNER}')THEN"
+                not in guards["protect_maintainer_account"]
+        ):
+            raise MigrationBlocked(
+                "Owner A account-deletion database guards differ"
+            )
+        if not _matches_protected_storage_queue_guard(
+            guards["queue_account_storage_cleanup"], target_revision
+        ):
+            raise MigrationBlocked(
+                "Protected-account Supabase queue guard differs"
+            )
+
+    if target_revision == ACCOUNT_DELETION_RECOVERY_TARGET_REVISION:
+        for signature, owner in (
+            (
+                "vervfy_storage.approve_cleanup_recovery(uuid,text,text)",
+                "vervfy_storage_lifecycle_owner",
+            ),
+            (
+                "vervfy_b2.approve_account_deletion_recovery(uuid,uuid,text,text)",
+                "vervfy_b2_deletion_owner",
+            ),
+        ):
+            reviewer_acl = connection.execute(text("""
+                SELECT pg_catalog.pg_get_userbyid(p.proowner),
+                       p.prosecdef,p.proconfig,
+                       pg_catalog.has_function_privilege(
+                           'vervfy_prod_migrator',p.oid,'EXECUTE'
+                       ),
+                       pg_catalog.has_function_privilege(
+                           'storage_cleanup_worker',p.oid,'EXECUTE'
+                       ),
+                       pg_catalog.has_function_privilege(
+                           'b2_deletion_worker',p.oid,'EXECUTE'
+                       ),
+                       pg_catalog.has_function_privilege(
+                           'app_runtime',p.oid,'EXECUTE'
+                       ),
+                       EXISTS (
+                           SELECT 1 FROM pg_catalog.aclexplode(
+                               COALESCE(p.proacl,
+                                        pg_catalog.acldefault('f',p.proowner))
+                           ) a
+                            WHERE a.grantee=0 AND a.privilege_type='EXECUTE'
+                       )
+                  FROM pg_catalog.pg_proc p
+                 WHERE p.oid=pg_catalog.to_regprocedure(:signature)
+            """), {"signature": signature}).one_or_none()
+            if reviewer_acl is None or tuple(reviewer_acl) != (
+                owner,True,["search_path=pg_catalog, pg_temp"],
+                True,False,False,False,False,
+            ):
+                raise MigrationBlocked(
+                    f"0066 reviewer-only approval ACL differs for {signature}"
+                )
+
+    if target_revision == ACCOUNT_DELETION_AUDIT_TARGET_REVISION:
+        definitions = connection.execute(text("""
+            SELECT p.proname,pg_catalog.pg_get_functiondef(p.oid)
+              FROM pg_catalog.pg_proc p
+             WHERE p.oid IN (
+                 pg_catalog.to_regprocedure(
+                     'vervfy_storage.queue_account_storage_cleanup(text)'
+                 ),
+                 pg_catalog.to_regprocedure(
+                     'vervfy_storage._queue(uuid,text)'
+                 ),
+                 pg_catalog.to_regprocedure(
+                     'vervfy_storage.claim_next_cleanup()'
+                 ),
+                 pg_catalog.to_regprocedure(
+                     'vervfy_b2.enqueue_account_deletion()'
+                 ),
+                 pg_catalog.to_regprocedure(
+                     'vervfy_b2.claim_account_deletion_items(integer,integer)'
+                 ),
+                 pg_catalog.to_regprocedure(
+                     'vervfy_b2.retry_account_deletion_item(uuid,uuid,uuid,text,integer)'
+                 )
+             )
+        """)).all()
+        functions = {
+            name: "".join(definition.split())
+            for name, definition in definitions
+        }
+        required_functions = {
+            "queue_account_storage_cleanup",
+            "_queue",
+            "claim_next_cleanup",
+            "enqueue_account_deletion",
+            "claim_account_deletion_items",
+            "retry_account_deletion_item",
+        }
+        protected_claim = functions.get("claim_next_cleanup", "")
+        if (
+            set(functions) != required_functions
+            or not all(
+                code in functions["queue_account_storage_cleanup"]
+                for code in (
+                    "legacy_object",
+                    "object_reserved",
+                    "object_uploading",
+                    "object_on_hold",
+                )
+            )
+            or not all(
+                code in functions["_queue"]
+                for code in (
+                    "legacy_object",
+                    "object_reserved",
+                    "object_uploading",
+                    "object_on_hold",
+                )
+            )
+            or not all(
+                owner in protected_claim
+                for owner in (
+                    PROTECTED_B2_DELETION_OWNER,
+                    HELD_B2_DELETION_OWNER,
+                )
+            )
+            or protected_claim.count("tenant_idNOTIN(") < 2
+            or "source_object_not_ready"
+                not in functions["enqueue_account_deletion"]
+            or "COALESCE(failure_code,'manual_review')"
+                not in functions["claim_account_deletion_items"]
+            or "failure_code=p_failure_code"
+                not in functions["retry_account_deletion_item"]
+        ):
+            raise MigrationBlocked("0067 cleanup hold/claim postflight differs")
+
+        unaudited_counts = []
+        for role, query in (
+            (
+                "vervfy_storage_lifecycle_owner",
+                """
+                    SELECT count(*)
+                      FROM vervfy_storage.cleanup_jobs
+                     WHERE state IN ('held','manual_review')
+                       AND error_code IS NULL
+                       AND exhaustion_reason IS NULL
+                """,
+            ),
+            (
+                "vervfy_b2_deletion_owner",
+                """
+                    SELECT count(*)
+                      FROM vervfy_b2.account_deletion_items
+                     WHERE status='held' AND failure_code IS NULL
+                """,
+            ),
+        ):
+            connection.exec_driver_sql(f"SET LOCAL ROLE {role}")
+            unaudited_counts.append(connection.execute(text(query)).scalar_one())
+            connection.exec_driver_sql("RESET ROLE")
+        unaudited_storage_holds, unaudited_b2_holds = unaudited_counts
+        if unaudited_storage_holds or unaudited_b2_holds:
+            raise MigrationBlocked(
+                "0067 postflight found held queue records without an audit reason"
             )
 
 
@@ -2397,6 +2968,7 @@ def preflight(
             ACCOUNT_DELETION_CLAIMS_TARGET_REVISION: ACCOUNT_DELETION_CLAIMS_START_REVISION,
             ACCOUNT_DELETION_REPLAY_TARGET_REVISION: ACCOUNT_DELETION_CLAIMS_TARGET_REVISION,
             ACCOUNT_DELETION_SCOPE_TARGET_REVISION: ACCOUNT_DELETION_SCOPE_START_REVISION,
+            **ACCOUNT_DELETION_FOLLOWUP_STARTS,
         }[target_revision]
         if revision != [start_revision]:
             raise MigrationBlocked(
@@ -2425,6 +2997,7 @@ def preflight(
             ACCOUNT_DELETION_CLAIMS_TARGET_REVISION,
             ACCOUNT_DELETION_REPLAY_TARGET_REVISION,
             ACCOUNT_DELETION_SCOPE_TARGET_REVISION,
+            *ACCOUNT_DELETION_FOLLOWUP_TARGETS,
         ):
             private_schema_owner = connection.execute(
                 text("""
@@ -2467,8 +3040,13 @@ def preflight(
             ACCOUNT_DELETION_CLAIMS_TARGET_REVISION,
             ACCOUNT_DELETION_REPLAY_TARGET_REVISION,
             ACCOUNT_DELETION_SCOPE_TARGET_REVISION,
+            *ACCOUNT_DELETION_FOLLOWUP_TARGETS,
         ):
             _check_b2_deletion_claims_preflight(connection, target_revision)
+        if target_revision in ACCOUNT_DELETION_FOLLOWUP_TARGETS:
+            _check_account_deletion_followup_preflight(
+                connection, target_revision
+            )
         _check_role_graph(connection, current_user)
         if target_revision == UPLOAD_QUEUE_TARGET_REVISION:
             return _upload_job_inventory(connection)
@@ -2704,8 +3282,13 @@ def run_upgrade(
                     ACCOUNT_DELETION_CLAIMS_TARGET_REVISION,
                     ACCOUNT_DELETION_REPLAY_TARGET_REVISION,
                     ACCOUNT_DELETION_SCOPE_TARGET_REVISION,
+                    *ACCOUNT_DELETION_FOLLOWUP_TARGETS,
                 ):
                     _verify_b2_deletion_claims_postflight(connection, target_revision)
+                if target_revision in ACCOUNT_DELETION_FOLLOWUP_TARGETS:
+                    _verify_account_deletion_followup_postflight(
+                        connection, target_revision
+                    )
             if writer_gate_active:
                 connection.commit()
                 unlocked = connection.execute(
@@ -2803,6 +3386,7 @@ def main(argv: list[str] | None = None) -> int:
                 ACCOUNT_DELETION_CLAIMS_TARGET_REVISION: ACCOUNT_DELETION_CLAIMS_START_REVISION,
                 ACCOUNT_DELETION_REPLAY_TARGET_REVISION: ACCOUNT_DELETION_CLAIMS_TARGET_REVISION,
                 ACCOUNT_DELETION_SCOPE_TARGET_REVISION: ACCOUNT_DELETION_SCOPE_START_REVISION,
+                **ACCOUNT_DELETION_FOLLOWUP_STARTS,
             }[target_revision]
             print(
                 f"Read-only production preflight passed at "
