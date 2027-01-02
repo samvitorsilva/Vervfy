@@ -1701,6 +1701,112 @@ class B2DeletionAllAccountsMigrationTests(unittest.TestCase):
                     "SELECT vervfy_b2.set_account_deletion_enabled(false)"
                 )
 
+    def test_0066_reclaims_expired_lease_and_rejects_old_token(self):
+        request_id, object_id = uuid.uuid4(), uuid.uuid4()
+        owner = uuid.uuid4().hex
+        old_token = uuid.uuid4()
+        digest = "c" * 64
+
+        with self.engine.begin() as connection:
+            connection.exec_driver_sql(
+                "SET LOCAL ROLE vervfy_b2_deletion_owner"
+            )
+            connection.execute(sa.text("""
+                INSERT INTO vervfy_b2.account_deletion_requests(
+                    id,owner,status
+                ) VALUES (:request,:owner,'processing')
+            """), {"request": request_id, "owner": owner})
+            connection.execute(sa.text("""
+                INSERT INTO vervfy_b2.objects(
+                    id,owner,size,digest,state,version,content_type
+                ) VALUES (
+                    :object,:owner,1024,:digest,'ready',
+                    'expired-lease-version','audio/mpeg'
+                )
+            """), {
+                "object": object_id,
+                "owner": owner,
+                "digest": digest,
+            })
+            connection.execute(sa.text("""
+                INSERT INTO vervfy_b2.account_deletion_items(
+                    request_id,object_id,object_key,provider_version_id,size,
+                    digest,content_type,source_state,status,attempt_count,
+                    lease_token,lease_expires_at
+                ) VALUES (
+                    :request,:object,:object_key,'expired-lease-version',
+                    1024,:digest,'audio/mpeg','ready','leased',4,:token,
+                    pg_catalog.clock_timestamp()-interval '1 second'
+                )
+            """), {
+                "request": request_id,
+                "object": object_id,
+                "object_key": f"media/{object_id}",
+                "digest": digest,
+                "token": old_token,
+            })
+
+        with self.migrator_engine.begin() as connection:
+            connection.exec_driver_sql(
+                "SELECT vervfy_b2.set_account_deletion_enabled(true)"
+            )
+        try:
+            with self.worker_engine.begin() as connection:
+                claimed = connection.execute(sa.text("""
+                    SELECT request_id,object_id,attempt_count,lease_token
+                      FROM vervfy_b2.claim_account_deletion_items(5,60)
+                     WHERE request_id=:request AND object_id=:object
+                """), {"request": request_id, "object": object_id}).one()
+
+            self.assertEqual(claimed.request_id, request_id)
+            self.assertEqual(claimed.object_id, object_id)
+            self.assertEqual(claimed.attempt_count, 5)
+            self.assertNotEqual(claimed.lease_token, old_token)
+
+            with self.engine.connect() as connection:
+                row = connection.execute(sa.text("""
+                    SELECT status,attempt_count,failure_code,lease_token,
+                           lease_expires_at,recovery_attempts
+                      FROM vervfy_b2.account_deletion_items
+                     WHERE request_id=:request AND object_id=:object
+                """), {"request": request_id, "object": object_id}).one()
+            self.assertEqual(row.status, "leased")
+            self.assertEqual(row.attempt_count, 5)
+            self.assertEqual(row.failure_code, "lease_expired")
+            self.assertEqual(row.lease_token, claimed.lease_token)
+            self.assertGreater(row.lease_expires_at, datetime.now(UTC))
+            self.assertEqual(row.recovery_attempts, 0)
+
+            with self.assertRaises(sa.exc.DBAPIError):
+                with self.worker_engine.begin() as connection:
+                    connection.execute(sa.text("""
+                        SELECT vervfy_b2.retry_account_deletion_item(
+                            :request,:object,:old_token,
+                            'provider_timeout',5
+                        )
+                    """), {
+                        "request": request_id,
+                        "object": object_id,
+                        "old_token": old_token,
+                    })
+        finally:
+            with self.migrator_engine.begin() as connection:
+                connection.exec_driver_sql(
+                    "SELECT vervfy_b2.set_account_deletion_enabled(false)"
+                )
+            with self.engine.begin() as connection:
+                connection.exec_driver_sql(
+                    "SET LOCAL ROLE vervfy_b2_deletion_owner"
+                )
+                connection.execute(sa.text("""
+                    DELETE FROM vervfy_b2.account_deletion_items
+                     WHERE request_id=:request
+                """), {"request": request_id})
+                connection.execute(sa.text("""
+                    DELETE FROM vervfy_b2.account_deletion_requests
+                     WHERE id=:request
+                """), {"request": request_id})
+
     def test_gate_lock_waits_for_an_inflight_worker_claim_transaction(self):
         with self.migrator_engine.begin() as connection:
             connection.exec_driver_sql(
