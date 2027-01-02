@@ -282,8 +282,20 @@ class AccountDeletionRuntime:
                     thread.join(timeout=15)
             if all(not thread.is_alive() for thread in self._threads):
                 self._dispose(self._workers)
-            self._workers = []
-            self._threads = []
+                self._workers = []
+                self._threads = []
+            else:
+                # A partially started runtime still owns live worker resources.
+                # Mark it started so stop() can retry joining before disposal.
+                self._started = True
+                alive = [
+                    thread.name for thread in self._threads if thread.is_alive()
+                ]
+                log.error(
+                    "Account-deletion startup rollback exceeded shutdown "
+                    "deadline; resources retained while workers remain active: %s",
+                    ",".join(alive),
+                )
             raise
         self._started = True
         if not resources:
